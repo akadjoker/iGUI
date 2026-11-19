@@ -361,6 +361,49 @@ void SoftRaster::drawTriangle(const Vertex& va, const Vertex& vb, const Vertex& 
     }
 }
 
+const ct::Vector<SoftRaster::Vertex>& SoftRaster::meshVertices(const ig::retained::Mesh& mesh, float dx, float dy, float cosine, float sine,
+        float translateX, float translateY, float scale)
+{
+    MeshVertices* slot = meshes_.find(mesh.id());
+    if (!slot)
+    {
+        meshes_[mesh.id()] = MeshVertices();
+        slot = meshes_.find(mesh.id());
+    }
+    slot->lastFrame = renderFrame_;
+    if (slot->valid && slot->revision == mesh.revision() && slot->count == mesh.vertices.size() && slot->dx == dx && slot->dy == dy &&
+            slot->cosine == cosine && slot->sine == sine && slot->translateX == translateX && slot->translateY == translateY && slot->scale == scale)
+        return slot->vertices;
+    const size_t n = mesh.vertices.size();
+    slot->vertices.resize_for_overwrite(n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const ig::retained::DrawVertex& s = mesh.vertices[i];
+        Vertex& v = slot->vertices[i];
+        const float x = s.x + dx, y = s.y + dy;
+        v.x = fixedCoord((cosine * x - sine * y + translateX) * scale * 16.0f);
+        v.y = fixedCoord((sine * x + cosine * y + translateY) * scale * 16.0f);
+        if (v.x == kInvalidCoord || v.y == kInvalidCoord) v.x = v.y = kInvalidCoord;
+        v.u = s.u;
+        v.v = s.v;
+        v.r = s.color.r;
+        v.g = s.color.g;
+        v.b = s.color.b;
+        v.a = s.color.a;
+    }
+    slot->revision = mesh.revision();
+    slot->count = n;
+    slot->dx = dx;
+    slot->dy = dy;
+    slot->cosine = cosine;
+    slot->sine = sine;
+    slot->translateX = translateX;
+    slot->translateY = translateY;
+    slot->scale = scale;
+    slot->valid = true;
+    return slot->vertices;
+}
+
 uint64_t SoftRaster::signature(const ig::retained::DrawData& data, int width, int height,
         uint32_t background) const
 {
@@ -384,7 +427,27 @@ uint64_t SoftRaster::signature(const ig::retained::DrawData& data, int width, in
         mix(ix.data(), ix.size() * sizeof ix[0]);
         for (const ig::retained::DrawCmd& cmd: pass.list->commands())
         {
-            if (cmd.isSpecial()) continue; // (a native draw callback: this rasteriser skips it, so it draws nothing)
+            if (cmd.isSpecial())
+            {
+                // a mesh by reference is drawn from the mesh, which is not in the list: what it is, which version, where and how
+                const ig::retained::DrawList::Special& entry = pass.list->special(cmd);
+                if (entry.mesh)
+                {
+                    const uint64_t id = entry.mesh->id();
+                    const uint32_t revision = entry.mesh->revision();
+                    const uint64_t sizes[2] = { entry.mesh->vertices.size(), entry.mesh->indices.size() };
+                    mix(&id, sizeof id);
+                    mix(&revision, sizeof revision);
+                    mix(sizes, sizeof sizes);
+                    mix(&entry.dx, sizeof entry.dx);
+                    mix(&entry.dy, sizeof entry.dy);
+                    mix(&cmd.clip, sizeof cmd.clip);
+                    mix(&entry.mesh->texture.value, sizeof entry.mesh->texture.value);
+                    if (entry.mesh->texture)
+                        mix(&reinterpret_cast<const Texture*>(entry.mesh->texture.value)->version, sizeof(uint32_t));
+                }
+                continue; // (a native draw callback: this rasteriser skips it, so it draws nothing)
+            }
             mix(&cmd.texture.value, sizeof cmd.texture.value);
             if (cmd.texture)
                 mix(&reinterpret_cast<const Texture*>(cmd.texture.value)->version,
@@ -405,6 +468,12 @@ bool SoftRaster::render(ig::retained::DrawData& data, uint32_t* dst, int width, 
 {
     data.stats.reset();
     if (width <= 0 || height <= 0 || data.displayWidth <= 0.0f) return false;
+    {
+        // the meshes that were destroyed since the last frame (as the GL renderer does): nothing else takes the list in a program that draws in software
+        ct::Vector<uint64_t> gone;
+        ig::retained::TakeReleasedMeshes(gone);
+        for (size_t i = 0; i < gone.size(); ++i) meshes_.erase(gone[i]);
+    }
 
     const uint64_t sig = signature(data, width, height, background);
     const bool sameAsLast = sig == lastSignature_ && cacheWidth_ == width && cacheHeight_ == height;
@@ -482,7 +551,23 @@ bool SoftRaster::render(ig::retained::DrawData& data, uint32_t* dst, int width, 
 
         for (const ig::retained::DrawCmd& command: pass.list->commands())
         {
-            if (command.isSpecial()) continue; // (a native draw callback: only a GL renderer runs it)
+            // what this command is made of: the list's vertices and indices, or (a mesh by reference) the mesh's own
+            const Vertex* vertexBase = vertices_.data();
+            size_t vertexCount = vertices_.size();
+            const uint32_t* indexBase = indices.data() + command.indexOffset;
+            uint32_t indexCount = command.indexCount;
+            const ig::retained::Mesh* mesh = nullptr;
+            if (command.isSpecial())
+            {
+                const ig::retained::DrawList::Special& entry = pass.list->special(command);
+                if (!entry.mesh) continue; // (a native draw callback: only a GL renderer runs it)
+                mesh = entry.mesh;
+                const ct::Vector<Vertex>& converted = meshVertices(*mesh, entry.dx, entry.dy, cosine, sine, translateX, translateY, scale);
+                vertexBase = converted.data();
+                vertexCount = converted.size();
+                indexBase = mesh->indices.data();
+                indexCount = static_cast<uint32_t>(mesh->indices.size());
+            }
             int cx0 = 0, cy0 = 0, cx1 = bufW, cy1 = bufH;
             if (pass.camera.angle == 0.0f)
             {
@@ -509,19 +594,20 @@ bool SoftRaster::render(ig::retained::DrawData& data, uint32_t* dst, int width, 
             }
             if (cy0 < bandY) cy0 = bandY; // (only the band's rows)
             if (cy1 > bandEnd) cy1 = bandEnd;
-            if (command.indexOffset + command.indexCount > indices.size()) continue;
+            if (!mesh && command.indexOffset + command.indexCount > indices.size()) continue;
             if (cy1 <= cy0 || cx1 <= cx0)
             {
                 if (bandY == 0)
                 {
                     ++data.stats.drawCalls;
-                    data.stats.triangles += static_cast<int>(command.indexCount / 3u);
+                    data.stats.triangles += static_cast<int>(indexCount / 3u);
+                    if (mesh) data.stats.vertices += static_cast<int>(vertexCount);
                 }
                 continue;
             }
-            round_.count = command.roundClipCount < ig::retained::DrawCmd::MaxRoundClips
-                                   ? command.roundClipCount
-                                   : ig::retained::DrawCmd::MaxRoundClips;
+            round_.count = mesh ? 0
+                                : (command.roundClipCount < ig::retained::DrawCmd::MaxRoundClips ? command.roundClipCount
+                                                                                                  : ig::retained::DrawCmd::MaxRoundClips);
             if (round_.count > 0)
             {
                 for (int i = 0; i < round_.count; ++i) round_.clips[i] = command.roundClips[i];
@@ -539,23 +625,24 @@ bool SoftRaster::render(ig::retained::DrawData& data, uint32_t* dst, int width, 
             const Texture* texture =
                     command.texture ? reinterpret_cast<const Texture*>(command.texture.value)
                                     : nullptr;
-            for (uint32_t i = 0; i + 2 < command.indexCount; i += 3)
+            for (uint32_t i = 0; i + 2 < indexCount; i += 3)
             {
-                const uint32_t ia = indices[command.indexOffset + i];
-                const uint32_t ib = indices[command.indexOffset + i + 1];
-                const uint32_t ic = indices[command.indexOffset + i + 2];
-                if (ia >= vertices_.size() || ib >= vertices_.size() || ic >= vertices_.size())
+                const uint32_t ia = indexBase[i];
+                const uint32_t ib = indexBase[i + 1];
+                const uint32_t ic = indexBase[i + 2];
+                if (ia >= vertexCount || ib >= vertexCount || ic >= vertexCount)
                     continue;
-                if (vertices_[ia].x == kInvalidCoord || vertices_[ib].x == kInvalidCoord ||
-                        vertices_[ic].x == kInvalidCoord)
+                if (vertexBase[ia].x == kInvalidCoord || vertexBase[ib].x == kInvalidCoord ||
+                        vertexBase[ic].x == kInvalidCoord)
                     continue;
-                drawTriangle(vertices_[ia], vertices_[ib], vertices_[ic], texture, cx0, cy0, cx1,
+                drawTriangle(vertexBase[ia], vertexBase[ib], vertexBase[ic], texture, cx0, cy0, cx1,
                         cy1);
             }
             if (bandY == 0)
             {
                 ++data.stats.drawCalls;
-                data.stats.triangles += static_cast<int>(command.indexCount / 3u);
+                data.stats.triangles += static_cast<int>(indexCount / 3u);
+                if (mesh) data.stats.vertices += static_cast<int>(vertexCount);
             }
         }
         round_.count = 0;
@@ -569,6 +656,14 @@ bool SoftRaster::render(ig::retained::DrawData& data, uint32_t* dst, int width, 
     if (ss != 1) resolve(dst, width, bandY / ss, bandEnd / ss, stride);
     }
     bandOrigin_ = 0;
+    ++renderFrame_;
+    if (!meshes_.empty() && renderFrame_ % 32 == 0)
+    {
+        ct::Vector<uint64_t> stale;
+        for (auto it = meshes_.begin(); it != meshes_.end(); ++it)
+            if (it->value.lastFrame + 64 < renderFrame_) stale.push_back(it->key);
+        for (size_t i = 0; i < stale.size(); ++i) meshes_.erase(stale[i]);
+    }
     if (sameAsLast)
         storeCache(sig, dst, width, height, stride); // the same twice in a row: from now on a copy of it is kept
     else

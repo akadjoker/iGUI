@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ct/hashmap.hpp>
 #include <ct/vector.hpp>
 #include <igui/widgets/Retained.hpp>
 #include <stdint.h>
@@ -95,6 +96,23 @@ private:
 
     uint64_t signature(const ig::retained::DrawData& data, int width, int height,
             uint32_t background) const;
+
+    // A Mesh drawn by reference (DrawList::addMesh with IO::retainedMeshes, which the adapter now sets for this rasteriser too): its vertices
+    // are not in the frame's list, they are read from the mesh. Converted to sample space once, and kept for the next frame while the mesh,
+    // its place and the camera stay the same (a chart whose layer does not change under a moving clock or pointer converts nothing).
+    struct MeshVertices
+    {
+        uint32_t revision = 0;
+        size_t count = 0;
+        float dx = 0.0f, dy = 0.0f, cosine = 0.0f, sine = 0.0f, translateX = 0.0f, translateY = 0.0f, scale = 0.0f;
+        bool valid = false;
+        uint64_t lastFrame = 0;
+        ct::Vector<Vertex> vertices;
+    };
+    const ct::Vector<Vertex>& meshVertices(const ig::retained::Mesh& mesh, float dx, float dy, float cosine, float sine, float translateX,
+            float translateY, float scale);
+    ct::HashMap<uint64_t, MeshVertices> meshes_;
+    uint64_t renderFrame_ = 0;
 
     int samples_ = 2;
     int bandRows_ = 128; // sample rows rasterised at a time when there is anti-aliasing: the buffer holds a band, not the window

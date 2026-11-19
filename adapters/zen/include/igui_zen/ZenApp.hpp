@@ -123,6 +123,12 @@ public:
     {
         skipWithCallbacks_ = on;
     }
+    /// A Mesh (a PlotChart's layer) is drawn by reference by the software rasteriser too (the default since docs/ROUND11.md): the list holds a command that
+    /// names it and the rasteriser reads it. false: its vertices are copied into the frame's list, as before (for comparing).
+    void setSoftwareMeshesByReference(bool on)
+    {
+        softMeshesByReference_ = on;
+    }
     /// Wakes the loop from any thread, at any time (platform_wake): the pump() that is asleep waiting for an event returns and goes round once
     /// (it paints only if the widgets say a frame is needed: WidgetApp::requestFrameFromAnyThread() is this plus that, and is what a worker
     /// that has data for the interface calls). Before create() it is remembered and ends the first wait.
@@ -301,6 +307,7 @@ private:
     int paintedFrames_ = 0;
     int idleWaitMs_ = -1; // how long pump() may sleep, from what the window that was not painted said (-1: no time limit)
     int maxIdleMs_ = -1;  // setMaxIdleWait
+    bool softMeshesByReference_ = true;
     void (*probe_)(int, void *) = nullptr;
     void *probeUser_ = nullptr;
     ig::retained::String (*primaryGet_)() = nullptr; // setPrimaryHooks

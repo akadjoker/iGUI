@@ -84,6 +84,7 @@ struct Options
     int width = 1400, height = 900;
     const char* only = nullptr;
     int big = 1000000; // --big=N: the points of the big series of the chart scenes
+    bool copyMeshes = false; // --copy: the software rasteriser gets the chart layer copied into the list (as before round 11)
 };
 
 bool wanted(const Options& o, const char* what)
@@ -222,6 +223,7 @@ void runChartScenario(const Options& o, ChartData& data, int count, size_t point
         return;
     }
     run.zen.setSkipIdleFrames(false);
+    run.zen.setSoftwareMeshesByReference(!o.copyMeshes);
     run.zen.setFrameProbe(probeFn, &run.probe);
     Widget* root = run.zen.widgets().addStage("bench");
     run.zen.widgets().setTransition(TransitionType::None, 0.0f);
@@ -363,6 +365,7 @@ int main(int argc, char** argv)
         else if (!strncmp(a, "--points=", 9)) o.points = atoi(a + 9);
         else if (!strncmp(a, "--only=", 7)) o.only = a + 7;
         else if (!strncmp(a, "--big=", 6)) o.big = atoi(a + 6);
+        else if (!strcmp(a, "--copy")) o.copyMeshes = true;
         else if (!strncmp(a, "--size=", 7)) sscanf(a + 7, "%dx%d", &o.width, &o.height);
     }
     if (wanted(o, "polyline")) runPolyline(o);

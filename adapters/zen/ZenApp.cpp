@@ -241,7 +241,7 @@ bool App::create(const Config &config)
     // what the renderer can do, known before the first widget is made (see ig::retained::NativeDrawAvailable)
     io.nativeBackend = useGl_ ? static_cast<int>(gl_.nativeBackend()) : 0;
     io.nativeSamples = useGl_ ? gl_.targetSamples() : 0;
-    io.retainedMeshes = useGl_;
+    io.retainedMeshes = useGl_ || softMeshesByReference_; // (a Mesh is drawn by reference by both renderers: the GL one keeps it on the GPU, the software one reads it)
     io.setClipboardText = [](const char* text) { clipboard_set(text); };
     io.getClipboardText = [] { return rt::String(clipboard_get()); };
     // The PRIMARY selection (select to copy, middle button to paste) where the platform has one (X11, a Wayland compositor that offers
@@ -626,7 +626,7 @@ bool App::frameWindow(Window *w, bool driven)
     io.displayHeight = static_cast<float>(sh) / k;
     io.nativeBackend = useGl_ ? static_cast<int>(gl_.nativeBackend()) : 0;
     io.nativeSamples = useGl_ ? gl_.targetSamples() : 0;
-    io.retainedMeshes = useGl_;
+    io.retainedMeshes = useGl_ || softMeshesByReference_; // (a Mesh is drawn by reference by both renderers: the GL one keeps it on the GPU, the software one reads it)
     if (useGl_ && w == main_ && io.displayWidth > 0.0f)
     {
         // Device pixels per UI unit (the screen's content scale times the UI scale): the text is

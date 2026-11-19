@@ -520,6 +520,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_retained_textclip_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_textclip COMMAND igui_retained_textclip_tests)
         set_tests_properties(igui_retained_textclip PROPERTIES TIMEOUT 300)
+        # Round 11, part 2: the software rasteriser draws a Mesh by reference (same pixels as the copy, a new revision is drawn).
+        add_executable(igui_retained_softmesh_tests tests/test_retained_softmesh.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_retained_softmesh_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_retained_softmesh_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_retained_softmesh_tests PRIVATE igui_widgets)
+        add_test(NAME igui_retained_softmesh COMMAND igui_retained_softmesh_tests)
+        set_tests_properties(igui_retained_softmesh PROPERTIES TIMEOUT 300)
         # Round 11 (docs/ROUND11.md): numeric entry and display in a locale with a comma, the clock that counts the sleep of the loop, Super in a key,
         # the hook that wakes a sleeping loop.
         add_executable(igui_retained_round11_tests tests/test_retained_round11.cpp)
