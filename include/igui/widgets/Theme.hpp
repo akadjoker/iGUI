@@ -488,7 +488,7 @@ struct Theme
     Color switchOff = Color(70, 70, 75, 255);
 
     // Tooltip
-    Color tooltipBg = Color(20, 20, 22, 230);
+    Color tooltipBg = Color(20, 20, 22, 255);
     Color tooltipBorder = Color(90, 90, 95, 200);
     Color tooltipText = Color(220, 220, 220, 255);
 
@@ -687,7 +687,7 @@ struct Theme
         t.switchOn = Color(0, 120, 215, 255);
         t.switchOff = Color(130, 130, 138, 255);
         // Tooltip
-        t.tooltipBg = Color(255, 255, 255, 240);
+        t.tooltipBg = Color(255, 255, 255, 255);
         t.tooltipBorder = Color(180, 180, 185, 255);
         t.tooltipText = Color(30, 30, 30, 255);
         // FloatWindow
@@ -812,7 +812,7 @@ struct Theme
         t.switchOn = accent;
         t.switchOff = Color(140, 140, 148, 255);
         // Tooltip
-        t.tooltipBg = Color(246, 246, 246, 245);
+        t.tooltipBg = Color(246, 246, 246, 255);
         t.tooltipBorder = Color(200, 200, 200, 255);
         t.tooltipText = Color(34, 34, 34, 255);
         // FloatWindow
@@ -938,7 +938,7 @@ struct Theme
         t.switchOn = accent;
         t.switchOff = Color(110, 110, 116, 255);
         // Tooltip
-        t.tooltipBg = Color(54, 54, 56, 245);
+        t.tooltipBg = Color(54, 54, 56, 255);
         t.tooltipBorder = Color(80, 80, 84, 255);
         t.tooltipText = Color(232, 232, 234, 255);
         // FloatWindow

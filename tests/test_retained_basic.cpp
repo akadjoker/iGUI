@@ -9,6 +9,10 @@
 #include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
 #include <igui/widgets/ComboBox.hpp>
+#include <igui/widgets/InputWidgets.hpp>
+#include <igui/widgets/SpinSlider.hpp>
+#include <igui/widgets/TextInputWidgets.hpp>
+#include <igui/widgets/TreePropertyColorWidgets.hpp>
 #include <igui/widgets/LayoutWidgets.hpp>
 #include <igui/widgets/ScrollWidgets.hpp>
 #include <igui/widgets/ViewWidgets.hpp>
@@ -797,12 +801,93 @@ void testComboBoxItemsAskForLayoutOnlyWhenTheWidestChanges()
 
 } // namespace
 
+// ---- A tooltip is drawn over every widget ----
+
+// A button with a tooltip at the top left and, where the tooltip opens, one widget of kind `make` (nothing when null):
+// the frame once the tooltip is up, and where it is.
+Shot tooltipOver(Widget* (*make)(Widget*), Rect* tip)
+{
+    Screen s(320.0f, 200.0f);
+    Widget* holder = s.h.root()->createChild<Widget>();
+    holder->setRect({ 0.0f, 0.0f, 320.0f, 200.0f });
+    Button* b = holder->createChild<Button>(String("b"));
+    b->setRect({ 10.0f, 10.0f, 30.0f, 20.0f });
+    b->setTooltip("uma dica comprida por cima dos outros widgets");
+    b->setTooltipDelay(0.1f);
+    if (make)
+    {
+        Widget* w = make(holder);
+        w->setRect({ 20.0f, 30.0f, 280.0f, 60.0f });
+    }
+    s.h.relayout();
+    float x = 0, y = 0;
+    Harness::centre(b, x, y);
+    s.h.moveTo(x, y);
+    s.h.io().deltaTime = 0.5f;
+    s.h.frames(3);
+    s.h.frames(2);
+    if (tip) *tip = { x + 12.0f, y + 18.0f, 0.0f, 0.0f };
+    return s.take();
+}
+
+void testTooltipOverEveryWidget()
+{
+    // The tooltip is opaque in every theme: a translucent one let the text and the edges of the widgets under it show
+    // through, and it looked as if they were drawn over it. Its box must be the same over any widget as over nothing.
+    const Theme presets[] = { Theme::dark(), Theme::light(), Theme::macOS(), Theme::macOSDark(), Theme::windowsXP() };
+    for (const Theme& t: presets) check(t.tooltipBg.a == 255, "the tooltip background of a theme is opaque");
+    check(Theme::instance().tooltipBg.a == 255, "the tooltip background of the theme in use is opaque");
+    // the tooltip over nothing: its box is where it differs from the same frame without it
+    Rect at;
+    const Shot alone = tooltipOver(nullptr, &at);
+    int x0 = static_cast<int>(at.x) + 2, y0 = static_cast<int>(at.y) + 2, x1 = x0, y1 = y0;
+    const uint32_t bg = alone.px[static_cast<size_t>(y0) * alone.w + x0];
+    while (x1 < alone.w && alone.px[static_cast<size_t>(y0) * alone.w + x1] != alone.px[0]) x1++;
+    while (y1 < alone.h && alone.px[static_cast<size_t>(y1) * alone.w + x0] != alone.px[0]) y1++;
+    x1 -= 2;
+    y1 -= 2;
+    check(x1 - x0 > 100 && y1 - y0 > 6 && bg != alone.px[0], "the tooltip box is found");
+    struct Kind
+    {
+        const char* name;
+        Widget* (*make)(Widget*);
+    };
+    const Kind kinds[] = {
+        { "Label", [](Widget* p) -> Widget* { return p->createChild<Label>(String("um texto qualquer")); } },
+        { "Button", [](Widget* p) -> Widget* { return p->createChild<Button>(String("botao")); } },
+        { "Panel", [](Widget* p) -> Widget* { return p->createChild<Panel>(); } },
+        { "CheckBox", [](Widget* p) -> Widget* { return p->createChild<CheckBox>(String("caixa")); } },
+        { "Slider", [](Widget* p) -> Widget* { return p->createChild<Slider>(); } },
+        { "SpinSlider", [](Widget* p) -> Widget* { return p->createChild<SpinSlider>(); } },
+        { "SpinBox", [](Widget* p) -> Widget* { return p->createChild<SpinBox>(); } },
+        { "ProgressBar", [](Widget* p) -> Widget* { return p->createChild<ProgressBar>(); } },
+        { "TextInput", [](Widget* p) -> Widget* { return p->createChild<TextInput>(); } },
+        { "ComboBox", [](Widget* p) -> Widget* { return p->createChild<ComboBox>(); } },
+        { "ListWidget", [](Widget* p) -> Widget* { return p->createChild<ListWidget>(); } },
+        { "ScrollView", [](Widget* p) -> Widget* { return p->createChild<ScrollView>(); } },
+        { "Toolbar", [](Widget* p) -> Widget* { return p->createChild<Toolbar>(); } },
+        { "ColorButton", [](Widget* p) -> Widget* { return p->createChild<ColorButton>(); } },
+    };
+    for (const Kind& k: kinds)
+    {
+        const Shot over = tooltipOver(k.make, nullptr);
+        int wrong = 0;
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x)
+                wrong += over.px[static_cast<size_t>(y) * over.w + x] != alone.px[static_cast<size_t>(y) * alone.w + x];
+        char what[128];
+        snprintf(what, sizeof what, "the tooltip is drawn over a %s (%d pixels of the box differ)", k.name, wrong);
+        check(wrong == 0, what);
+    }
+}
+
 int main(int argc, char** argv)
 {
     const char* only = argc > 1 ? argv[1] : nullptr;
 #define RUN(fn) \
     if (!only || strcmp(only, #fn) == 0) fn()
     RUN(testCheckBoxDrawsATick);
+    RUN(testTooltipOverEveryWidget);
     RUN(testButtonAtItsHintShowsItsWholeLabel);
     RUN(testPianoRollButtons);
     RUN(testWaveformViewButtons);

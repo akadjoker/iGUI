@@ -215,7 +215,7 @@ struct Theme
               inputBorderHover(110, 110, 118, 255),
               checkMark(200, 200, 205, 255),
               switchThumb(220, 220, 225, 255),
-              tooltipBg(20, 20, 22, 230),
+              tooltipBg(20, 20, 22, 255),
               tooltipBorder(90, 90, 95, 200),
               tooltipText(220, 220, 220, 255),
               floatTitleBg(50, 50, 55, 255),
@@ -314,7 +314,7 @@ inline Theme makeTheme(ThemePreset preset)
         theme.menuItemText = theme.textColor;
         theme.menuItemTextHover = theme.textColor;
         theme.menuItemHover = Color(218, 229, 243, 255);
-        theme.tooltipBg = Color(40, 44, 52, 245);
+        theme.tooltipBg = Color(40, 44, 52, 255);
         theme.tooltipText = Color(245, 246, 248, 255);
         theme.scrollbarThumb = Color(116, 126, 142, 145);
         // Complete the light palette for modal widgets as well as the main UI.
