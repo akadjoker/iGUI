@@ -2075,14 +2075,24 @@ void WidgetApp::removeDynamicAtlas(ig::retained::FontAtlas& atlas)
 
 bool WidgetApp::needsFrame() const
 {
-    if (s_.forcePaint_ || s_.inputSeen_ || s_.needsLayout_ || s_.relayout_ || gWidgetChanges != s_.paintedChanges_) return true;
-    if (s_.transActive_ || s_.popupAnimOpening_ || s_.popupAnimClosing_ || s_.overlay_) return true;
-    if (s_.tooltipVisible_ != s_.tooltipPainted_) return true;
-    if (Toast::hasActive()) return true;
+    return frameReason() != nullptr;
+}
+
+const char* WidgetApp::frameReason() const
+{
+    if (s_.forcePaint_) return "requestFrame";
+    if (s_.inputSeen_) return "input";
+    if (s_.needsLayout_ || s_.relayout_) return "layout";
+    if (gWidgetChanges != s_.paintedChanges_) return "widget changed";
+    if (s_.transActive_ || s_.popupAnimOpening_ || s_.popupAnimClosing_) return "transition";
+    if (s_.overlay_) return "overlay";
+    if (s_.tooltipVisible_ != s_.tooltipPainted_) return "tooltip";
+    if (Toast::hasActive()) return "toast";
     if (const Animator* animator = Animator::existing())
-        if (animator->count() > 0) return true;
-    if (__atomic_load_n(&wakeFromThread_, __ATOMIC_ACQUIRE) != 0) return true;
-    return elapsedSeconds_ >= s_.wakeAt_;
+        if (animator->count() > 0) return "animator";
+    if (__atomic_load_n(&wakeFromThread_, __ATOMIC_ACQUIRE) != 0) return "wake from a thread";
+    if (elapsedSeconds_ >= s_.wakeAt_) return "time (requestFrameIn)";
+    return nullptr;
 }
 
 int WidgetApp::nextFrameInMs() const

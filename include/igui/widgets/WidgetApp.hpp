@@ -804,6 +804,9 @@ public:
     ///        An application that changes what is drawn without going through a widget (an overlay callback paints: while one is
     ///        set every frame is needed; a texture a VideoCanvas shows, a value only it keeps) calls requestFrame().
     bool needsFrame() const;
+    /// @brief Why a frame is needed (the first reason found: "input", "widget changed", "requestFrame"...), nullptr when none is: what a
+    ///        host that finds its idle window painting every frame prints.
+    const char* frameReason() const;
     /// @brief 0 when a frame is needed now (needsFrame); otherwise the milliseconds until time alone needs one (a caret that blinks, a
     ///        tooltip that is due), at least 1; -1 when nothing is waiting for time: only an event or a requestFrame() will.
     int nextFrameInMs() const;
