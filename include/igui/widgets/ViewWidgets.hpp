@@ -302,6 +302,8 @@ public:
     /// @brief Set the image offset.
     void setOffset(float ox, float oy)
     {
+        // (the same offset is not a change: a host that sets it every frame does not keep frames from being skipped)
+        if (offsetX_ == ox && offsetY_ == oy) return;
         offsetX_ = ox;
         offsetY_ = oy;
         markDirty();
