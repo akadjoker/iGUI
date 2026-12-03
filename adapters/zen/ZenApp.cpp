@@ -127,6 +127,19 @@ bool App::Window::closeRequested() const
     return platform && window_should_close(platform);
 }
 
+// A driver without multisampled framebuffer configurations (Xvfb with Mesa) refuses the window: try again without samples, so the
+// OpenGL backend is kept instead of falling back to the software rasteriser.
+static PlatformWindow *createGlWindow(WindowConfig &cfg)
+{
+    PlatformWindow *pw = window_create(&cfg);
+    if (!pw && cfg.gl.msaa > 0)
+    {
+        cfg.gl.msaa = 0;
+        pw = window_create(&cfg);
+    }
+    return pw;
+}
+
 bool App::create(const Config &config)
 {
     if (!platform_init()) return false;
@@ -159,7 +172,7 @@ bool App::create(const Config &config)
         cfg.gl.profile = GL_PROFILE_ES;
         cfg.gl.major = 3;
         cfg.gl.minor = 0;
-        pw = window_create(&cfg);
+        pw = createGlWindow(cfg);
         if (pw)
         {
             window_make_current(pw);
@@ -189,7 +202,7 @@ bool App::create(const Config &config)
                 continue;
             cfg.gl.major = version[0];
             cfg.gl.minor = version[1];
-            pw = window_create(&cfg);
+            pw = createGlWindow(cfg);
             if (!pw)
                 continue;
             window_make_current(pw);
