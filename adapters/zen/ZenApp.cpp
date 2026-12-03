@@ -437,6 +437,20 @@ void App::requestCapture(ct::Function<void(const uint32_t *, int, int)> fn)
     capture_ = static_cast<ct::Function<void(const uint32_t *, int, int)> &&>(fn);
 }
 
+// ZEN_NO_DRAW=<fps> (a measuring switch): every frame does all its work (input, the widgets' update and paint, the draw data) but
+// nothing is rasterised or presented; the loop then waits to keep <fps> frames a second (default 60), as the vsync of a swap would.
+static double noDrawFps()
+{
+    static const double fps = []() {
+        const char *v = getenv("ZEN_NO_DRAW");
+        if (!v)
+            return 0.0;
+        double f = atof(v);
+        return f > 0 ? f : 60.0;
+    }();
+    return fps;
+}
+
 bool App::pump(bool skipBlocked)
 {
     if (!main_ || main_->closeRequested() || main_->closing)
@@ -463,7 +477,20 @@ bool App::pump(bool skipBlocked)
         idleWaitMs_ = -1;
         if (frameWindow(w, false))
         {
-            window_swap(w->platform);
+            if (noDrawFps() > 0)
+            {
+                // (a wake or an event ends a wait early: wait again until the frame's time)
+                static double nextFrame = 0;
+                double now = time_seconds();
+                const double period = 1.0 / noDrawFps();
+                if (nextFrame < now - period)
+                    nextFrame = now;
+                while ((now = time_seconds()) < nextFrame)
+                    idleWait(static_cast<int>((nextFrame - now) * 1000.0) + 1);
+                nextFrame += period;
+            }
+            else
+                window_swap(w->platform);
             painted = true;
             if (probe_ && w == main_)
                 probe_(3, probeUser_);
@@ -699,7 +726,10 @@ bool App::frameWindow(Window *w, bool driven)
     if (!blocked)
         mouse_set_cursor(pw, cursorShape(io.wantedCursor));
 
-    if (useGl_)
+    if (noDrawFps() > 0)
+    {
+    }
+    else if (useGl_)
         renderGl(w);
     else
         framePixels();
