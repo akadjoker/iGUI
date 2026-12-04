@@ -2,6 +2,7 @@
 
 #include "DejaVuSans_embedded.h"
 #include "stb_truetype.h"
+#include "FontColor.hpp"
 
 namespace ig
 {
@@ -217,16 +218,21 @@ uint32_t decodeUtf8(const char*& text)
 // page again whenever it changed. A page that fills up is cleared and its
 // glyphs are baked again as they are needed (rare: it holds many sizes).
 
+struct FontAtlas::Face
+{
+    const unsigned char* data = nullptr;
+    size_t size = 0;
+    stbtt_fontinfo info = {};
+    fontcolor::Tables tables;
+    bool ok = false;
+    ct::Vector<unsigned char> owned; // the bytes, when the atlas read the file itself (the system emoji font)
+};
+
 struct FontAtlas::Impl
 {
-    struct Face
-    {
-        const unsigned char* data = nullptr;
-        stbtt_fontinfo info = {};
-        bool ok = false;
-    };
     ct::Vector<Face*> faces;
-    ct::Vector<Font*> sized; // the fonts atHeight() made, kept for good
+    ct::Vector<Face*> fallbacks; // searched in order for what a font's own face lacks; kept across build()
+    ct::Vector<Font*> sized;     // the fonts atHeight() made, kept for good
 
     bool enabled = false;
     float pixelScale = 1.0f;
@@ -234,16 +240,21 @@ struct FontAtlas::Impl
     int width = 1024;
     int height = 1024;
     // The dynamic page: a byte of coverage for each pixel (it is white wherever it is drawn: a quarter of the memory of an RGBA page),
-    // and the RGBA form of it, made only when something asks for it (dynamicPixels) and kept until the page changes.
+    // and the RGBA form of it, made only when something asks for it (dynamicPixels) and kept until the page changes. Once a colour
+    // glyph is put on the page (color) the RGBA form is the page and the coverage bytes are gone.
     ct::Vector<unsigned char> alpha;
     ct::Vector<unsigned char> rgbaCache;
     bool rgbaFresh = false;
+    bool color = false;
     bool dirty = false;
     int penX = 1, penY = 1, rowHeight = 0;
+    // the platform's emoji font: 0 not wanted, 1 wanted and not read yet, 2 read (it is the last of fallbacks), 3 not found
+    int systemEmoji = 0;
 
     ~Impl()
     {
         for (Face* f: faces) delete f;
+        for (Face* f: fallbacks) delete f;
         for (Font* f: sized) delete f;
     }
     void clearFaces()
@@ -251,7 +262,121 @@ struct FontAtlas::Impl
         for (Face* f: faces) delete f;
         faces.clear();
     }
+    bool hasPage() const
+    {
+        return color ? !rgbaCache.empty() : !alpha.empty();
+    }
+    // Every glyph off the page; the white texel at (0, 0) stays.
+    void clearPage()
+    {
+        if (color)
+        {
+            for (size_t i = 0; i < rgbaCache.size(); i += 4u)
+            {
+                rgbaCache[i] = rgbaCache[i + 1u] = rgbaCache[i + 2u] = 255;
+                rgbaCache[i + 3u] = 0;
+            }
+            if (!rgbaCache.empty()) rgbaCache[3] = 255;
+        }
+        else if (!alpha.empty())
+        {
+            memset(alpha.data(), 0, alpha.size());
+            alpha[0] = 255;
+        }
+        rgbaFresh = false;
+        penX = penY = 1;
+        rowHeight = 0;
+    }
+    // The page becomes RGBA, what it holds kept: the first colour glyph is about to go on it.
+    void makeColor()
+    {
+        if (color) return;
+        rgbaCache.resize(alpha.size() * 4u);
+        for (size_t i = 0; i < alpha.size(); ++i)
+        {
+            unsigned char* px = &rgbaCache[i * 4u];
+            px[0] = px[1] = px[2] = 255;
+            px[3] = alpha[i];
+        }
+        ct::Vector<unsigned char> none;
+        alpha.swap(none);
+        color = true;
+        rgbaFresh = true;
+        dirty = true;
+    }
+    static bool open(Face& face)
+    {
+        const int offset = face.data ? stbtt_GetFontOffsetForIndex(face.data, 0) : -1;
+        face.ok = offset >= 0 && fontcolor::openFace(face.data, face.size, offset, face.info, face.tables);
+        return face.ok;
+    }
+    bool loadSystemEmoji();
 };
+
+namespace
+{
+
+bool readWholeFile(const char* path, ct::Vector<unsigned char>& out)
+{
+    if (!path || !*path) return false;
+    FILE* file = fopen(path, "rb");
+    if (!file) return false;
+    bool ok = fseek(file, 0, SEEK_END) == 0;
+    const long size = ok ? ftell(file) : -1;
+    ok = ok && size > 12 && size < 256L * 1024L * 1024L && fseek(file, 0, SEEK_SET) == 0;
+    if (ok)
+    {
+        out.resize(static_cast<size_t>(size));
+        ok = fread(out.data(), 1, out.size(), file) == out.size();
+    }
+    fclose(file);
+    if (!ok) out.clear();
+    return ok;
+}
+
+} // namespace
+
+bool FontAtlas::Impl::loadSystemEmoji()
+{
+    if (systemEmoji != 1) return systemEmoji == 2;
+    systemEmoji = 3;
+    ct::String windows;
+    if (const char* root = getenv("WINDIR"))
+    {
+        windows = root;
+        windows += "\\Fonts\\seguiemj.ttf";
+    }
+    const char* paths[] = {
+        getenv("IGUI_EMOJI_FONT"),
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
+        "/usr/share/fonts/TTF/NotoColorEmoji.ttf",
+        "/usr/local/share/fonts/NotoColorEmoji.ttf",
+        "/system/fonts/NotoColorEmoji.ttf",
+        "/System/Library/Fonts/Apple Color Emoji.ttc",
+        windows.empty() ? nullptr : windows.c_str(),
+        "C:\\Windows\\Fonts\\seguiemj.ttf",
+    };
+    for (const char* path: paths)
+    {
+        Face* face = new Face;
+        if (readWholeFile(path, face->owned))
+        {
+            face->data = face->owned.data();
+            face->size = face->owned.size();
+            if (open(*face))
+            {
+                fallbacks.push_back(face);
+                systemEmoji = 2;
+                return true;
+            }
+        }
+        delete face;
+    }
+    return false;
+}
 
 FontAtlas::FontAtlas()
         : impl_(new Impl)
@@ -265,6 +390,47 @@ FontAtlas::~FontAtlas()
     delete impl_;
 }
 
+bool FontAtlas::addFallbackFont(const unsigned char* ttfData, int ttfSize, int faceIndex)
+{
+    if (!impl_ || !ttfData || ttfSize <= 12) return false;
+    Face* face = new Face;
+    face->data = ttfData;
+    face->size = static_cast<size_t>(ttfSize);
+    const int offset = stbtt_GetFontOffsetForIndex(ttfData, faceIndex > 0 ? faceIndex : 0);
+    face->ok = offset >= 0 && fontcolor::openFace(face->data, face->size, offset, face->info, face->tables);
+    if (!face->ok)
+    {
+        delete face;
+        return false;
+    }
+    // before the system emoji font, which stays the last
+    size_t at = impl_->fallbacks.size();
+    if (impl_->systemEmoji == 2 && at > 0) --at;
+    impl_->fallbacks.insert(impl_->fallbacks.begin() + at, face);
+    return true;
+}
+
+void FontAtlas::setSystemEmoji(bool on)
+{
+    if (!impl_) return;
+    if (on)
+    {
+        if (impl_->systemEmoji == 0) impl_->systemEmoji = 1;
+        return;
+    }
+    if (impl_->systemEmoji == 2)
+    {
+        delete impl_->fallbacks.back();
+        impl_->fallbacks.pop_back();
+    }
+    impl_->systemEmoji = 0;
+}
+
+bool FontAtlas::systemEmoji() const
+{
+    return impl_ && impl_->systemEmoji != 0;
+}
+
 // The page's pixels, empty, so that the adapter has something to make a
 // texture from; the page is not in use until enableDynamic gets the texture.
 bool FontAtlas::prepareDynamic()
@@ -273,6 +439,7 @@ bool FontAtlas::prepareDynamic()
     impl_->alpha.assign(static_cast<size_t>(impl_->width) * static_cast<size_t>(impl_->height), 0);
     impl_->rgbaCache.clear();
     impl_->rgbaFresh = false;
+    impl_->color = false;
     impl_->penX = impl_->penY = 1;
     impl_->rowHeight = 0;
     impl_->enabled = false;
@@ -285,7 +452,7 @@ bool FontAtlas::prepareDynamic()
 
 bool FontAtlas::enableDynamic(TextureHandle texture)
 {
-    if (!impl_ || impl_->alpha.empty() || !texture) return false;
+    if (!impl_ || !impl_->hasPage() || !texture) return false;
     impl_->texture = texture;
     impl_->enabled = true;
     return true;
@@ -314,8 +481,8 @@ int FontAtlas::dynamicHeight() const
 }
 const unsigned char* FontAtlas::dynamicPixels() const
 {
-    if (!impl_ || impl_->alpha.empty()) return nullptr;
-    if (!impl_->rgbaFresh)
+    if (!impl_ || !impl_->hasPage()) return nullptr;
+    if (!impl_->color && !impl_->rgbaFresh)
     {
         // white with the coverage in alpha, for whoever makes the texture from RGBA (an adapter with dynamicAlpha() does not ask)
         impl_->rgbaCache.resize(impl_->alpha.size() * 4u);
@@ -331,7 +498,11 @@ const unsigned char* FontAtlas::dynamicPixels() const
 }
 const unsigned char* FontAtlas::dynamicAlpha() const
 {
-    return impl_ && !impl_->alpha.empty() ? impl_->alpha.data() : nullptr;
+    return impl_ && !impl_->color && !impl_->alpha.empty() ? impl_->alpha.data() : nullptr;
+}
+bool FontAtlas::dynamicColor() const
+{
+    return impl_ && impl_->color;
 }
 bool FontAtlas::dynamicDirty() const
 {
@@ -352,7 +523,7 @@ const Font* FontAtlas::fontAtHeight(int face, float pixelHeight)
     for (Font* f: impl_->sized)
         if (f->face_ == face && f->pixelHeight_ == h) return f;
 
-    const Impl::Face& fc = *impl_->faces[static_cast<size_t>(face)];
+    const Face& fc = *impl_->faces[static_cast<size_t>(face)];
     Font* f = new Font;
     f->texture_ = impl_->texture;
     f->atlas_ = this;
@@ -377,13 +548,9 @@ void FontAtlas::setPixelScale(float scale)
     if (scale == impl_->pixelScale) return;
     impl_->pixelScale = scale;
     // every size is baked again at the new scale
-    if (!impl_->alpha.empty())
+    if (impl_->hasPage())
     {
-        memset(impl_->alpha.data(), 0, impl_->alpha.size());
-        impl_->alpha[0] = 255; // (the white texel stays)
-        impl_->rgbaFresh = false;
-        impl_->penX = impl_->penY = 1;
-        impl_->rowHeight = 0;
+        impl_->clearPage();
         impl_->dirty = true;
     }
     for (Font* f: impl_->sized)
@@ -399,17 +566,36 @@ float FontAtlas::pixelScale() const
     return impl_ ? impl_->pixelScale : 1.0f;
 }
 
+namespace
+{
+
+// The page room for a gw x gh bitmap: the pen's place, on a new row when this one is full, or the page cleared when it is full
+// (every size bakes its glyphs anew). False when the bitmap is bigger than the page.
+bool reserveOnPage(int& penX, int& penY, int& rowHeight, int width, int height, int gw, int gh, bool& cleared)
+{
+    cleared = false;
+    if (gw + 2 > width || gh + 2 > height) return false;
+    if (penX + gw + 1 > width)
+    {
+        penX = 1;
+        penY += rowHeight + 1;
+        rowHeight = 0;
+    }
+    if (penY + gh + 1 > height) cleared = true;
+    return true;
+}
+
+} // namespace
+
 bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint)
 {
     if (!impl_ || !impl_->enabled || font.face_ < 0) return false;
-    const Impl::Face& fc = *impl_->faces[static_cast<size_t>(font.face_)];
-    const float ps = font.pixelScale_ > 0.0f ? font.pixelScale_ : 1.0f;
-    const float scale = stbtt_ScaleForPixelHeight(&fc.info, font.pixelHeight_ * ps);
-
-    int gi = stbtt_FindGlyphIndex(&fc.info, static_cast<int>(codepoint));
-    if (gi == 0 && codepoint != '?')
+    const Face& own = *impl_->faces[static_cast<size_t>(font.face_)];
+    const int ownGlyph = stbtt_FindGlyphIndex(&own.info, static_cast<int>(codepoint));
+    if (ownGlyph == 0 && codepoint != '?')
     {
-        // Not in the face: what was always drawn, a question mark.
+        if (bakeFallback(font, codepoint)) return true;
+        // Not in any face: what was always drawn, a question mark.
         const FontGlyph* q = font.findGlyph('?');
         if (!q) return false;
         FontGlyph copy = *q;
@@ -417,46 +603,119 @@ bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint)
         font.storeGlyph(codepoint, copy);
         return true;
     }
+    return bakeFrom(font, own, ownGlyph, codepoint);
+}
 
-    int adv = 0, lsb = 0;
-    stbtt_GetGlyphHMetrics(&fc.info, gi, &adv, &lsb);
-    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    stbtt_GetGlyphBitmapBox(&fc.info, gi, scale, scale, &x0, &y0, &x1, &y1);
-    const int gw = x1 - x0, gh = y1 - y0;
+bool FontAtlas::bakeFallback(const Font& font, uint32_t codepoint)
+{
+    if (impl_->systemEmoji == 1) impl_->loadSystemEmoji();
+    for (const Face* fc: impl_->fallbacks)
+    {
+        const int gi = stbtt_FindGlyphIndex(&fc->info, static_cast<int>(codepoint));
+        if (gi == 0) continue;
+        if (bakeFrom(font, *fc, gi, codepoint)) return true;
+    }
+    return false;
+}
+
+bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t codepoint)
+{
+    const float ps = font.pixelScale_ > 0.0f ? font.pixelScale_ : 1.0f;
+    const float scale = stbtt_ScaleForPixelHeight(&fc.info, font.pixelHeight_ * ps);
 
     FontGlyph glyph;
     glyph.codepoint = codepoint;
-    // the bitmap is in device pixels, the glyph is measured in units
-    glyph.advanceX = static_cast<float>(adv) * scale / ps;
-    glyph.offset = { static_cast<float>(x0) / ps, static_cast<float>(y0) / ps };
+    fontcolor::Bitmap colored;
+    int gw = 0, gh = 0;
+    if (fontcolor::render(fc.info, fc.tables, gi, scale, colored))
+    {
+        gw = colored.width;
+        gh = colored.height;
+        glyph.color = true;
+        glyph.advanceX = colored.advance / ps;
+        glyph.offset = { static_cast<float>(colored.x0) / ps, static_cast<float>(colored.y0) / ps };
+    }
+    else
+    {
+        // a face with only bitmaps and no colour form of this glyph: nothing to draw it with
+        if (fc.tables.bitmapOnly) return false;
+        int adv = 0, lsb = 0;
+        stbtt_GetGlyphHMetrics(&fc.info, gi, &adv, &lsb);
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        stbtt_GetGlyphBitmapBox(&fc.info, gi, scale, scale, &x0, &y0, &x1, &y1);
+        gw = x1 - x0;
+        gh = y1 - y0;
+        // the bitmap is in device pixels, the glyph is measured in units
+        glyph.advanceX = static_cast<float>(adv) * scale / ps;
+        glyph.offset = { static_cast<float>(x0) / ps, static_cast<float>(y0) / ps };
+    }
     glyph.size = { static_cast<float>(gw > 0 ? gw : 0) / ps, static_cast<float>(gh > 0 ? gh : 0) / ps };
 
     if (gw > 0 && gh > 0)
     {
-        if (gw + 2 > impl_->width || gh + 2 > impl_->height) return false;
-        if (impl_->penX + gw + 1 > impl_->width)
+        bool full = false;
+        if (!reserveOnPage(impl_->penX, impl_->penY, impl_->rowHeight, impl_->width, impl_->height, gw, gh, full)) return false;
+        if (full)
         {
-            impl_->penX = 1;
-            impl_->penY += impl_->rowHeight + 1;
-            impl_->rowHeight = 0;
-        }
-        if (impl_->penY + gh + 1 > impl_->height)
-        {
-            // Full: start the page again; every size bakes its glyphs anew.
-            memset(impl_->alpha.data(), 0, impl_->alpha.size());
-            impl_->alpha[0] = 255; // (the white texel stays)
-            impl_->rgbaFresh = false;
-            impl_->penX = impl_->penY = 1;
-            impl_->rowHeight = 0;
+            impl_->clearPage();
             for (Font* f: impl_->sized) f->clearGlyphs();
         }
-        ct::Vector<unsigned char> alpha(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
-        stbtt_MakeGlyphBitmap(&fc.info, alpha.data(), gw, gh, gw, scale, scale, gi);
-        impl_->rgbaFresh = false;
-        for (int y = 0; y < gh; ++y)
-            for (int x = 0; x < gw; ++x)
-                impl_->alpha[static_cast<size_t>(impl_->penY + y) * static_cast<size_t>(impl_->width) + static_cast<size_t>(impl_->penX + x)] =
-                        alpha[static_cast<size_t>(y) * static_cast<size_t>(gw) + static_cast<size_t>(x)];
+        if (glyph.color) impl_->makeColor();
+        const size_t stride = static_cast<size_t>(impl_->width);
+        if (glyph.color)
+        {
+            // straight alpha under linear filtering: a transparent pixel next to the picture takes the colour of its visible
+            // neighbours, or the edge of the emoji is mixed with white
+            const unsigned char* src = colored.rgba.data();
+            for (int y = 0; y < gh; ++y)
+                for (int x = 0; x < gw; ++x)
+                {
+                    const unsigned char* s = src + (static_cast<size_t>(y) * static_cast<size_t>(gw) + static_cast<size_t>(x)) * 4u;
+                    unsigned char* d = &impl_->rgbaCache[((static_cast<size_t>(impl_->penY + y)) * stride + static_cast<size_t>(impl_->penX + x)) * 4u];
+                    if (s[3])
+                    {
+                        memcpy(d, s, 4);
+                        continue;
+                    }
+                    int sum[3] = { 0, 0, 0 }, n = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            const int nx = x + dx, ny = y + dy;
+                            if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+                            const unsigned char* p = src + (static_cast<size_t>(ny) * static_cast<size_t>(gw) + static_cast<size_t>(nx)) * 4u;
+                            if (!p[3]) continue;
+                            sum[0] += p[0];
+                            sum[1] += p[1];
+                            sum[2] += p[2];
+                            ++n;
+                        }
+                    d[0] = n ? static_cast<unsigned char>(sum[0] / n) : 255;
+                    d[1] = n ? static_cast<unsigned char>(sum[1] / n) : 255;
+                    d[2] = n ? static_cast<unsigned char>(sum[2] / n) : 255;
+                    d[3] = 0;
+                }
+        }
+        else
+        {
+            ct::Vector<unsigned char> coverage(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
+            stbtt_MakeGlyphBitmap(&fc.info, coverage.data(), gw, gh, gw, scale, scale, gi);
+            for (int y = 0; y < gh; ++y)
+                for (int x = 0; x < gw; ++x)
+                {
+                    const unsigned char a = coverage[static_cast<size_t>(y) * static_cast<size_t>(gw) + static_cast<size_t>(x)];
+                    const size_t at = static_cast<size_t>(impl_->penY + y) * stride + static_cast<size_t>(impl_->penX + x);
+                    if (impl_->color)
+                    {
+                        unsigned char* d = &impl_->rgbaCache[at * 4u];
+                        d[0] = d[1] = d[2] = 255;
+                        d[3] = a;
+                    }
+                    else
+                        impl_->alpha[at] = a;
+                }
+        }
+        impl_->rgbaFresh = impl_->color;
         glyph.uv = { static_cast<float>(impl_->penX) / static_cast<float>(impl_->width),
             static_cast<float>(impl_->penY) / static_cast<float>(impl_->height),
             static_cast<float>(gw) / static_cast<float>(impl_->width),
@@ -473,7 +732,7 @@ float FontAtlas::kerningOf(const Font& font, uint32_t left, uint32_t right) cons
 {
     if (!impl_ || font.face_ < 0 || font.face_ >= static_cast<int>(impl_->faces.size()))
         return 0.0f;
-    const Impl::Face& fc = *impl_->faces[static_cast<size_t>(font.face_)];
+    const Face& fc = *impl_->faces[static_cast<size_t>(font.face_)];
     if (!fc.ok || font.pixelHeight_ <= 0.0f) return 0.0f;
     // the kerning is in units: the height the face is scaled by is in units too
     const float scale = stbtt_ScaleForPixelHeight(&fc.info, font.pixelHeight_);
@@ -508,13 +767,23 @@ float Font::pairKerningFromFace(uint64_t key, uint32_t left, uint32_t right) con
 bool FontAtlas::faceHasGlyph(int face, uint32_t codepoint) const
 {
     if (!impl_ || face < 0 || face >= static_cast<int>(impl_->faces.size())) return false;
-    const Impl::Face& fc = *impl_->faces[static_cast<size_t>(face)];
+    const Face& fc = *impl_->faces[static_cast<size_t>(face)];
     return fc.ok && stbtt_FindGlyphIndex(&fc.info, static_cast<int>(codepoint)) != 0;
+}
+
+bool FontAtlas::fallbackHasGlyph(uint32_t codepoint) const
+{
+    if (!impl_ || !impl_->enabled) return false;
+    if (impl_->systemEmoji == 1) impl_->loadSystemEmoji();
+    for (const Face* fc: impl_->fallbacks)
+        if (stbtt_FindGlyphIndex(&fc->info, static_cast<int>(codepoint)) != 0) return true;
+    return false;
 }
 
 bool Font::hasGlyph(uint32_t codepoint) const
 {
-    if (atlas_ && face_ >= 0) return atlas_->faceHasGlyph(face_, codepoint);
+    if (atlas_ && face_ >= 0)
+        return atlas_->faceHasGlyph(face_, codepoint) || (dynamic_ && atlas_->fallbackHasGlyph(codepoint));
     return glyphs_.find(codepoint) != nullptr;
 }
 
@@ -691,12 +960,14 @@ bool FontAtlas::build()
         fnt.face_ = static_cast<int>(fi);
         fnt.pixelHeight_ = fp.pixelHeight;
 
-        Impl::Face* face = new Impl::Face;
+        Face* face = new Face;
         face->data = fp.data;
+        face->size = fp.dataSize > 0 ? static_cast<size_t>(fp.dataSize) : 0;
         impl_->faces.push_back(face);
         stbtt_fontinfo& info = face->info;
         const int offset = stbtt_GetFontOffsetForIndex(fp.data, fp.faceIndex);
-        if (offset < 0 || !stbtt_InitFont(&info, fp.data, offset)) continue;
+        // (a face of bitmaps only has no outlines to draw a font's text with: it can only be a fallback)
+        if (offset < 0 || !fontcolor::openFace(fp.data, face->size, offset, info, face->tables) || face->tables.bitmapOnly) continue;
         face->ok = true;
 
         float scale = stbtt_ScaleForPixelHeight(&info, fp.pixelHeight);
@@ -1599,10 +1870,11 @@ void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const cha
                        q1 = plain ? Vec2{ rect.x + rect.w, rect.y } : mapPoint(rect.x + rect.w, rect.y),
                        q2 = plain ? Vec2{ rect.x + rect.w, rect.y + rect.h } : mapPoint(rect.x + rect.w, rect.y + rect.h),
                        q3 = plain ? Vec2{ rect.x, rect.y + rect.h } : mapPoint(rect.x, rect.y + rect.h);
-            vp[0] = { q0.x, q0.y, uv.x, uv.y, color };
-            vp[1] = { q1.x, q1.y, uv.x + uv.w, uv.y, color };
-            vp[2] = { q2.x, q2.y, uv.x + uv.w, uv.y + uv.h, color };
-            vp[3] = { q3.x, q3.y, uv.x, uv.y + uv.h, color };
+            const Color tint = glyph->color ? Color(255, 255, 255, color.a) : color;
+            vp[0] = { q0.x, q0.y, uv.x, uv.y, tint };
+            vp[1] = { q1.x, q1.y, uv.x + uv.w, uv.y, tint };
+            vp[2] = { q2.x, q2.y, uv.x + uv.w, uv.y + uv.h, tint };
+            vp[3] = { q3.x, q3.y, uv.x, uv.y + uv.h, tint };
             uint32_t* ix = appendIndices(6);
             ix[0] = v0;
             ix[1] = v1;

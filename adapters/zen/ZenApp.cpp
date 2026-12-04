@@ -303,6 +303,7 @@ bool App::create(const Config &config)
         // Glyphs at the size a widget asks for, rasterised when first drawn.
         if (config.defaultDynamicPage && atlas_.prepareDynamic())
         {
+            atlas_.setSystemEmoji(config.systemEmoji);
             // (the page as one byte a pixel: a quarter of the memory, in the atlas and in the texture; no RGBA copy is ever made)
             atlas_.enableDynamic(useGl_ ? gl_.createTextureA8(atlas_.dynamicWidth(), atlas_.dynamicHeight(), atlas_.dynamicAlpha())
                                         : raster_.createTextureA8(atlas_.dynamicWidth(), atlas_.dynamicHeight(), atlas_.dynamicAlpha()));
@@ -755,7 +756,11 @@ bool App::frameWindow(Window *w, bool driven)
     if (atlas_.dynamicDirty())
     {
         // A glyph was rasterised while painting: the page goes up before the frame is drawn.
-        if (useGl_) gl_.updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
+        // (RGBA once a colour glyph is on it: the same texture takes the four bytes a pixel, see FontAtlas::dynamicColor)
+        if (atlas_.dynamicColor())
+            updateTexture(atlas_.dynamicTexture(), atlas_.dynamicPixels(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
+        else if (useGl_)
+            gl_.updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         else
             raster_.updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         atlas_.clearDynamicDirty();

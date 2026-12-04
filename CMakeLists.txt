@@ -247,6 +247,7 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         src/widgets/AutomotiveWidgets.cpp
         src/widgets/BasicWidgets.cpp
         src/widgets/Retained.cpp
+        src/widgets/FontColor.cpp
         src/widgets/BuImage.cpp
         src/widgets/ChartWidget.cpp
         src/widgets/PlotChart.cpp
@@ -543,6 +544,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_retained_drawlist_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_drawlist COMMAND igui_retained_drawlist_tests)
         set_tests_properties(igui_retained_drawlist PROPERTIES TIMEOUT 300)
+        # Colour glyphs: fallback faces, the system emoji font, the dynamic page turned RGBA, COLR / CBDT tables with random bytes.
+        add_executable(igui_retained_emoji_tests tests/test_retained_emoji.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_retained_emoji_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_retained_emoji_tests PRIVATE adapters/zen/include src/widgets third_party/stb)
+        target_link_libraries(igui_retained_emoji_tests PRIVATE igui_widgets igui_widgets_stb)
+        add_test(NAME igui_retained_emoji COMMAND igui_retained_emoji_tests)
+        set_tests_properties(igui_retained_emoji PROPERTIES TIMEOUT 300)
         # Round 9, part 2: frames that are not painted: nothing dirty paints nothing, each change paints one frame, what runs on time
         # keeps on time, and skipping leaves no stale picture.
         add_executable(igui_retained_frames_tests tests/test_retained_frames.cpp)

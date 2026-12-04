@@ -72,6 +72,9 @@ public:
         // The default font's page of glyphs at the exact size asked for (1024x1024 RGBA, 4 MB of RAM and as much texture). false: the
         // default font is drawn at its baked size only; for a host that draws its text with faces of its own (zenhtml's HtmlView).
         bool defaultDynamicPage = true;
+        // The platform's colour emoji font as the last fallback of the default font (FontAtlas::setSystemEmoji): read the first time
+        // a text has a code point the default face lacks. Needs the dynamic page.
+        bool systemEmoji = true;
         // Paint and present a frame only when something changed (WidgetApp::needsFrame), and sleep in between (pump() waits in
         // platform_wait_events for an event, a wake() or the time a caret or a tooltip asked a frame for): a window that nothing happens in
         // costs no CPU and no wake-ups. Not with the system owning the loop (web, Android), and not while the application

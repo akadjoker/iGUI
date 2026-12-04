@@ -405,9 +405,13 @@ struct FontGlyph
     Vec2 size;
     Vec2 offset;
     float advanceX = 0.0f;
+    // A colour glyph (an emoji): its pixels carry their own colours, so it is drawn white with only the text's
+    // opacity instead of tinted by the text colour (DrawList::addText does that).
+    bool color = false;
 };
 
 class FontAtlas;
+#define IGUI_FONTATLAS_FALLBACK 1 // FontAtlas::addFallbackFont / setSystemEmoji exist, FontGlyph::color too
 #define IGUI_FONTATLAS_RELEASE_PIXELS 1 // FontAtlas::releasePixels() exists
 
 class Font
@@ -544,11 +548,29 @@ public:
     bool buildFromTTFMemory(const unsigned char* data, int dataSize, float pixelHeight = 16.0f);
 
     // ── Sizes on demand ──────────────────────────────────────────────
+    // ── Fallback faces ────────────────────────────────────────────────
+    // A face searched, in the order added, for a code point the font's own face does not have (an emoji, CJK):
+    // the glyph is rasterised from it on the dynamic page at the font's size, and a colour glyph (CBDT / sbix
+    // PNG strikes, COLR version 0 layers) keeps its colours. Only for the fonts made by Font::atHeight (a baked
+    // font still draws '?'). A face with only bitmap glyphs (Noto Color Emoji) is accepted. The bytes are not
+    // copied: they must outlive the atlas, like FontConfig::ttfData. Kept across build(). False when the bytes
+    // are not a font stb (plus the colour tables) can read.
+    bool addFallbackFont(const unsigned char* ttfData, int ttfSize, int faceIndex = 0);
+    // The platform's colour emoji font (Noto Color Emoji on Linux and Android, Segoe UI Emoji on Windows, Apple
+    // Color Emoji on macOS; IGUI_EMOJI_FONT names another file) as the last fallback. Read from disk the first
+    // time a code point is missing from the other faces, not before: an application that never shows an emoji
+    // never pays for the file (Noto's is 10 MB). Off by default; ig::zen::App turns it on (Config::systemEmoji).
+    void setSystemEmoji(bool on);
+    bool systemEmoji() const;
+
     // A page of glyphs rasterised at the exact size asked for, so text is
     // sharp at any size and not a 16 pixel bitmap stretched. The adapter
     // calls prepareDynamic(), makes a texture from dynamicPixels() and gives
     // it to enableDynamic(); after drawing it uploads the page again when
-    // dynamicDirty().
+    // dynamicDirty(). The page is one byte of coverage a pixel until the first
+    // colour glyph is put on it; from then on it is RGBA (dynamicColor() is
+    // true, dynamicAlpha() is null) and an adapter that made a one-byte texture
+    // uploads dynamicPixels() into the same texture instead.
     bool prepareDynamic();
     bool enableDynamic(TextureHandle texture);
     // Stops rasterising on demand (the adapter calls it before it frees the texture).
@@ -562,6 +584,7 @@ public:
     /// make a one-byte texture (ig::zen::SoftRaster, GlRaster: createTextureA8) uses this, and the page costs a quarter of the memory
     /// (dynamicPixels() makes an RGBA copy of it only when it is asked for). null while there is no page.
     const unsigned char* dynamicAlpha() const;
+    bool dynamicColor() const;
     bool dynamicDirty() const;
     void clearDynamicDirty();
     // Device pixels per unit of the sizes asked for (a window on a 2x screen with the UI in
@@ -624,11 +647,15 @@ public:
 
 private:
     friend class Font;
+    struct Face;
     struct Impl;
     Impl* impl_ = nullptr;
     const Font* fontAtHeight(int face, float pixelHeight);
     bool bakeGlyph(const Font& font, uint32_t codepoint);
+    bool bakeFallback(const Font& font, uint32_t codepoint);
+    bool bakeFrom(const Font& font, const Face& face, int glyph, uint32_t codepoint);
     bool faceHasGlyph(int face, uint32_t codepoint) const;
+    bool fallbackHasGlyph(uint32_t codepoint) const;
     float kerningOf(const Font& font, uint32_t left, uint32_t right) const;
 
     int width_ = 0;
