@@ -700,6 +700,12 @@ void Panel::setBgColor(const Color& c)
     bgColor_ = c;
 }
 
+void Panel::setBorderColor(const Color& c)
+{
+    borderColor_ = c;
+    markDirty();
+}
+
 void Panel::layout()
 {
     for (auto* c: children_)
@@ -726,7 +732,8 @@ void Panel::paint(PaintContext& ctx)
         ctx.fill.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
                 true);
 
-        ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, t.borderColor.a);
+        const Color border = borderColor();
+        ctx.line.SetColor(border.r, border.g, border.b, border.a);
         ctx.line.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
                 false);
     }
