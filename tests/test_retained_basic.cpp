@@ -409,6 +409,34 @@ void testImageButtonStates()
     check(faded > 0 && faded < 255, "a disabled ImageButton draws its image faded");
 }
 
+// The vertices of the last frame that have the colour of a Panel's border.
+static int borderVertices(Panel* p, const Color& c)
+{
+    int n = 0;
+    const ct::Vector<DrawVertex>& v = GetDrawList().vertices();
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].color.r == c.r && v[i].color.g == c.g && v[i].color.b == c.b && v[i].color.a == c.a) ++n;
+    (void) p;
+    return n;
+}
+
+void testPanelBorderColor()
+{
+    Harness h(200.0f, 120.0f, false);
+    Panel* p = h.root()->createChild<Panel>();
+    p->setRect({ 20.0f, 20.0f, 100.0f, 60.0f });
+    const Color red(201, 33, 44, 255);
+    h.relayout();
+    h.frames(2);
+    check(p->borderColor().r == Theme::instance().borderColor.r && borderVertices(p, red) == 0, "a Panel has the theme's border until it is given one");
+    p->setBorderColor(red);
+    h.frames(2);
+    check(p->borderColor().r == 201 && borderVertices(p, red) > 0, "a Panel with a border colour of its own draws it");
+    p->setBorderColor(Color(0, 0, 0, 0));
+    h.frames(2);
+    check(borderVertices(p, red) == 0, "alpha 0 gives it back to the theme");
+}
+
 // The layout that asks for itself must not move what the application placed by hand: a widget directly on the stage with a
 // rectangle of its own (a panel, an overlay), one inside a container nobody lays out, and a container with a rectangle of its
 // own. Only a widget with no size at all (just added) takes the window.
@@ -896,6 +924,7 @@ int main(int argc, char** argv)
     RUN(testLayoutRunsByItself);
     RUN(testAutomaticLayoutKeepsHandPlacedWidgets);
     RUN(testImageButtonStates);
+    RUN(testPanelBorderColor);
     RUN(testLabelAndComboHintsAreMeasured);
     RUN(testScrollViewHorizontalBar);
     RUN(testOpenPolylineHasTheSameWidthAtItsEnds);

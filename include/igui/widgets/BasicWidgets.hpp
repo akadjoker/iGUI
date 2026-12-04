@@ -426,11 +426,20 @@ public:
         return bgColor_.a > 0 ? bgColor_ : Theme::instance().panelColor;
     }
 
+    /// @brief Set the colour of the border (alpha 0: the theme's border colour). A card that has to stand out (an error, a question) has its own.
+    void setBorderColor(const Color& c);
+    /// @brief Get the border colour.
+    Color borderColor() const
+    {
+        return borderColor_.a > 0 ? borderColor_ : Theme::instance().borderColor;
+    }
+
     void layout() override;
     void paint(PaintContext& ctx) override;
 
 private:
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's panel colour
+    Color borderColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's border colour
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
