@@ -394,7 +394,7 @@ private:
 //      rt->setMarkdown("# Title\n\nSome **bold** text.");
 // ═════════════════════════════════════════════════════════════════════════════
 
-class RichText : public Widget
+class RichText : public Widget, public TextClipTarget
 {
 public:
     IG_WIDGET_CLASS(RichText, Widget);
@@ -409,6 +409,24 @@ public:
         return rawMd_;
     }
 
+    /// @brief On (the default): the widget scrolls its own content when it is shorter than it. Off: it never scrolls, the wheel goes to
+    ///        the parent, and sizeHint() is the height of the whole content at the width the widget has, so it grows with its text inside
+    ///        a card of a ScrollView.
+    void setScrollable(bool on);
+    bool scrollable() const
+    {
+        return scrollable_;
+    }
+    /// @brief On (the default): a drag selects text, a double click a word, Ctrl+C and the right button copy it.
+    void setSelectable(bool on);
+
+    /// @brief Some text is selected.
+    bool hasSelection() const;
+    /// @brief The selection as markdown, the way it was written (the marks of bold, italic, code and links inside it stay).
+    String selectedText() const;
+    void selectAll();
+    void clearSelection();
+
     /// @brief Emitted when a link is clicked.
     Signal<const String&> linkClicked;
 
@@ -416,11 +434,47 @@ public:
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseRelease(MouseEvent& e) override;
     void onMouseLeave() override;
     void onMouseScroll(MouseEvent& e) override;
+    void onKeyPress(KeyEvent& e) override;
+
+    // TextClipTarget: read only, the selection can be copied
+    Widget* clipWidget() override
+    {
+        return this;
+    }
+    bool clipHasSelection() const override
+    {
+        return hasSelection();
+    }
+    bool clipHasText() const override
+    {
+        return !blocks_.empty();
+    }
+    bool clipEditable() const override
+    {
+        return false;
+    }
+    bool clipOneLine() const override
+    {
+        return false;
+    }
+    String clipSelection() const override
+    {
+        return selectedText();
+    }
+    void clipReplaceSelection(const String&) override
+    {
+    }
+    void clipSelectAll() override
+    {
+        selectAll();
+    }
+    void clipPlaceCursor(const MouseEvent& e) override;
+    bool clipPointInSelection(const MouseEvent& e) const override;
 
 private:
-    // Parsed inline span
     enum class SpanStyle
     {
         Normal,
@@ -433,10 +487,10 @@ private:
     {
         String text;
         SpanStyle style = SpanStyle::Normal;
-        String url; // for Link spans
+        String url;  // for Link spans
+        size_t src = 0; // where this text starts in rawMd_
     };
 
-    // Parsed block
     enum class BlockType
     {
         Paragraph,
@@ -450,14 +504,75 @@ private:
     {
         BlockType type = BlockType::Paragraph;
         ct::Vector<Span> spans;
+        size_t srcBegin = 0, srcEnd = 0; // the lines of the block in rawMd_ (a code block: from fence to fence)
+    };
+
+    // A place in the text: the character `ch` (a byte offset) of span `span` of block `block`.
+    struct Pos
+    {
+        int block = 0, span = 0, ch = 0;
+        bool operator==(const Pos& o) const
+        {
+            return block == o.block && span == o.span && ch == o.ch;
+        }
+        bool operator<(const Pos& o) const
+        {
+            if (block != o.block) return block < o.block;
+            if (span != o.span) return span < o.span;
+            return ch < o.ch;
+        }
+    };
+
+    // The layout at one width: lines of pieces, each piece a run of one span on one line.
+    struct Piece
+    {
+        int block, span, c0, c1;
+        float x, w; // from the left of the content
+    };
+    struct Line
+    {
+        float y, h; // from the top of the content
+        int block;
+        float indent;
+        ct::Vector<Piece> pieces;
+    };
+    struct BlockLay
+    {
+        float y = 0, h = 0, contentW = 0, scrollX = 0;
+        int firstLine = 0, lastLine = 0; // [first, last)
     };
 
     void parse();
+    void fixSources(Block& b, size_t from);
+    void ensureLayout(float width) const;
+    float contentHeight() const;
+    float lineHeightOf(const Block& b) const;
+    float scaleOf(const Block& b) const;
+    float textW(const String& s, size_t c0, size_t c1, float scale) const;
+    Pos posAt(float lx, float ly) const;
+    void selectionRange(Pos& lo, Pos& hi) const;
+    float xOf(const Line& ln, int pieceIndex, int ch) const;
+    size_t srcOf(Pos p, bool end) const;
+    void selectWordAt(Pos p);
+    float viewWidth() const;
+    float maxScrollY() const;
 
     String rawMd_;
     ct::Vector<Block> blocks_;
     float scrollY_ = 0;
     int hoveredLink_ = -1;
+    bool scrollable_ = true;
+    bool selectable_ = true;
+    bool dragging_ = false;
+    Pos anchor_, caret_;
+    bool hasSel_ = false;
+
+    mutable ct::Vector<Line> lines_;
+    mutable ct::Vector<BlockLay> blockLay_;
+    mutable float layoutW_ = -1.0f, layoutFont_ = -1.0f;
+    mutable bool layoutDirty_ = true;
+    mutable float contentH_ = 0;
+    mutable HintMemo hint_;
 
     // Link hit rects (rebuilt on paint)
     struct LinkRect

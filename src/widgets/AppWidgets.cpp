@@ -1022,15 +1022,20 @@ Outliner::DropSpot Outliner::dropSpotAt(float localY)
 
 RichText::RichText()
 {
-    acceptsFocus_ = false;
+    acceptsFocus_ = true;
 }
 
 void RichText::setMarkdown(const String& md)
 {
+    if (md == rawMd_) return;
     rawMd_ = md;
     scrollY_ = 0;
+    hasSel_ = false;
+    dragging_ = false;
     parse();
+    layoutDirty_ = true;
     markDirty();
+    if (!scrollable_) invalidateLayoutIfHintChanged(hint_);
 }
 
 // Simple markdown parser
@@ -1041,10 +1046,12 @@ void RichText::parse()
 
     // Split into lines
     ct::Vector<String> lines;
+    ct::Vector<size_t> offs;
     size_t pos = 0;
     while (pos < rawMd_.size())
     {
         size_t nl = rawMd_.find('\n', pos);
+        offs.push_back(pos);
         if (nl == String::npos)
         {
             lines.push_back(rawMd_.substr(pos));
@@ -1056,9 +1063,21 @@ void RichText::parse()
 
     bool inCodeBlock = false;
     String codeAccum;
+    size_t fenceStart = 0, lineOff = 0;
 
-    for (const auto& line: lines)
+    // Every block but a code block is one line of the source.
+    auto push = [&](Block&& blk, const String& line)
     {
+        blk.srcBegin = lineOff;
+        blk.srcEnd = lineOff + line.size();
+        fixSources(blk, lineOff);
+        blocks_.push_back(std::move(blk));
+    };
+
+    for (size_t li = 0; li < lines.size(); ++li)
+    {
+        const String& line = lines[li];
+        lineOff = offs[li];
         // Code blocks (```)
         if (line.size() >= 3 && line.substr(0, 3) == "```")
         {
@@ -1067,6 +1086,9 @@ void RichText::parse()
                 Block b;
                 b.type = BlockType::CodeBlock;
                 b.spans.push_back({ codeAccum, SpanStyle::Code, "" });
+                b.srcBegin = fenceStart;
+                b.srcEnd = lineOff + line.size();
+                fixSources(b, fenceStart);
                 blocks_.push_back(std::move(b));
                 codeAccum.clear();
                 inCodeBlock = false;
@@ -1074,6 +1096,7 @@ void RichText::parse()
             else
             {
                 inCodeBlock = true;
+                fenceStart = lineOff;
             }
             continue;
         }
@@ -1094,21 +1117,21 @@ void RichText::parse()
         {
             b.type = BlockType::Heading3;
             b.spans.push_back({ line.substr(4), SpanStyle::Bold, "" });
-            blocks_.push_back(std::move(b));
+            push(std::move(b), line);
             continue;
         }
         if (line.size() >= 3 && line.substr(0, 3) == "## ")
         {
             b.type = BlockType::Heading2;
             b.spans.push_back({ line.substr(3), SpanStyle::Bold, "" });
-            blocks_.push_back(std::move(b));
+            push(std::move(b), line);
             continue;
         }
         if (line.size() >= 2 && line.substr(0, 2) == "# ")
         {
             b.type = BlockType::Heading1;
             b.spans.push_back({ line.substr(2), SpanStyle::Bold, "" });
-            blocks_.push_back(std::move(b));
+            push(std::move(b), line);
             continue;
         }
 
@@ -1199,7 +1222,7 @@ void RichText::parse()
                 accum += content[i++];
             }
             if (!accum.empty()) b.spans.push_back({ accum, SpanStyle::Normal, "" });
-            blocks_.push_back(std::move(b));
+            push(std::move(b), line);
             continue;
         }
 
@@ -1280,37 +1303,448 @@ void RichText::parse()
             accum += line[i++];
         }
         if (!accum.empty()) b.spans.push_back({ accum, SpanStyle::Normal, "" });
+        push(std::move(b), line);
+    }
+    if (inCodeBlock)
+    {
+        // a fence that was never closed: the code so far is a block
+        Block b;
+        b.type = BlockType::CodeBlock;
+        b.spans.push_back({ codeAccum, SpanStyle::Code, "" });
+        b.srcBegin = fenceStart;
+        b.srcEnd = rawMd_.size();
+        fixSources(b, fenceStart);
         blocks_.push_back(std::move(b));
     }
 }
 
-Widget::Vec2f RichText::sizeHint() const
+void RichText::fixSources(Block& b, size_t from)
+{
+    size_t cursor = from;
+    for (auto& sp: b.spans)
+    {
+        size_t at = rawMd_.find(sp.text, cursor);
+        if (at == String::npos) at = cursor;
+        sp.src = at;
+        cursor = at + sp.text.size();
+    }
+}
+
+// ── layout ───────────────────────────────────────────────────────────────────
+
+static size_t richUtf8Len(const char* s)
+{
+    const unsigned char c = static_cast<unsigned char>(*s);
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 6) return 2;
+    if ((c >> 4) == 14) return 3;
+    if ((c >> 3) == 30) return 4;
+    return 1;
+}
+
+float RichText::scaleOf(const Block& b) const
+{
+    switch (b.type)
+    {
+        case BlockType::Heading1: return 1.8f;
+        case BlockType::Heading2: return 1.4f;
+        case BlockType::Heading3: return 1.15f;
+        default: return 1.0f;
+    }
+}
+
+float RichText::lineHeightOf(const Block& b) const
 {
     const auto& t = Theme::instance();
-    float h = t.padding * 2;
-    for (const auto& b: blocks_)
+    switch (b.type)
     {
-        switch (b.type)
+        case BlockType::Heading1: return t.fontSize * 1.8f + 8;
+        case BlockType::Heading2: return t.fontSize * 1.4f + 6;
+        case BlockType::Heading3: return t.fontSize * 1.15f + 4;
+        case BlockType::ListItem: return t.fontSize + 4;
+        case BlockType::CodeBlock: return t.fontSize * 1.1f;
+        default: return t.fontSize + t.lineSpacing;
+    }
+}
+
+float RichText::textW(const String& s, size_t c0, size_t c1, float scale) const
+{
+    if (c1 <= c0) return 0.0f;
+    const String part = s.substr(c0, c1 - c0);
+    const float w = WidgetApp::instance().textWidth(part.c_str(), nullptr, scale);
+    return w > 0.0f ? w : static_cast<float>(part.size()) * Theme::instance().fontSize * 0.6f * scale;
+}
+
+float RichText::viewWidth() const
+{
+    return rect_.w > 0.0f ? rect_.w : 300.0f;
+}
+
+void RichText::ensureLayout(float width) const
+{
+    const auto& t = Theme::instance();
+    if (!layoutDirty_ && layoutW_ == width && layoutFont_ == t.fontSize) return;
+    layoutDirty_ = false;
+    layoutW_ = width;
+    layoutFont_ = t.fontSize;
+    lines_.clear();
+    blockLay_.clear();
+
+    const float availW = std::max(1.0f, width - t.padding * 2);
+    float y = 0;
+    for (int bi = 0; bi < static_cast<int>(blocks_.size()); ++bi)
+    {
+        const Block& b = blocks_[bi];
+        const float lineH = lineHeightOf(b);
+        const float scale = scaleOf(b);
+        float gap = 4.0f;
+        if (b.type == BlockType::Heading1) gap = 8;
+        if (b.type == BlockType::Heading2) gap = 6;
+        BlockLay bl;
+        bl.y = y;
+        bl.firstLine = static_cast<int>(lines_.size());
+
+        if (b.type == BlockType::CodeBlock)
         {
-            case BlockType::Heading1:
-                h += t.fontSize * 2.0f + 8;
-                break;
-            case BlockType::Heading2:
-                h += t.fontSize * 1.6f + 6;
-                break;
-            case BlockType::Heading3:
-                h += t.fontSize * 1.3f + 4;
-                break;
-            case BlockType::CodeBlock:
-                h += t.fontSize * 1.2f * 3 + 12;
-                break;
-            default:
-                h += t.fontSize + t.lineSpacing + 4;
-                break;
+            const String& code = b.spans.empty() ? String() : b.spans[0].text;
+            size_t pos = 0;
+            float maxW = 0;
+            float cy = 4;
+            for (;;)
+            {
+                size_t nl = code.find('\n', pos);
+                const size_t end = nl == String::npos ? code.size() : nl;
+                Line ln;
+                ln.y = y + cy;
+                ln.h = lineH;
+                ln.block = bi;
+                ln.indent = 4;
+                const float w = textW(code, pos, end, 1.0f);
+                maxW = std::max(maxW, w);
+                if (end > pos) ln.pieces.push_back({ bi, 0, static_cast<int>(pos), static_cast<int>(end), 0.0f, w });
+                lines_.push_back(std::move(ln));
+                cy += lineH;
+                if (nl == String::npos) break;
+                pos = nl + 1;
+            }
+            bl.contentW = maxW;
+            bl.h = cy + 4;
+            bl.lastLine = static_cast<int>(lines_.size());
+            blockLay_.push_back(bl);
+            y += bl.h + 4;
+            continue;
+        }
+
+        const float indent = b.type == BlockType::ListItem ? 14.0f : 0.0f;
+        const float room = std::max(1.0f, availW - indent);
+        float x = 0;
+        Line cur;
+        cur.y = y;
+        cur.h = lineH;
+        cur.block = bi;
+        cur.indent = indent;
+        auto flush = [&]()
+        {
+            lines_.push_back(std::move(cur));
+            y += lineH;
+            cur = Line();
+            cur.y = y;
+            cur.h = lineH;
+            cur.block = bi;
+            cur.indent = indent;
+            x = 0;
+        };
+        auto put = [&](int si, size_t c0, size_t c1, float w)
+        {
+            if (!cur.pieces.empty())
+            {
+                Piece& last = cur.pieces[cur.pieces.size() - 1];
+                if (last.span == si && last.c1 == static_cast<int>(c0))
+                {
+                    last.c1 = static_cast<int>(c1);
+                    last.w += w;
+                    x += w;
+                    return;
+                }
+            }
+            cur.pieces.push_back({ bi, si, static_cast<int>(c0), static_cast<int>(c1), x, w });
+            x += w;
+        };
+        for (int si = 0; si < static_cast<int>(b.spans.size()); ++si)
+        {
+            const String& tx = b.spans[si].text;
+            size_t i = 0;
+            while (i < tx.size())
+            {
+                // a word and the spaces after it
+                size_t j = i;
+                while (j < tx.size() && tx[j] != ' ') j += richUtf8Len(tx.c_str() + j);
+                const size_t wordEnd = j;
+                while (j < tx.size() && tx[j] == ' ') ++j;
+                const float wordW = textW(tx, i, wordEnd, scale);
+                const float fullW = j > wordEnd ? wordW + textW(tx, wordEnd, j, scale) : wordW;
+                if (x > 0 && x + wordW > room) flush();
+                if (wordW > room)
+                {
+                    // a word wider than the line breaks where the line ends
+                    size_t k = i;
+                    while (k < wordEnd)
+                    {
+                        size_t m = k;
+                        float used = 0;
+                        for (;;)
+                        {
+                            const size_t n = m + richUtf8Len(tx.c_str() + m);
+                            const float cw = textW(tx, m, n, scale);
+                            if (m > k && x + used + cw > room) break;
+                            used += cw;
+                            m = n;
+                            if (m >= wordEnd) break;
+                        }
+                        put(si, k, m, used);
+                        k = m;
+                        if (k < wordEnd) flush();
+                    }
+                    if (j > wordEnd) put(si, wordEnd, j, fullW - wordW);
+                }
+                else
+                    put(si, i, j, fullW);
+                i = j;
+            }
+        }
+        flush();
+        bl.h = y - bl.y;
+        bl.lastLine = static_cast<int>(lines_.size());
+        blockLay_.push_back(bl);
+        y += gap;
+    }
+    contentH_ = y + t.padding * 2;
+    if (blocks_.empty()) contentH_ = t.padding * 2;
+}
+
+float RichText::contentHeight() const
+{
+    ensureLayout(viewWidth());
+    return contentH_;
+}
+
+Widget::Vec2f RichText::sizeHint() const
+{
+    return hint_.note(Vec2f{ viewWidth(), contentHeight() });
+}
+
+float RichText::maxScrollY() const
+{
+    return std::max(0.0f, contentHeight() - rect_.h);
+}
+
+void RichText::setScrollable(bool on)
+{
+    if (scrollable_ == on) return;
+    scrollable_ = on;
+    scrollY_ = 0;
+    markDirty();
+    invalidateLayout();
+}
+
+void RichText::setSelectable(bool on)
+{
+    selectable_ = on;
+    acceptsFocus_ = on;
+    if (!on) clearSelection();
+}
+
+// ── selection ────────────────────────────────────────────────────────────────
+
+bool RichText::hasSelection() const
+{
+    return hasSel_ && !(anchor_ == caret_);
+}
+
+void RichText::clearSelection()
+{
+    if (!hasSel_) return;
+    hasSel_ = false;
+    markDirty();
+}
+
+void RichText::selectionRange(Pos& lo, Pos& hi) const
+{
+    lo = anchor_;
+    hi = caret_;
+    if (hi < lo)
+    {
+        const Pos t = lo;
+        lo = hi;
+        hi = t;
+    }
+}
+
+void RichText::selectAll()
+{
+    if (blocks_.empty()) return;
+    const int lb = static_cast<int>(blocks_.size()) - 1;
+    const Block& last = blocks_[lb];
+    const int ls = last.spans.empty() ? 0 : static_cast<int>(last.spans.size()) - 1;
+    anchor_ = { 0, 0, 0 };
+    caret_ = { lb, ls, last.spans.empty() ? 0 : static_cast<int>(last.spans[ls].text.size()) };
+    hasSel_ = true;
+    markDirty();
+}
+
+// x of the character `ch` of the span of piece `pieceIndex`, from the left of the content.
+float RichText::xOf(const Line& ln, int pieceIndex, int ch) const
+{
+    const Piece& pc = ln.pieces[pieceIndex];
+    const Block& b = blocks_[pc.block];
+    const float scale = scaleOf(b);
+    return pc.x + textW(b.spans[pc.span].text, pc.c0, static_cast<size_t>(std::max(pc.c0, std::min(ch, pc.c1))), scale);
+}
+
+RichText::Pos RichText::posAt(float lx, float ly) const
+{
+    Pos none;
+    if (lines_.empty()) return none;
+    const auto& t = Theme::instance();
+    ly -= t.padding;
+    lx -= t.padding;
+    // the line: the last one that starts above the point, with its lines' share of the gap
+    int li = 0;
+    for (int i = 0; i < static_cast<int>(lines_.size()); ++i)
+    {
+        if (lines_[i].y <= ly) li = i;
+        else break;
+    }
+    const Line& ln = lines_[li];
+    // a line with no piece (an empty line of code) takes the position of the nearest piece before it
+    if (ln.pieces.empty())
+    {
+        for (int i = li; i >= 0; --i)
+            if (!lines_[i].pieces.empty())
+            {
+                const Piece& pc = lines_[i].pieces[lines_[i].pieces.size() - 1];
+                return { pc.block, pc.span, pc.c1 };
+            }
+        return none;
+    }
+    const float scrollX = blockLay_[ln.block].scrollX;
+    const float px = lx - ln.indent + (blocks_[ln.block].type == BlockType::CodeBlock ? scrollX : 0.0f);
+    for (int pi = 0; pi < static_cast<int>(ln.pieces.size()); ++pi)
+    {
+        const Piece& pc = ln.pieces[pi];
+        const bool lastPiece = pi + 1 == static_cast<int>(ln.pieces.size());
+        if (px >= pc.x + pc.w && !lastPiece) continue;
+        // the character boundary nearest to px
+        const Block& b = blocks_[pc.block];
+        const String& tx = b.spans[pc.span].text;
+        const float scale = scaleOf(b);
+        size_t c = static_cast<size_t>(pc.c0);
+        float prev = pc.x;
+        while (c < static_cast<size_t>(pc.c1))
+        {
+            const size_t n = c + richUtf8Len(tx.c_str() + c);
+            const float nx = pc.x + textW(tx, pc.c0, n, scale);
+            if (px < (prev + nx) * 0.5f) break;
+            prev = nx;
+            c = n;
+        }
+        return { pc.block, pc.span, static_cast<int>(c) };
+    }
+    return none;
+}
+
+void RichText::selectWordAt(Pos p)
+{
+    const Block& b = blocks_[p.block];
+    if (b.spans.empty()) return;
+    const String& tx = b.spans[p.span].text;
+    auto isWord = [&](size_t i) { const unsigned char c = static_cast<unsigned char>(tx[i]); return c >= 0x80 || std::isalnum(c) || c == '_'; };
+    size_t a = static_cast<size_t>(p.ch), e = a;
+    if (a < tx.size() && !isWord(a) && a > 0 && isWord(a - 1)) { --a; --e; }
+    if (a < tx.size() && isWord(a))
+    {
+        while (a > 0 && isWord(a - 1)) --a;
+        while (e < tx.size() && isWord(e)) ++e;
+    }
+    anchor_ = { p.block, p.span, static_cast<int>(a) };
+    caret_ = { p.block, p.span, static_cast<int>(e) };
+    hasSel_ = true;
+}
+
+// The place in rawMd_ of a position; `end` for the end of a selection (a mark that closes after the text is taken along).
+size_t RichText::srcOf(Pos p, bool end) const
+{
+    const Block& b = blocks_[p.block];
+    if (b.spans.empty()) return end ? b.srcEnd : b.srcBegin;
+    const Span& sp = b.spans[p.span];
+    const int len = static_cast<int>(sp.text.size());
+    size_t at = sp.src + static_cast<size_t>(p.ch);
+    if (!end)
+    {
+        if (p.span == 0 && p.ch == 0) return b.srcBegin;
+        if (p.ch == 0)
+        {
+            switch (sp.style)
+            {
+                case SpanStyle::Bold: return at >= 2 ? at - 2 : at;
+                case SpanStyle::Italic:
+                case SpanStyle::Code:
+                case SpanStyle::Link: return at >= 1 ? at - 1 : at;
+                default: break;
+            }
+        }
+        return at;
+    }
+    if (p.span + 1 == static_cast<int>(b.spans.size()) && p.ch == len) return b.srcEnd;
+    if (p.ch == len)
+    {
+        switch (sp.style)
+        {
+            case SpanStyle::Bold: return std::min(at + 2, rawMd_.size());
+            case SpanStyle::Italic:
+            case SpanStyle::Code: return std::min(at + 1, rawMd_.size());
+            case SpanStyle::Link:
+            {
+                const size_t close = rawMd_.find(')', at);
+                return close == String::npos ? at : close + 1;
+            }
+            default: break;
         }
     }
-    return { 300, h };
+    return at;
 }
+
+String RichText::selectedText() const
+{
+    if (!hasSelection()) return String();
+    Pos lo, hi;
+    selectionRange(lo, hi);
+    const size_t a = srcOf(lo, false), z = srcOf(hi, true);
+    if (z <= a || a > rawMd_.size()) return String();
+    return rawMd_.substr(a, std::min(z, rawMd_.size()) - a);
+}
+
+void RichText::clipPlaceCursor(const MouseEvent& e)
+{
+    const Rect abs = absoluteRect();
+    ensureLayout(abs.w);
+    anchor_ = caret_ = posAt(e.x - abs.x, e.y - abs.y + (scrollable_ ? scrollY_ : 0.0f));
+    hasSel_ = false;
+    markDirty();
+}
+
+bool RichText::clipPointInSelection(const MouseEvent& e) const
+{
+    if (!hasSelection()) return false;
+    const Rect abs = absoluteRect();
+    ensureLayout(abs.w);
+    const Pos at = posAt(e.x - abs.x, e.y - abs.y + (scrollable_ ? scrollY_ : 0.0f));
+    Pos lo, hi;
+    selectionRange(lo, hi);
+    return !(at < lo) && !(hi < at);
+}
+
+// ── painting ─────────────────────────────────────────────────────────────────
 
 void RichText::paint(PaintContext& ctx)
 {
@@ -1319,183 +1753,178 @@ void RichText::paint(PaintContext& ctx)
     if (ctx.isClipped(abs)) return;
 
     const auto& t = Theme::instance();
+    ensureLayout(abs.w);
+    if (!scrollable_) invalidateLayoutIfHintChanged(hint_);
+    if (scrollable_) scrollY_ = std::max(0.0f, std::min(scrollY_, std::max(0.0f, contentH_ - abs.h)));
 
-    // Background
     ctx.fill.SetColor(t.panelColor);
     ctx.fill.Rectangle(abs.x, abs.y, abs.w, abs.h, true);
 
     ctx.pushClip(abs);
-
     linkRects_.clear();
 
-    float cx = abs.x + t.padding;
-    float cy = abs.y + t.padding - scrollY_;
-    float maxW = abs.w - t.padding * 2;
+    const float ox = abs.x + t.padding;
+    const float oy = abs.y + t.padding - (scrollable_ ? scrollY_ : 0.0f);
+    const float maxW = abs.w - t.padding * 2;
+    Pos lo, hi;
+    const bool sel = hasSelection();
+    if (sel) selectionRange(lo, hi);
 
-    for (const auto& block: blocks_)
+    for (int bi = 0; bi < static_cast<int>(blocks_.size()); ++bi)
     {
-        float lineH = t.fontSize + t.lineSpacing;
-        float scale = 1.0f;
-        float blockGap = 4.0f;
-
-        switch (block.type)
+        const Block& b = blocks_[bi];
+        const BlockLay& bl = blockLay_[bi];
+        const float top = oy + bl.y;
+        if (top > abs.y + abs.h || top + bl.h < abs.y) continue;
+        const float scale = scaleOf(b);
+        const bool code = b.type == BlockType::CodeBlock;
+        if (code)
         {
-            case BlockType::Heading1:
-                scale = 1.8f;
-                lineH = t.fontSize * scale + 8;
-                blockGap = 8;
-                break;
-            case BlockType::Heading2:
-                scale = 1.4f;
-                lineH = t.fontSize * scale + 6;
-                blockGap = 6;
-                break;
-            case BlockType::Heading3:
-                scale = 1.15f;
-                lineH = t.fontSize * scale + 4;
-                blockGap = 4;
-                break;
-            case BlockType::ListItem:
-                lineH = t.fontSize + 4;
-                break;
-            case BlockType::CodeBlock:
-                lineH = t.fontSize * 1.1f;
-                break;
-            default:
-                break;
-        }
-
-        float asc = ctx.font.GetAscender() * scale;
-        float ty = cy + asc;
-
-        // Code block background
-        if (block.type == BlockType::CodeBlock)
-        {
-            // Count lines in code
-            int codeLines = 1;
-            for (auto& sp: block.spans)
-                for (char c: sp.text)
-                    if (c == '\n') codeLines++;
-            float codeH = codeLines * lineH + 8;
             ctx.fill.SetColor(t.app.richCodeBg);
-            ctx.fill.RoundedRectangle(cx - 4, cy, maxW + 8, codeH, 3, 4, true);
-
-            // Render code line by line
-            ctx.font.SetColor(t.app.richCode);
-            float codeTy = cy + ctx.font.GetAscender() + 4;
-            size_t pos = 0;
-            for (auto& sp: block.spans)
-            {
-                while (pos < sp.text.size())
-                {
-                    size_t nl = sp.text.find('\n', pos);
-                    String ln = (nl == String::npos) ? sp.text.substr(pos)
-                                                     : sp.text.substr(pos, nl - pos);
-                    ctx.font.Print(ln.c_str(), cx + 4, codeTy);
-                    codeTy += lineH;
-                    pos = (nl == String::npos) ? sp.text.size() : nl + 1;
-                }
-            }
-            cy += codeLines * lineH + 12;
-            continue;
+            ctx.fill.RoundedRectangle(ox - 4, top, maxW + 8, bl.h, 3, 4, true);
+            ctx.pushClip(Rect{ ox, top, maxW, bl.h });
         }
-
-        // List bullet
-        float spanX = cx;
-        if (block.type == BlockType::ListItem)
+        if (b.type == BlockType::ListItem && bl.firstLine < bl.lastLine)
         {
             ctx.fill.SetColor(t.textColor);
-            ctx.fill.Circle(cx + 3, cy + lineH * 0.5f, 2, true);
-            spanX += 14;
+            ctx.fill.Circle(ox + 3, top + lines_[bl.firstLine].h * 0.5f, 2, true);
         }
-
-        // Heading underline
-        if (block.type == BlockType::Heading1 || block.type == BlockType::Heading2)
+        if (b.type == BlockType::Heading1 || b.type == BlockType::Heading2)
         {
             ctx.line.SetColor(t.borderColor);
-            ctx.line.Line2D(cx, cy + lineH - 2, cx + maxW, cy + lineH - 2);
+            ctx.line.Line2D(ox, top + bl.h - 2, ox + maxW, top + bl.h - 2);
         }
-
-        // Render spans
-        for (const auto& span: block.spans)
+        const float hx = code ? bl.scrollX : 0.0f;
+        for (int li = bl.firstLine; li < bl.lastLine; ++li)
         {
-            Color col = t.textColor;
-            switch (span.style)
+            const Line& ln = lines_[li];
+            const float ly = oy + ln.y;
+            if (ly > abs.y + abs.h || ly + ln.h < abs.y) continue;
+            const float asc = ctx.font.GetAscender() * scale;
+            for (int pi = 0; pi < static_cast<int>(ln.pieces.size()); ++pi)
             {
-                case SpanStyle::Bold:
-                    col = t.app.richBold;
-                    break;
-                case SpanStyle::Italic:
-                    col = t.app.richItalic;
-                    break;
-                case SpanStyle::Code:
-                    col = t.app.richCode;
-                    // Code bg
+                const Piece& pc = ln.pieces[pi];
+                const Span& sp = b.spans[pc.span];
+                const float px = ox + ln.indent + pc.x - hx;
+                const String part = sp.text.substr(pc.c0, pc.c1 - pc.c0);
+                if (sel)
+                {
+                    // the part of the piece inside the selection
+                    int s0 = pc.c0, s1 = pc.c1;
+                    const Pos a0 { pc.block, pc.span, pc.c0 }, a1 { pc.block, pc.span, pc.c1 };
+                    if (lo < a1 && a0 < hi)
                     {
-                        float cw = ctx.font.GetTextWidth(span.text.c_str()) * scale;
-                        ctx.fill.SetColor(t.app.richCodeBg);
-                        ctx.fill.RoundedRectangle(spanX - 2, cy + 1, cw + 4, lineH - 2, 2, 4, true);
+                        if (a0 < lo) s0 = lo.ch;
+                        if (hi < a1) s1 = hi.ch;
+                        if (s1 > s0)
+                        {
+                            const float x0 = px + textW(sp.text, pc.c0, s0, scale);
+                            const float x1 = px + textW(sp.text, pc.c0, s1, scale);
+                            ctx.fill.SetColor(t.selectionColor.r, t.selectionColor.g, t.selectionColor.b, t.selectionColor.a);
+                            ctx.fill.Rectangle(x0, ly, x1 - x0, ln.h, true);
+                        }
                     }
-                    break;
-                case SpanStyle::Link:
-                    col = t.app.richLink;
-                    {
-                        float lw = ctx.font.GetTextWidth(span.text.c_str()) * scale;
-                        linkRects_.push_back({ spanX, cy, lw, lineH, span.url });
-                        // Underline
+                }
+                Color col = t.textColor;
+                switch (sp.style)
+                {
+                    case SpanStyle::Bold: col = t.app.richBold; break;
+                    case SpanStyle::Italic: col = t.app.richItalic; break;
+                    case SpanStyle::Code:
+                        col = t.app.richCode;
+                        if (!code)
+                        {
+                            ctx.fill.SetColor(t.app.richCodeBg);
+                            ctx.fill.RoundedRectangle(px - 2, ly + 1, pc.w + 4, ln.h - 2, 2, 4, true);
+                        }
+                        break;
+                    case SpanStyle::Link:
+                        col = t.app.richLink;
+                        linkRects_.push_back({ px, ly, pc.w, ln.h, sp.url });
                         ctx.line.SetColor(col);
-                        ctx.line.Line2D(spanX, ty + 2, spanX + lw, ty + 2);
-                    }
-                    break;
-                default:
-                    break;
+                        ctx.line.Line2D(px, ly + asc + 2, px + pc.w, ly + asc + 2);
+                        break;
+                    default: break;
+                }
+                ctx.font.SetColor(col);
+                ctx.font.scale = scale;
+                ctx.font.Print(part.c_str(), px, ly + asc);
+                ctx.font.scale = 1.0f;
             }
-            ctx.font.SetColor(col);
-            ctx.font.scale = scale;
-            ctx.font.Print(span.text.c_str(), spanX, ty);
-            spanX += ctx.font.GetTextWidth(span.text.c_str());
-            ctx.font.scale = 1.0f;
         }
-
-        cy += lineH + blockGap;
+        if (code) ctx.popClip();
     }
 
     ctx.popClip();
-
     Widget::paint(ctx);
 }
 
+// ── input ────────────────────────────────────────────────────────────────────
+
 void RichText::onMousePress(MouseEvent& e)
 {
-    Rect abs = absoluteRect();
-    float mx = e.x, my = e.y;
     for (const auto& lr: linkRects_)
     {
-        if (mx >= lr.x && mx < lr.x + lr.w && my >= lr.y && my < lr.y + lr.h)
+        if (e.x >= lr.x && e.x < lr.x + lr.w && e.y >= lr.y && e.y < lr.y + lr.h)
         {
             linkClicked.emit(lr.url);
             e.consumed = true;
             return;
         }
     }
+    if (!selectable_) return;
+    if (e.button != 0 && textclip::onMouse(*this, e)) return;
+    if (e.button != 0) return;
+    const Rect abs = absoluteRect();
+    ensureLayout(abs.w);
+    const Pos at = posAt(e.x - abs.x, e.y - abs.y + (scrollable_ ? scrollY_ : 0.0f));
+    if (blocks_.empty()) return;
+    anchor_ = caret_ = at;
+    hasSel_ = true;
+    if (e.clickCount == 2) selectWordAt(at);
+    else if (e.clickCount >= 3)
+    {
+        const Block& b = blocks_[at.block];
+        anchor_ = { at.block, 0, 0 };
+        const int ls = b.spans.empty() ? 0 : static_cast<int>(b.spans.size()) - 1;
+        caret_ = { at.block, ls, b.spans.empty() ? 0 : static_cast<int>(b.spans[ls].text.size()) };
+    }
+    dragging_ = e.clickCount == 1;
+    markDirty();
+    e.consumed = true;
 }
 
 void RichText::onMouseMove(MouseEvent& e)
 {
-    Rect abs = absoluteRect();
-    float mx = e.x, my = e.y;
+    if (dragging_)
+    {
+        const Rect abs = absoluteRect();
+        ensureLayout(abs.w);
+        caret_ = posAt(e.x - abs.x, e.y - abs.y + (scrollable_ ? scrollY_ : 0.0f));
+        markDirty();
+        e.consumed = true;
+        return;
+    }
     int prev = hoveredLink_;
     hoveredLink_ = -1;
     for (int i = 0; i < static_cast<int>(linkRects_.size()); ++i)
     {
         auto& lr = linkRects_[i];
-        if (mx >= lr.x && mx < lr.x + lr.w && my >= lr.y && my < lr.y + lr.h)
+        if (e.x >= lr.x && e.x < lr.x + lr.w && e.y >= lr.y && e.y < lr.y + lr.h)
         {
             hoveredLink_ = i;
             break;
         }
     }
     if (hoveredLink_ != prev) markDirty();
+}
+
+void RichText::onMouseRelease(MouseEvent& e)
+{
+    if (!dragging_) return;
+    dragging_ = false;
+    e.consumed = true;
+    textclip::publishSelection(*this);
 }
 
 void RichText::onMouseLeave()
@@ -1508,12 +1937,37 @@ void RichText::onMouseLeave()
     Widget::onMouseLeave();
 }
 
+void RichText::onKeyPress(KeyEvent& e)
+{
+    if (!selectable_) return;
+    if (textclip::onKey(*this, e)) return;
+    Widget::onKeyPress(e);
+}
+
 void RichText::onMouseScroll(MouseEvent& e)
 {
-    float totalH = sizeHint().y;
-    float maxS = std::max(0.0f, totalH - rect_.h);
+    ensureLayout(rect_.w);
+    // sideways (or Shift): the code block under the mouse, when it is wider than the room
+    const float horizontal = (e.scrollX != 0.0f) ? e.scrollX : (e.shift ? e.scrollY : 0.0f);
+    if (horizontal != 0.0f)
+    {
+        const Rect abs = absoluteRect();
+        const float ly = e.y - abs.y + (scrollable_ ? scrollY_ : 0.0f) - Theme::instance().padding;
+        for (int bi = 0; bi < static_cast<int>(blocks_.size()); ++bi)
+        {
+            BlockLay& bl = blockLay_[bi];
+            if (blocks_[bi].type != BlockType::CodeBlock || ly < bl.y || ly > bl.y + bl.h) continue;
+            const float more = bl.contentW + 8 - (abs.w - Theme::instance().padding * 2);
+            if (more <= 0) break;
+            bl.scrollX = std::max(0.0f, std::min(bl.scrollX - horizontal * 30, more));
+            markDirty();
+            e.consumed = true;
+            return;
+        }
+    }
+    if (!scrollable_) return;
     scrollY_ -= e.scrollY * 30;
-    scrollY_ = std::max(0.0f, std::min(scrollY_, maxS));
+    scrollY_ = std::max(0.0f, std::min(scrollY_, maxScrollY()));
     markDirty();
     e.consumed = true;
 }
