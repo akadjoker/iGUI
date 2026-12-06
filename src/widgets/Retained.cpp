@@ -247,6 +247,7 @@ struct FontAtlas::Impl
     bool rgbaFresh = false;
     bool color = false;
     bool dirty = false;
+    uint32_t generation = 0; // moved whenever the glyphs' places on the dynamic page, or the page, change
     int penX = 1, penY = 1, rowHeight = 0;
     // the platform's emoji font: 0 not wanted, 1 wanted and not read yet, 2 read (it is the last of fallbacks), 3 not found
     int systemEmoji = 0;
@@ -286,6 +287,7 @@ struct FontAtlas::Impl
         rgbaFresh = false;
         penX = penY = 1;
         rowHeight = 0;
+        ++generation;
     }
     // The page becomes RGBA, what it holds kept: the first colour glyph is about to go on it.
     void makeColor()
@@ -442,6 +444,7 @@ bool FontAtlas::prepareDynamic()
     impl_->color = false;
     impl_->penX = impl_->penY = 1;
     impl_->rowHeight = 0;
+    ++impl_->generation;
     impl_->enabled = false;
     impl_->dirty = false;
     // pixel (0, 0), where the baked page has its white texel (whitePixelUV), is white here too (nothing is packed at it: the pen
@@ -455,12 +458,17 @@ bool FontAtlas::enableDynamic(TextureHandle texture)
     if (!impl_ || !impl_->hasPage() || !texture) return false;
     impl_->texture = texture;
     impl_->enabled = true;
+    ++impl_->generation;
     return true;
 }
 
 void FontAtlas::disableDynamic()
 {
-    if (impl_) impl_->enabled = false;
+    if (impl_)
+    {
+        impl_->enabled = false;
+        ++impl_->generation;
+    }
 }
 
 bool FontAtlas::dynamicEnabled() const
@@ -503,6 +511,14 @@ const unsigned char* FontAtlas::dynamicAlpha() const
 bool FontAtlas::dynamicColor() const
 {
     return impl_ && impl_->color;
+}
+uint32_t FontAtlas::dynamicGeneration() const
+{
+    return impl_ ? impl_->generation : 0;
+}
+uint32_t Font::atlasGeneration() const
+{
+    return atlas_ ? atlas_->dynamicGeneration() : 0;
 }
 bool FontAtlas::dynamicDirty() const
 {
@@ -553,6 +569,7 @@ void FontAtlas::setPixelScale(float scale)
         impl_->clearPage();
         impl_->dirty = true;
     }
+    ++impl_->generation;
     for (Font* f: impl_->sized)
     {
         f->pixelScale_ = scale;

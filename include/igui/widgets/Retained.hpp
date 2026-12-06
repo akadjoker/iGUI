@@ -481,6 +481,8 @@ public:
     {
         return dynamic_;
     }
+    /// FontAtlas::dynamicGeneration() of the atlas this font belongs to (0 for a font made by hand).
+    uint32_t atlasGeneration() const;
 
 private:
     friend class FontAtlas;
@@ -585,6 +587,10 @@ public:
     /// (dynamicPixels() makes an RGBA copy of it only when it is asked for). null while there is no page.
     const unsigned char* dynamicAlpha() const;
     bool dynamicColor() const;
+    /// Moves whenever a glyph of the dynamic page may be somewhere else or the page itself changed (the page filled up and started
+    /// again, the pixel scale changed, the page was made or its texture given or taken). A batch of glyph places recorded under another
+    /// number is stale.
+    uint32_t dynamicGeneration() const;
     bool dynamicDirty() const;
     void clearDynamicDirty();
     // Device pixels per unit of the sizes asked for (a window on a 2x screen with the UI in
