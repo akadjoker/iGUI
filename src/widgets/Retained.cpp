@@ -239,6 +239,7 @@ struct FontAtlas::Impl
     ct::Vector<unsigned char> rgbaCache;
     bool rgbaFresh = false;
     bool dirty = false;
+    uint32_t generation = 0; // moved whenever the glyphs' places on the dynamic page, or the page, change
     int penX = 1, penY = 1, rowHeight = 0;
 
     ~Impl()
@@ -275,6 +276,7 @@ bool FontAtlas::prepareDynamic()
     impl_->rgbaFresh = false;
     impl_->penX = impl_->penY = 1;
     impl_->rowHeight = 0;
+    ++impl_->generation;
     impl_->enabled = false;
     impl_->dirty = false;
     // pixel (0, 0), where the baked page has its white texel (whitePixelUV), is white here too (nothing is packed at it: the pen
@@ -288,12 +290,17 @@ bool FontAtlas::enableDynamic(TextureHandle texture)
     if (!impl_ || impl_->alpha.empty() || !texture) return false;
     impl_->texture = texture;
     impl_->enabled = true;
+    ++impl_->generation;
     return true;
 }
 
 void FontAtlas::disableDynamic()
 {
-    if (impl_) impl_->enabled = false;
+    if (impl_)
+    {
+        impl_->enabled = false;
+        ++impl_->generation;
+    }
 }
 
 bool FontAtlas::dynamicEnabled() const
@@ -332,6 +339,14 @@ const unsigned char* FontAtlas::dynamicPixels() const
 const unsigned char* FontAtlas::dynamicAlpha() const
 {
     return impl_ && !impl_->alpha.empty() ? impl_->alpha.data() : nullptr;
+}
+uint32_t FontAtlas::dynamicGeneration() const
+{
+    return impl_ ? impl_->generation : 0;
+}
+uint32_t Font::atlasGeneration() const
+{
+    return atlas_ ? atlas_->dynamicGeneration() : 0;
 }
 bool FontAtlas::dynamicDirty() const
 {
@@ -386,6 +401,7 @@ void FontAtlas::setPixelScale(float scale)
         impl_->rowHeight = 0;
         impl_->dirty = true;
     }
+    ++impl_->generation;
     for (Font* f: impl_->sized)
     {
         f->pixelScale_ = scale;
@@ -448,6 +464,7 @@ bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint)
             impl_->rgbaFresh = false;
             impl_->penX = impl_->penY = 1;
             impl_->rowHeight = 0;
+            ++impl_->generation;
             for (Font* f: impl_->sized) f->clearGlyphs();
         }
         ct::Vector<unsigned char> alpha(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
