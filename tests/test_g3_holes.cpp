@@ -10,6 +10,7 @@
 #include <igui/widgets/DirCache.hpp>
 #include <igui/widgets/FileSystem.hpp>
 #include <igui/widgets/StateMachineEditor.hpp>
+#include <igui/widgets/WidgetSerializer.hpp>
 
 #include <math.h>
 #include <stdio.h>
@@ -390,6 +391,192 @@ void testDialogsAndPopups()
     }
 }
 
+void testMathTypes()
+{
+    printf("the vector, matrix and colour helpers\n");
+    const Vec2f a{3.0f, 4.0f}, b{1.0f, -2.0f};
+    check(a.length() == 5.0f, "length of (3,4)");
+    check(a.dot(b) == -5.0f, "dot product");
+    check(fabsf(a.normalized().length() - 1.0f) < 1e-5f, "a normalised vector has length 1");
+    check(Vec2f{0.0f, 0.0f}.normalized().length() == 0.0f, "the zero vector normalised stays zero");
+    check((a + b) == Vec2f(4.0f, 2.0f) && (a - b) == Vec2f(2.0f, 6.0f) && (a * 2.0f) == Vec2f(6.0f, 8.0f) && -a == Vec2f(-3.0f, -4.0f),
+            "vector arithmetic");
+    Vec2f c = a;
+    c += b;
+    c -= Vec2f{1.0f, 1.0f};
+    check(c != a && !(c == a), "compound assignment and comparison");
+    Vec3f v3{1.0f, 2.0f, 3.0f};
+    v3 += Vec3f{1.0f, 1.0f, 1.0f};
+    v3 -= Vec3f{0.5f, 0.5f, 0.5f};
+    check(v3 != Vec3f(1.0f, 2.0f, 3.0f) && v3 == v3, "vec3 operators");
+    Vec4f v4{1.0f, 2.0f, 3.0f, 4.0f};
+    check((v4 + v4) == Vec4f(2.0f, 4.0f, 6.0f, 8.0f) && (v4 * 2.0f) == (v4 + v4) && v4 != Vec4f(0.0f, 0.0f, 0.0f, 0.0f), "vec4 operators");
+    check(Math::abs2(-3.0f) == 3.0f && Math::sign(-2.0f) == -1.0f && Math::sign(2.0f) == 1.0f && Math::lerp(0.0f, 10.0f, 0.5f) == 5.0f,
+            "scalar helpers");
+    check(fabsf(Math::toDegrees(Math::toRadians(90.0f)) - 90.0f) < 1e-4f, "degrees and radians");
+    float src[16];
+    for (int i = 0; i < 16; ++i) src[i] = static_cast<float>(i);
+    Mat4f m(src);
+    check(m.ptr()[5] == 5.0f, "a matrix keeps what it was made from");
+    const Mat4f& cm = m;
+    check(cm.ptr()[15] == 15.0f, "the const pointer");
+    check(Mat4f::identity().ptr()[0] == 1.0f && Mat4f::identity().ptr()[1] == 0.0f, "identity");
+    Color col(0x11223344u);
+    (void) col.ToUInt();
+    (void) col.ToRGBA();
+    col.Set(1, 2, 3, 4);
+    check(col.r == 1 && col.a == 4, "Set");
+    const Color f = Color::FromFloat(1.0f, 0.5f, 0.0f, 1.0f);
+    check(f.r == 255 && f.b == 0, "FromFloat");
+    (void) Color::FromFloat(-3.0f, 7.0f, 0.0f, NAN);
+    float hh = 0, ss = 0, vv = 0;
+    Color::FromHSV(120.0f, 1.0f, 1.0f, 1.0f).ToHSV(hh, ss, vv);
+    check(fabsf(hh - 120.0f) < 2.0f && ss > 0.9f && vv > 0.9f, "HSV round trip");
+    (void) Color::FromHSV(-50.0f, 5.0f, -1.0f, 2.0f);
+    (void) Color::FromHSV(NAN, NAN, NAN, NAN);
+    Color(0, 0, 0, 0).ToHSV(hh, ss, vv);
+}
+
+void testModels()
+{
+    printf("list, tree and proxy models\n");
+    ListModel list(3);
+    ct::Vector<String> row;
+    row.push_back("a");
+    row.push_back("b");
+    row.push_back("c");
+    list.addRow(row);
+    list.addRow(row);
+    list.setHeaders(row);
+    list.setCheckable(true);
+    list.setColumnReadOnly(1, true);
+    list.setColumnReadOnly(5, false);
+    check(list.rows().size() == 2, "rows");
+    check(list.flags(list.index(0, 0)) != list.flags(list.index(0, 1)), "a read only column has other flags");
+    (void) list.flags(ModelIndex());
+    check(list.index(0, 0) == list.index(0, 0) && list.index(0, 0) != list.index(1, 0), "model index comparison");
+    check(list.indexForId(list.itemId(list.index(1, 2)), 2).row() == 1, "an index from an id");
+    check(!list.hasChildren(list.index(0, 0)), "a list row has no children");
+    list.setData(list.index(0, 0), "z", ItemRole::Edit);
+    list.setData(ModelIndex(), "z", ItemRole::Edit);
+    list.sort(0, true);
+    list.sort(0, false);
+    list.sort(99, true);
+    TreeModel tree(2);
+    ct::Vector<String> cells;
+    cells.push_back("root");
+    cells.push_back("1");
+    TreeModel::Node* root = tree.addRoot(cells);
+    cells[0] = "child";
+    root->addChild(cells);
+    tree.setHeaders(cells);
+    const ModelIndex top = tree.index(0, 0, ModelIndex());
+    check(top.isValid() && tree.hasChildren(top), "a tree root with a child");
+    check(tree.columnCount(top) == 2, "tree columns");
+    check(tree.data(top, ItemRole::Display) == String("root"), "tree data");
+    check(tree.headerData(0, true) == String("child"), "tree header");
+    check(tree.parent(tree.index(0, 0, top)) == top, "the parent of a child");
+    check(!tree.parent(top).isValid(), "a root has no parent");
+    (void) tree.index(5, 5, top);
+    (void) tree.index(0, 0, ModelIndex(99, 99, nullptr));
+    SortFilterProxyModel proxy(&list);
+    proxy.setFilterCaseSensitive(true);
+    check(proxy.sourceModel() == &list, "the source of a proxy");
+    (void) proxy.flags(proxy.index(0, 0));
+    proxy.setData(proxy.index(0, 0), "y", ItemRole::Edit);
+    proxy.setData(ModelIndex(), "y", ItemRole::Edit);
+}
+
+void testSerializerFiles()
+{
+    printf("a widget tree to a file and back\n");
+    Harness h(600.0f, 400.0f);
+    h.io().writeFile = [](const String& path, const String& data) -> bool
+    {
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f) return false;
+        const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+        fclose(f);
+        return ok;
+    };
+    h.io().readFile = [](const String& path) -> String
+    {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return String();
+        String out;
+        char buf[512];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        fclose(f);
+        return out;
+    };
+    WidgetSerializer::registerBuiltinTypes();
+    Widget* holder = h.root()->createChild<Widget>();
+    holder->createChild<Button>("one");
+    holder->createChild<Label>("two");
+    BoxLayout* box = holder->createChild<BoxLayout>(LayoutDir::Horizontal);
+    box->createChild<Slider>(0.0f, 1.0f, 0.5f);
+    check(WidgetSerializer::saveToFile(holder, "tree.json"), "save to a file");
+    Widget* target = h.root()->createChild<Widget>();
+    Widget* back = WidgetSerializer::loadFromFile("tree.json", target);
+    check(back != nullptr, "load from a file");
+    check(WidgetSerializer::loadFromFile("nothing.json", target) == nullptr, "load from a file that is not there");
+    check(!WidgetSerializer::saveToFile(holder, "/nowhere/at/all/tree.json"), "save to a path that cannot be written");
+    FILE* f = fopen("broken.json", "wb");
+    if (f)
+    {
+        fputs("{ \"type\": [1, 2", f);
+        fclose(f);
+    }
+    check(WidgetSerializer::loadFromFile("broken.json", target) == nullptr, "load a broken file");
+    h.relayout();
+    h.frames(2);
+    remove("tree.json");
+    remove("broken.json");
+}
+
+void testStagesAndTags()
+{
+    printf("stages, transitions, tags, the icon atlas\n");
+    Harness h(600.0f, 400.0f);
+    WidgetApp& app = h.app;
+    Widget* a = app.addStage("stage_a");
+    Widget* b = app.addStage("stage_b");
+    check(a != nullptr && b != nullptr, "two stages");
+    Button* tagged = a->createChild<Button>("t");
+    tagged->addTag("the_tag");
+    app.setStage("stage_a");
+    h.frames(2);
+    check(app.widgetsByTag("the_tag").size() == 1, "a widget found by its tag");
+    check(app.widgetsByTag("no_tag").empty(), "a tag nobody has");
+    Camera2D cam;
+    cam.scale = 2.0f;
+    app.setStageCamera("stage_a", cam);
+    app.setStageCamera("no_stage", cam);
+    app.setStageBgColor("stage_a", Color(9, 9, 9, 255));
+    app.setStageBgColor("no_stage", Color(9, 9, 9, 255));
+    const TransitionType types[] = {TransitionType::None, TransitionType::SlideLeft, TransitionType::SlideUp, TransitionType::CoverDown};
+    for (TransitionType t: types)
+    {
+        app.setTransition(t, 0.05f, EaseType::Linear);
+        check(app.setStage("stage_b"), "switch to b");
+        h.frames(8);
+        check(app.setStage("stage_a"), "switch to a");
+        h.frames(8);
+    }
+    check(!app.setStage("no_stage"), "a stage that is not there");
+    app.setTransition(TransitionType::None, -1.0f, EaseType::Linear);
+    app.setTransition(TransitionType::SlideLeft, 0.0f, EaseType::Linear);
+    app.setStage("stage_b");
+    h.frames(2);
+    (void) app.iconAtlas();
+    int w = 0, hgt = 0;
+    check(!app.loadImageTexture("/nowhere/at/all.png", w, hgt), "an image that is not there");
+    app.setDebugLayout(true);
+    h.frames(3);
+    app.setDebugLayout(false);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -405,6 +592,10 @@ int main(int argc, char** argv)
     if (wanted("statemachine")) testStateMachine();
     if (wanted("anchors")) testAnchorsAndBorders();
     if (wanted("drawlist")) testDrawListPaths();
+    if (wanted("math")) testMathTypes();
+    if (wanted("models")) testModels();
+    if (wanted("serializer")) testSerializerFiles();
+    if (wanted("stages")) testStagesAndTags();
     if (wanted("drag")) testDragPairs();
     if (wanted("dialogs")) testDialogsAndPopups();
     shutdown();
