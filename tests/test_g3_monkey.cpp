@@ -181,6 +181,11 @@ public:
         const double t0 = now();
         execute(e);
         times_.push_back(static_cast<float>(now() - t0));
+        static const char* slowEnv = getenv("IGUI_MONKEY_SLOW_MS");
+        if (slowEnv && checks_ && static_cast<double>(times_.back()) * 1000.0 > atof(slowEnv))
+            fprintf(stderr, "slow step %d: %.0f ms, event kind %d n %d at %.0f,%.0f, stage %s, popup %s\n", index,
+                    static_cast<double>(times_.back()) * 1000.0, e.kind, e.n, static_cast<double>(e.x), static_cast<double>(e.y),
+                    h_.app.currentStageName().c_str(), h_.app.popup() ? h_.app.popup()->typeName() : "none");
         if (!checks_) return true;
         if (!consistent(index)) return false;
         if (times_.back() > ceiling())

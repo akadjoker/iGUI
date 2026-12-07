@@ -634,6 +634,7 @@ private:
     // What paint worked out for the texts it prints (PaintContext::printElided): a few for each row, and
     // one for the name and one for the text of the description panel.
     ct::Vector<ElideMemo> memos_;
+    String textScratch_;
     ElideMemo descNameMemo_;
     ElideMemo descTextMemo_;
 

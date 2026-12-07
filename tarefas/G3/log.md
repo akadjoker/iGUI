@@ -27,3 +27,4 @@
 - Monkey, Timeline::sortByStart allocated its merge buffer at every paint once the clips were out of order: the buffer is a member now (test: testIdleTimeline in tests/test_g3_edges.cpp, failed before).
 - Monkey, WaveformView::buildEnvelope returned a new vector at every paint: a member buffer now (testIdleWaveform in tests/test_g3_edges.cpp, failed before).
 - Monkey, CodeEditor::paintOccurrences copied the word at the cursor into a new String at every paint (heap for words over the small-string size): a member buffer (testIdleCodeEditor in tests/test_g3_edges.cpp, failed before).
+- Monkey, PropertyGrid::paintRow built a String for the vector, range and colour texts at every paint (heap once a number prints longer than the small-string size, as a huge float does): one scratch String (testIdlePropertyGrid in tests/test_g3_edges.cpp, failed before).

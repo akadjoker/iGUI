@@ -1947,6 +1947,12 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         return;
     }
 
+    auto scratch = [this](const char* text) -> const String&
+    {
+        textScratch_.assign(text, strlen(text));
+        return textScratch_;
+    };
+
     // ── Slider helper ────────────────────────────────────────────────────
     auto drawSliderBar = [&](float sx, float sy, float sw, float sh, float val, float mn, float mxa,
                                  const String& label, ElideMemo& labelMemo, Color barCol)
@@ -2006,7 +2012,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
             snprintf(buf, 20, "#%02X%02X%02X", d.value.r, d.value.g, d.value.b);
             ctx.font.SetColor(t.prop.colorHex);
             const float hexX = valTextX + sw2 + 4.f;
-            ctx.printElided({ hexX, y, valTextX + valW - hexX, rowHeight_ }, String(buf), textY, asc, memo[kValue], fontId);
+            ctx.printElided({ hexX, y, valTextX + valW - hexX, rowHeight_ }, scratch(buf), textY, asc, memo[kValue], fontId);
             break;
         }
         case PropType::Combo:
@@ -2045,7 +2051,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
                 if (draggingSlider_ && activeRow_ == idx && dragComponent_ == c)
                     bc = Color(std::min(255, bc.r + 30), std::min(255, bc.g + 30),
                             std::min(255, bc.b + 30), 220);
-                drawSliderBar(cx2, y + 2, compW, rowHeight_ - 4, d.value[c], d.min, d.max, String(buf), memo[kValue + c], bc);
+                drawSliderBar(cx2, y + 2, compW, rowHeight_ - 4, d.value[c], d.min, d.max, scratch(buf), memo[kValue + c], bc);
             }
             break;
         }
@@ -2096,7 +2102,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
             char buf[48];
             numtext::cformat(buf, 48, "%.1f - %.1f", d.lo, d.hi);
             ctx.font.SetColor(t.prop.sliderText);
-            ctx.printElided({ valTextX + 3, y, valW - 6, rowHeight_ }, String(buf), textY, asc, memo[kValue], fontId);
+            ctx.printElided({ valTextX + 3, y, valW - 6, rowHeight_ }, scratch(buf), textY, asc, memo[kValue], fontId);
             break;
         }
         default:

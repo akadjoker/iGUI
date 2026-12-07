@@ -835,6 +835,23 @@ void testIdleCodeEditor()
     check(gAllocs == before, "a code editor, cursor in a long word: no heap request in 8 idle frames");
 }
 
+void testIdlePropertyGrid()
+{
+    printf("a property grid with big numbers in vectors and ranges draws without asking the heap\n");
+    Harness h(900.0f, 600.0f);
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    g->setRect(Rect(0.0f, 0.0f, 600.0f, 400.0f));
+    g->addVec3("v3", 3.0e38f, -3.0e38f, 1.0e30f, -3.4e38f, 3.4e38f);
+    g->addVec2("v2", 1.0e20f, 2.0e20f, -3.4e38f, 3.4e38f);
+    g->addRange("r", -3.0e38f, 3.0e38f, -3.4e38f, 3.4e38f);
+    g->addColor("c", Color(1, 2, 3, 255));
+    h.relayout();
+    h.frames(200);
+    const unsigned long long before = gAllocs;
+    h.frames(8);
+    check(gAllocs == before, "a property grid with big numbers: no heap request in 8 idle frames");
+}
+
 void testIdleWaveform()
 {
     printf("a waveform with data draws without asking the heap\n");
@@ -878,6 +895,7 @@ int main(int argc, char** argv)
     {
         testIdleTimeline();
         testIdleCodeEditor();
+        testIdlePropertyGrid();
         testIdleWaveform();
     }
     shutdown();
