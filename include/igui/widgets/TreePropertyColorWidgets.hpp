@@ -182,6 +182,9 @@ private:
     ct::Vector<TreeNode*> children_;
     bool expanded_ = true;
     bool dimmed_ = false;
+    AbstractItemModel::ItemId modelId_ = 0;
+    bool modelExpanded_ = true;
+    bool inModel_ = false;
     static unsigned int sRevision_;
 };
 
@@ -364,6 +367,10 @@ private:
     TreeModel* model_ = nullptr;
     AbstractItemModel::Connections modelSlots_;
     void detachModel();
+    void syncModel();
+    TreeNode* syncNode(TreeModel::Node* source, TreeNode* parent);
+    void updateModelNode(TreeNode* node, const TreeModel::Node* source);
+    ct::HashMap<AbstractItemModel::ItemId, TreeNode*> modelNodes_;
     float scrollOffset_ = 0.0f;
     float rowHeight_ = 24.0f;
     float indent_ = 16.0f;

@@ -450,57 +450,84 @@ void TreeView::detachModel()
 
 void TreeView::setModel(TreeModel* model)
 {
+    if (model_ == model) return;
     detachModel();
+    clear();
     model_ = model;
     if (!model_) return;
 
-    // Build TreeNode wrappers from the model for rendering
-    // (TreeView currently renders via TreeNode, so we sync from model)
-    modelSlots_.reset = model_->modelReset.connect(
-            [this]
-            {
-                // Rebuild tree nodes from model
-                clear();
-                if (!model_) return;
-                ct::Function<void(TreeModel::Node*, TreeNode*)> syncNode;
-                syncNode = [&](TreeModel::Node* mn, TreeNode* parent)
-                {
-                    for (auto* mc: mn->children)
-                    {
-                        auto* tn = parent ? parent->addChild(mc->cells.empty() ? "" : mc->cells[0])
-                                          : addRoot(mc->cells.empty() ? "" : mc->cells[0]);
-                        if (!mc->iconName.empty()) tn->setIcon(mc->iconName);
-                        tn->setExpanded(mc->expanded);
-                        syncNode(mc, tn);
-                    }
-                };
-                for (auto* root: model_->roots())
-                {
-                    auto* tn = addRoot(root->cells.empty() ? "" : root->cells[0]);
-                    if (!root->iconName.empty()) tn->setIcon(root->iconName);
-                    tn->setExpanded(root->expanded);
-                    syncNode(root, tn);
-                }
-                flatDirty_ = true;
-                markDirty();
-            });
-    modelSlots_.inserted = model_->rowsInserted.connect(
-            [this]
-            {
-                flatDirty_ = true;
-                markDirty();
-            });
-    modelSlots_.changed = model_->dataChanged.connect([this](ModelIndex) { markDirty(); });
-    modelSlots_.destroyed = model_->destroyed.connect(
-            [this]
-            {
-                model_ = nullptr;
-                modelSlots_ = AbstractItemModel::Connections();
-                markDirty();
-            });
+    modelSlots_.changed = model_->modelChanged.connect([this](const AbstractItemModel::Change& change)
+    {
+        if (change.kind == AbstractItemModel::Change::Data)
+        {
+            auto* source = model_->nodeFromIndex(change.cell);
+            auto* node = modelNodes_.find(model_->itemId(change.cell));
+            if (node) updateModelNode(*node, source);
+            flatDirty_ = true;
+            markDirty();
+            return;
+        }
+        if (change.kind == AbstractItemModel::Change::Reset) clear();
+        syncModel();
+    });
+    modelSlots_.destroyed = model_->destroyed.connect([this]
+    {
+        model_ = nullptr;
+        modelSlots_ = AbstractItemModel::Connections();
+        clear();
+    });
+    syncModel();
+}
 
-    // Initial sync
-    model_->endResetModel();
+TreeNode* TreeView::syncNode(TreeModel::Node* source, TreeNode* parent)
+{
+    const auto id = model_->itemId(ModelIndex(0, 0, source));
+    auto* existing = modelNodes_.find(id);
+    auto* node = existing ? *existing : new TreeNode(String());
+    modelNodes_[id] = node;
+    node->view_ = this;
+    node->parent_ = parent;
+    node->modelId_ = id;
+    node->inModel_ = true;
+    updateModelNode(node, source);
+    node->children_.clear();
+    for (auto* child : source->children) node->children_.push_back(syncNode(child, node));
+    return node;
+}
+
+void TreeView::updateModelNode(TreeNode* node, const TreeModel::Node* source)
+{
+    node->setText(source->cells.empty() ? String() : source->cells[0]);
+    if (node->iconStr_ != source->iconName) node->setIcon(source->iconName);
+    if (node->modelExpanded_ != source->expanded)
+    {
+        node->expanded_ = source->expanded;
+        node->modelExpanded_ = source->expanded;
+    }
+}
+
+void TreeView::syncModel()
+{
+    ct::Vector<TreeNode*> previous = roots_;
+    for (size_t i = 0; i < previous.size(); ++i)
+    {
+        auto* node = previous[i];
+        node->inModel_ = false;
+        for (auto* child : node->children_) previous.push_back(child);
+    }
+
+    roots_.clear();
+    for (auto* root : model_->roots()) roots_.push_back(syncNode(root, nullptr));
+
+    for (auto* node : previous)
+    {
+        if (node->inModel_) continue;
+        node->children_.clear();
+        delete node;
+    }
+    flatDirty_ = true;
+    markDirty();
+    reportLostSelection();
 }
 
 TreeNode* TreeView::addRoot(const String& text)
@@ -518,6 +545,7 @@ void TreeView::clear()
     endDrag();
     for (auto* r: roots_) delete r;
     roots_.clear();
+    modelNodes_.clear();
     selected_ = nullptr;
     extra_.clear();
     selectionLost_ = false;
@@ -543,6 +571,7 @@ void TreeView::setSelectedNode(TreeNode* n)
 
 void TreeView::forgetNode(TreeNode* n)
 {
+    if (n->modelId_) modelNodes_.erase(n->modelId_);
     if (dragNode_ == n || dragCandidate_ == n || dropSpot_.target == n) endDrag();
     for (int i = static_cast<int>(extra_.size()) - 1; i >= 0; --i)
         if (extra_[i] == n) extra_.erase(extra_.begin() + i);
