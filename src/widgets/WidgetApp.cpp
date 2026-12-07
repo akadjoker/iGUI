@@ -1,3 +1,7 @@
+#include "LayoutWidgets.hpp"
+#include "BasicWidgets.hpp"
+#include "ToolBar.hpp"
+#include <stdio.h>
 #include "Animation.hpp"     // Animator
 #include "DialogWidgets.hpp" // Toast
 #include "DockPanel.hpp"     // DockPanel layout persistence
@@ -27,10 +31,14 @@ struct ContextMenu
 static void collectFocusable(Widget* w, ct::Vector<Widget*>& out, const Widget* from)
 {
     if (!w || !w->isVisible() || !w->isEnabled()) return;
-    if ((w->acceptsFocus() && w->isTabStop()) || w == from) out.push_back(w);
+    const bool stop = (w->acceptsFocus() && w->isTabStop()) || w == from;
+    const auto& children = w->children();
+    const bool betweenPanes = stop && w->childrenShown() && !children.empty() && widget_cast<Splitter>(w);
+    if (betweenPanes && w->childShown(children[0])) collectFocusable(children[0], out, from);
+    if (stop) out.push_back(w);
     if (!w->childrenShown()) return;
-    for (auto* c: w->children())
-        if (w->childShown(c)) collectFocusable(c, out, from);
+    for (size_t i = betweenPanes ? 1 : 0; i < children.size(); ++i)
+        if (w->childShown(children[i])) collectFocusable(children[i], out, from);
 }
 
 static bool shownForKeyboard(const Widget* w)
@@ -247,8 +255,13 @@ void WidgetApp::update(ig::retained::IO& io)
     // wheel, a request from another thread. A frame with none draws what the last one drew, unless time or a widget says otherwise
     // (needsFrame).
     if (!io.mouseEvents.empty() || !io.keyEvents.empty() || !io.inputChars.empty() || !io.dropEvents.empty() || io.mouseX != s_.prevMouseX_ ||
-            io.mouseY != s_.prevMouseY_ || io.mouseWheelX != 0.0f || io.mouseWheelY != 0.0f)
+            io.mouseY != s_.prevMouseY_ || io.mouseWheelX != 0.0f || io.mouseWheelY != 0.0f || io.preEditChanged)
         s_.inputSeen_ = true;
+    if (io.preEditChanged)
+    {
+        io.preEditChanged = false;
+        if (s_.focused_) s_.focused_->onPreEdit(io.preEditText, io.preEditCursor);
+    }
     for (int i = 0; i < 5; ++i)
         if (io.mouseDown[i] != s_.prevMouseDown_[i]) s_.inputSeen_ = true;
     if (__atomic_exchange_n(&wakeFromThread_, 0, __ATOMIC_ACQ_REL) != 0) s_.forcePaint_ = true;
@@ -541,6 +554,15 @@ void WidgetApp::feedKey(int key, bool down, bool shift, bool ctrl, bool alt)
     ig::retained::IO io;
     makeSyntheticIO(io, shift, ctrl, alt);
     io.addKeyEvent(key, key, shift, ctrl, alt, down);
+    update(io);
+    syncPointerToGlobalIO();
+}
+
+void WidgetApp::feedPreEdit(const char* utf8, int cursorByte)
+{
+    ig::retained::IO io;
+    makeSyntheticIO(io, ioKeyShift_, ioKeyCtrl_, ioKeyAlt_);
+    io.setPreEdit(utf8, cursorByte);
     update(io);
     syncPointerToGlobalIO();
 }
@@ -861,6 +883,28 @@ void WidgetApp::dropMouseFocus()
     }
 }
 
+bool WidgetApp::setTabOrder(Widget* first, Widget* second)
+{
+    if (first == second || !isWidgetInTrees(first) || !isWidgetInTrees(second)) return false;
+    auto& order = s_.tabOrder_;
+    for (auto* next = second; next;)
+    {
+        if (next == first) return false;
+        Widget* following = nullptr;
+        for (const auto& link : order)
+            if (link.first == next && link.second != second) following = link.second;
+        next = following;
+    }
+
+    for (auto it = order.begin(); it != order.end();)
+    {
+        if (it->first == first || it->second == second) it = order.erase(it);
+        else ++it;
+    }
+    order.push_back({first, second});
+    return true;
+}
+
 void WidgetApp::focusNeighbor(Widget* from, bool backward)
 {
     ct::Vector<Widget*> focusable;
@@ -871,6 +915,36 @@ void WidgetApp::focusNeighbor(Widget* from, bool backward)
         for (auto* fw: s_.floats_) collectFocusable(fw, focusable, from);
     }
     if (focusable.empty()) return;
+
+    if (!s_.tabOrder_.empty())
+    {
+        ct::HashMap<Widget*, Widget*> previous, next;
+        ct::HashSet<Widget*> available;
+        for (const auto& link : s_.tabOrder_)
+        {
+            next[link.first] = link.second;
+            previous[link.second] = link.first;
+        }
+        for (auto* widget : focusable) available.insert(widget);
+
+        ct::Vector<Widget*> ordered;
+        ordered.reserve(focusable.size());
+        for (auto* widget : focusable)
+        {
+            bool followsVisibleStop = false;
+            for (auto* prior = previous.find(widget); prior; prior = previous.find(*prior))
+            {
+                if (!available.contains(*prior)) continue;
+                followsVisibleStop = true;
+                break;
+            }
+            if (followsVisibleStop) continue;
+            ordered.push_back(widget);
+            for (auto* following = next.find(widget); following; following = next.find(*following))
+                if (available.contains(*following)) ordered.push_back(*following);
+        }
+        focusable.swap(ordered);
+    }
 
     auto it = std::find(focusable.begin(), focusable.end(), from);
     if (backward)
@@ -915,6 +989,85 @@ void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
     bubble(s_.hovered_, me, &Widget::onMouseScroll);
 }
 
+bool WidgetApp::dispatchShortcut(const KeyEvent& e)
+{
+    if (!Action::shortcutCount_ || !e.key) return false;
+    const unsigned modifiers = (e.ctrl ? 1u : 0u) | (e.shift ? 2u : 0u) |
+            (e.alt ? 4u : 0u) | (e.super ? 8u : 0u);
+
+    struct Candidates
+    {
+        Action* first = nullptr;
+        Action* duplicate = nullptr;
+    };
+    Candidates window, focus;
+    const auto consider = [&](Action* action)
+    {
+        if (!action || action->isSeparator() || action->submenu() ||
+                action->shortcutKey_ != e.key || action->shortcutModifiers_ != modifiers) return;
+        const bool focused = action->shortcutContext() == Action::ShortcutContext::WidgetFocus;
+        if (focused && (!s_.focused_ || action->shortcutWidget() != s_.focused_ ||
+                               !shownForKeyboard(s_.focused_) || !s_.focused_->isEnabledInTree())) return;
+        auto& candidates = focused ? focus : window;
+        if (!candidates.first) candidates.first = action;
+        else if (candidates.first != action && !candidates.duplicate) candidates.duplicate = action;
+    };
+
+    ct::Vector<const Menu*> visited;
+    const auto visitMenu = [&](const auto& visit, const Menu* menu) -> void
+    {
+        if (!menu || !menu->isEnabled()) return;
+        for (auto* seen : visited)
+            if (seen == menu) return;
+        visited.push_back(menu);
+        for (int i = 0; i < menu->actionCount(); ++i)
+        {
+            auto* action = menu->action(i);
+            consider(action);
+            if (action->isEnabled()) visit(visit, action->submenu());
+        }
+    };
+    const auto visitTree = [&](const auto& visit, Widget* widget) -> void
+    {
+        if (!widget || !widget->isVisible() || !widget->isEnabled()) return;
+        if (auto* menu = widget_cast<Menu>(widget)) visitMenu(visitMenu, menu);
+        if (auto* bar = widget_cast<MenuBar>(widget))
+            for (int i = 0; i < bar->menuCount(); ++i) visitMenu(visitMenu, bar->menu(i));
+        if (auto* button = widget_cast<Button>(widget)) consider(button->action());
+        if (auto* bar = widget_cast<ToolBar>(widget))
+            for (int i = 0; i < bar->itemCount(); ++i) consider(bar->itemAction(bar->itemIdAt(i)));
+        visitMenu(visitMenu, widget->contextMenu());
+        if (widget->childrenShown())
+            for (auto* child : widget->children())
+                if (widget->childShown(child)) visit(visit, child);
+    };
+
+    visitTree(visitTree, s_.root_);
+    for (auto* floating : s_.floats_) visitTree(visitTree, floating);
+    visitTree(visitTree, s_.popup_);
+    const auto& candidates = (focus.duplicate || (focus.first && focus.first->isEnabled())) ? focus : window;
+    if (!candidates.first) return false;
+    if (candidates.duplicate)
+    {
+        const auto first = candidates.first->id_;
+        const auto second = candidates.duplicate->id_;
+        for (const auto& conflict : s_.shortcutConflicts_)
+            if (conflict.key == e.key && conflict.modifiers == modifiers &&
+                    ((conflict.first == first && conflict.second == second) ||
+                     (conflict.first == second && conflict.second == first))) return true;
+
+        s_.shortcutConflicts_.push_back({first, second, e.key, modifiers});
+        const String label = candidates.first->shortcut();
+        if (shortcutConflict.empty()) fprintf(stderr, "iGUI: conflicting shortcut %s\n", label.c_str());
+        else shortcutConflict.emit(label);
+        return true;
+    }
+
+    if (!candidates.first->isEnabled()) return false;
+    candidates.first->trigger();
+    return true;
+}
+
 void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
 {
     const bool focusedShown = shownForKeyboard(s_.focused_);
@@ -955,7 +1108,8 @@ void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
         we.consumed = true;
         return;
     }
-    if (ke.down && !we.consumed && deletions_ == deletionsBefore) unhandledKey.emit(we);
+    if (ke.down && !we.consumed && deletions_ == deletionsBefore && !dispatchShortcut(we))
+        unhandledKey.emit(we);
 }
 
 void WidgetApp::bubbleKey(KeyEvent& e, void (Widget::*handler)(KeyEvent&))
@@ -1254,6 +1408,11 @@ void WidgetApp::notifyWidgetRemoved(Widget* w)
     ++deletions_;
     if (Animator* animator = Animator::existing()) animator->forget(w);
     if (releasing_) return; // the whole surface is going (releaseSurface): nothing in it to fix
+    for (auto it = s_.tabOrder_.begin(); it != s_.tabOrder_.end();)
+    {
+        if (isDescendantOf(it->first, w) || isDescendantOf(it->second, w)) it = s_.tabOrder_.erase(it);
+        else ++it;
+    }
     for (Surface::DeferredCall& call: s_.deferredCalls_)
         if (call.owner && isDescendantOf(call.owner, w)) call.owner = nullptr;
     if (s_.tooltipWidget_ && isDescendantOf(s_.tooltipWidget_, w))

@@ -28,6 +28,18 @@ void showFileDialogDemo(ig::retained::WidgetApp& app);
 
 namespace
 {
+int preEditCursorByte(const char* text, int characters)
+{
+    int byte = 0;
+    while (characters > 0 && text[byte])
+    {
+        ++byte;
+        while ((static_cast<unsigned char>(text[byte]) & 0xC0) == 0x80) ++byte;
+        --characters;
+    }
+    return byte;
+}
+
 uint32_t nextUtf8(const char*& text)
 {
     const unsigned char* s = reinterpret_cast<const unsigned char*>(text);
@@ -171,6 +183,8 @@ int main(int argc, char** argv)
                 const char* p = event.text.text;
                 while (*p) io.addInputCharacter(nextUtf8(p));
             }
+            else if (event.type == SDL_TEXTEDITING)
+                io.setPreEdit(event.edit.text, preEditCursorByte(event.edit.text, event.edit.start));
         }
         SDL_Keymod mod = SDL_GetModState();
         io.keyShift = (mod & KMOD_SHIFT) != 0;

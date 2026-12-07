@@ -123,7 +123,21 @@ public:
             Widget* holder;
             Widget* previous;
         };
+        struct ShortcutConflict
+        {
+            uint64_t first;
+            uint64_t second;
+            int key;
+            unsigned modifiers;
+        };
+        ct::Vector<ShortcutConflict> shortcutConflicts_;
         ct::Vector<FocusLoan> focusLoans_;
+        struct TabLink
+        {
+            Widget* first;
+            Widget* second;
+        };
+        ct::Vector<TabLink> tabOrder_;
         Widget* hovered_ = nullptr;
         Widget* pressed_ = nullptr;
         int pressedButtons_ = 0; // buttons held since a press went to pressed_
@@ -265,6 +279,8 @@ public:
     void feedKey(int key, bool down = true, bool shift = false, bool ctrl = false, bool alt = false);
     /// @brief Text was typed (UTF-8, any length: each character goes in as one typed character).
     void feedText(const char* utf8);
+    /// @brief An input method is composing utf8 (empty ends it), the caret at cursorByte: the focused widget shows it underlined.
+    void feedPreEdit(const char* utf8, int cursorByte);
 
     /// @brief Layout and paint the widget tree into draw data.
     void paint(ig::retained::DrawData& data, const ig::retained::Font* font = nullptr,
@@ -717,6 +733,10 @@ public:
     // ── Focus ─────────────────────────────────────────────────────────────
     /// @brief Set the focused widget.
     void setFocused(Widget* w);
+
+    /// @brief Put second immediately after first in this surface's tab order.
+    /// Chains can be set in any order. If either endpoint is hidden, Tab skips it.
+    bool setTabOrder(Widget* first, Widget* second);
     /// @brief Get the currently focused widget.
     Widget* focused() const
     {
@@ -883,6 +903,7 @@ public:
     /// @brief Key presses that no widget consumed, or that came while nothing had
     ///        the focus: where an application puts its shortcuts (Ctrl+S, Delete...).
     Signal<KeyEvent&> unhandledKey;
+    Signal<const String&> shortcutConflict;
 
 private:
     WidgetApp() = default;
@@ -901,6 +922,7 @@ private:
     void dispatchMousePress(float x, float y, int btn);
     void dispatchMouseRelease(float x, float y, int btn);
     void dispatchMouseScroll(float x, float y, float sx, float sy);
+    bool dispatchShortcut(const KeyEvent& e);
     void dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke);
     void dispatchTextInput(const ct::Vector<uint32_t>& chars);
 

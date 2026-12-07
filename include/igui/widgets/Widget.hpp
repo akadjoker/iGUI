@@ -19,6 +19,7 @@ namespace retained
 {
 
 class Menu;
+class Action;
 
 /// How many times something that is drawn changed (Widget::markDirty, and what a widget does that asks for a layout), counted for
 /// the whole library: WidgetApp::needsFrame compares it with the count at the last frame it painted, which is how a frame knows
@@ -845,6 +846,11 @@ public:
     virtual void onTextInput(KeyEvent& e)
     {
         (void) e;
+    }
+    virtual void onPreEdit(const String& text, int cursor)
+    {
+        (void) text;
+        (void) cursor;
     }
     virtual void onFocusGained()
     {

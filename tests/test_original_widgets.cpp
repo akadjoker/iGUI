@@ -675,7 +675,7 @@ static void test_hiding_a_dock_panel_keeps_its_content()
     assert(!dock.hasPanel("Console"));
     assert(dock.isPanelHidden("Console"));
     assert(!console->isVisible());
-    assert(strstr(dock.saveLayout().c_str(), "Console") == nullptr);
+    assert(strstr(dock.saveLayout().c_str(), ";h{Console}") != nullptr);
 
     dock.hidePanel("Console");
     dock.hidePanel("Never added");
@@ -1033,18 +1033,17 @@ static void test_views_let_go_of_their_models()
     ListModel shared(2);
     auto* grid = new DataGrid();
     grid->setModel(&shared);
-    assert(!shared.rowsInserted.empty());
+    assert(!shared.modelChanged.empty());
     delete grid;
-    assert(shared.modelReset.empty() && shared.rowsInserted.empty() && shared.rowsRemoved.empty() &&
-            shared.dataChanged.empty() && shared.layoutChanged.empty());
+    assert(shared.modelChanged.empty());
     shared.endInsertRows();
 
     ListModel other(2);
     DataGrid switched;
     switched.setModel(&shared);
     switched.setModel(&other);
-    assert(shared.rowsInserted.empty());
-    assert(!other.rowsInserted.empty());
+    assert(shared.modelChanged.empty());
+    assert(!other.modelChanged.empty());
 
     DataGrid outlives;
     {
@@ -1056,9 +1055,9 @@ static void test_views_let_go_of_their_models()
     TreeModel tree(1);
     auto* view = new TreeView();
     view->setModel(&tree);
-    assert(!tree.modelReset.empty());
+    assert(!tree.modelChanged.empty());
     delete view;
-    assert(tree.modelReset.empty() && tree.rowsInserted.empty() && tree.dataChanged.empty());
+    assert(tree.modelChanged.empty());
     tree.endResetModel();
 
     TreeView treeOutlives;
@@ -1070,9 +1069,9 @@ static void test_views_let_go_of_their_models()
 
     {
         SortFilterProxyModel proxy(&shared);
-        assert(!shared.rowsInserted.empty());
+        assert(!shared.modelChanged.empty());
     }
-    assert(shared.rowsInserted.empty());
+    assert(shared.modelChanged.empty());
     shared.endInsertRows();
 }
 

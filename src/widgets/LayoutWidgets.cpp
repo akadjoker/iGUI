@@ -979,6 +979,8 @@ void Splitter::setCollapsible(int index, bool enabled)
 {
     if (index < 0 || index >= 2 || collapsible_[index] == enabled) return;
     collapsible_[index] = enabled;
+    acceptsFocus_ = collapsible_[0] || collapsible_[1];
+    if (!acceptsFocus_ && focused_) WidgetApp::instance().setFocused(nullptr);
     markDirty();
     if (!enabled && isCollapsed(index)) changeCollapsed(-1, false);
 }
@@ -1089,8 +1091,8 @@ void Splitter::paint(PaintContext& ctx)
     const auto h = handle();
     const auto& colors = Theme::instance().layout;
     const bool hot = hover_ != ig::detail::SplitterPart::None;
-    ctx.fill.SetColor(dragging_ ? colors.splitHandleDrag : hot ? colors.splitHandleHover
-                                                              : colors.splitHandle);
+    ctx.fill.SetColor(dragging_ ? colors.splitHandleDrag : focused_ ? Theme::instance().focusColor :
+            hot ? colors.splitHandleHover : colors.splitHandle);
 
     if (enabled)
     {
@@ -1149,10 +1151,46 @@ void Splitter::onMouseRelease(MouseEvent& e)
     updateHover(e.x, e.y);
     e.consumed = true;
     markDirty();
-    if (!gesture_.release({e.x, e.y})) return;
+    if (gesture_.release({e.x, e.y})) toggleCollapse();
+}
+
+void Splitter::toggleCollapse()
+{
     if (collapsed_ >= 0) changeCollapsed(-1, true);
     else if (collapsible_[0] || collapsible_[1])
         changeCollapsed(collapsible_[0] && (!collapsible_[1] || ratio_ <= 0.5f) ? 0 : 1, true);
+}
+
+void Splitter::onKeyPress(KeyEvent& e)
+{
+    if (!focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
+    if (e.key == Key::Return || e.key == Key::KPEnter || e.key == Key::Space)
+    {
+        e.consumed = true;
+        toggleCollapse();
+        return;
+    }
+
+    const bool vertical = dir_ == LayoutDir::Horizontal;
+    const int decrease = vertical ? Key::Left : Key::Up;
+    const int increase = vertical ? Key::Right : Key::Down;
+    if (e.key != decrease && e.key != increase) return;
+    e.consumed = true;
+    const float total = (vertical ? rect_.w : rect_.h) - handleSize_;
+    if (total <= 0.0f) return;
+    const float step = e.key == increase ? ig::detail::splitterKeyStep : -ig::detail::splitterKeyStep;
+    if (collapsed_ >= 0)
+    {
+        if ((collapsed_ == 0) != (step > 0.0f)) return;
+        auto& app = WidgetApp::instance();
+        const auto seen = app.deletions();
+        changeCollapsed(-1, false);
+        if (app.hasGone(this, seen) || collapsed_ >= 0) return;
+    }
+    tween_.active = false;
+    const float position = firstSize(total) + step;
+    const float limited = total >= 2.0f * minSize_ ? ig::clamp(position, minSize_, total - minSize_) : position;
+    setRatio(limited / total);
 }
 
 void Splitter::onMouseMove(MouseEvent& e)

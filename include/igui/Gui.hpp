@@ -16,6 +16,7 @@
 
 #include "Backend.hpp"
 #include "detail/SplitterHandle.hpp"
+#include "detail/TextHistory.hpp"
 #include "CodeEditor.hpp"
 #include "Events.hpp"
 #include "FileDialog.hpp"
@@ -3058,6 +3059,15 @@ private:
     bool pageDownPressed_;
     bool copyRequested_;
     bool pasteRequested_;
+    bool undoRequested_ = false;
+    bool redoRequested_ = false;
+    // The history of the field that has the text focus (reset when the focus or the text changes outside editTextBuffer),
+    // and the composition of an input method.
+    detail::TextHistory textHistory_;
+    WidgetId textHistoryWidget_ = InvalidWidgetId;
+    String textHistoryValue_;
+    String preEdit_;
+    uint32_t preEditCursor_ = 0;
     bool escapePressed_;
     bool tabPressed_;
     bool tabShiftPressed_;

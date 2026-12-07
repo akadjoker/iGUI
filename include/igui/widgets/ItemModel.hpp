@@ -1,9 +1,8 @@
 #pragma once
 
 #include "Signal.hpp"
-#include <any>
 #include <cstdint>
-#include <ct/function.hpp>
+#include <ct/hashmap.hpp>
 #include <ct/vector.hpp>
 #include <igui/widgets/String.hpp>
 
@@ -165,37 +164,42 @@ public:
         (void) ascending;
     }
 
-    /// @brief Notify that a full model reset is about to happen.
-    void beginResetModel()
-    {
-    }
-    /// @brief Emit the modelReset signal after a full reset.
-    void endResetModel()
-    {
-        modelReset.emit();
-    }
+    using ItemId = uint64_t;
 
-    void beginInsertRows(const ModelIndex& parent, int first, int last)
-    {
-        (void) parent;
-        (void) first;
-        (void) last;
-    }
-    void endInsertRows()
-    {
-        rowsInserted.emit();
-    }
+    // IDs identify rows within this model. Zero means the model only supplies positional indices.
+    virtual ItemId itemId(const ModelIndex&) const { return 0; }
+    virtual ModelIndex indexForId(ItemId, int = 0) const { return {}; }
 
-    void beginRemoveRows(const ModelIndex& parent, int first, int last)
+    struct Change
     {
-        (void) parent;
-        (void) first;
-        (void) last;
-    }
-    void endRemoveRows()
-    {
-        rowsRemoved.emit();
-    }
+        enum Kind { Reset, Insert, Remove, Move, Data, Layout };
+        Kind kind;
+        ModelIndex parent;
+        int first = -1;
+        int last = -1;
+        ModelIndex destinationParent;
+        int destination = -1;
+        ModelIndex cell;
+
+        explicit Change(Kind type) : kind(type) {}
+        int remapRootRow(int row) const;
+    };
+
+    AbstractItemModel();
+    void beginResetModel() {}
+    void endResetModel() { modelReset.emit(); }
+
+    void beginInsertRows(const ModelIndex& parent, int first, int last);
+    void endInsertRows() { rowsInserted.emit(); }
+    void beginRemoveRows(const ModelIndex& parent, int first, int last);
+    void endRemoveRows() { rowsRemoved.emit(); }
+    // The destination is the first moved row's position after removal from its old parent.
+    void beginMoveRows(const ModelIndex& parent, int first, int last,
+            const ModelIndex& destinationParent, int destination);
+    void endMoveRows() { rowsMoved.emit(); }
+
+    Signal<const Change&> modelChanged;
+    Signal<> rowsMoved;
 
     /// @brief Emitted after a full model reset.
     Signal<> modelReset;
@@ -210,28 +214,23 @@ public:
     /// @brief Emitted when the model is destroyed.
     Signal<> destroyed;
 
-    /// @brief Slot ids a view holds on this model, to disconnect it later.
     struct Connections
     {
-        Signal<>::SlotId reset = 0;
-        Signal<>::SlotId inserted = 0;
-        Signal<>::SlotId removed = 0;
         Signal<>::SlotId changed = 0;
-        Signal<>::SlotId layout = 0;
         Signal<>::SlotId destroyed = 0;
     };
 
-    /// @brief Disconnect every slot in @p c and clear it.
     void disconnect(Connections& c)
     {
-        modelReset.disconnect(c.reset);
-        rowsInserted.disconnect(c.inserted);
-        rowsRemoved.disconnect(c.removed);
-        dataChanged.disconnect(c.changed);
-        layoutChanged.disconnect(c.layout);
+        modelChanged.disconnect(c.changed);
         destroyed.disconnect(c.destroyed);
         c = Connections();
     }
+
+private:
+    void publishStructure(Change::Kind kind);
+    Change pending_{Change::Layout};
+
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -315,33 +314,13 @@ public:
         return f;
     }
 
-    /// @brief Add a row with cell data.
-    int addRow(const ct::Vector<String>& cells)
-    {
-        beginInsertRows({}, static_cast<int>(rows_.size()), static_cast<int>(rows_.size()));
-        rows_.push_back(cells);
-        checked_.push_back(false);
-        endInsertRows();
-        return static_cast<int>(rows_.size()) - 1;
-    }
-
-    /// @brief Remove a row by index.
-    void removeRow(int row)
-    {
-        if (row < 0 || row >= static_cast<int>(rows_.size())) return;
-        beginRemoveRows({}, row, row);
-        rows_.erase(rows_.begin() + row);
-        checked_.erase(checked_.begin() + row);
-        endRemoveRows();
-    }
-
-    void clear()
-    {
-        beginResetModel();
-        rows_.clear();
-        checked_.clear();
-        endResetModel();
-    }
+    int addRow(const ct::Vector<String>& cells) { return insertRow(rowCount(), cells); }
+    int insertRow(int row, const ct::Vector<String>& cells);
+    void removeRow(int row);
+    bool moveRow(int row, int destination);
+    void clear();
+    ItemId itemId(const ModelIndex& idx) const override;
+    ModelIndex indexForId(ItemId id, int column = 0) const override;
 
     /// @brief Set a column as read-only.
     void setColumnReadOnly(int col, bool ro)
@@ -370,6 +349,10 @@ private:
     ct::Vector<String> headers_;
     ct::Vector<ct::Vector<String>> rows_;
     ct::Vector<bool> checked_;
+    ct::Vector<ItemId> ids_;
+    ct::HashMap<ItemId, int> positions_;
+    ItemId nextId_ = 1;
+    void updatePositions(int first, int last);
     ct::Vector<bool> readOnly_;
     bool checkable_ = false;
 };
@@ -393,14 +376,12 @@ public:
             for (auto* c: children) delete c;
         }
 
-        Node* addChild(const ct::Vector<String>& data)
-        {
-            auto* n = new Node();
-            n->cells = data;
-            n->parent = this;
-            children.push_back(n);
-            return n;
-        }
+        Node* addChild(const ct::Vector<String>& data);
+
+    private:
+        friend class TreeModel;
+        TreeModel* model_ = nullptr;
+        ItemId id_ = 0;
     };
 
     TreeModel() = default;
@@ -410,7 +391,7 @@ public:
     }
     ~TreeModel() override
     {
-        clear();
+        for (auto* root : roots_) delete root;
     }
 
     // ── Structure ─────────────────────────────────────────────────────────
@@ -472,7 +453,9 @@ public:
 
     ModelIndex index(int row, int col, const ModelIndex& parent = {}) const override
     {
-        const auto& children = parent.isValid() ? nodeFromIndex(parent)->children : roots_;
+        auto* node = nodeFromIndex(parent);
+        if (parent.isValid() && !node) return {};
+        const auto& children = node ? node->children : roots_;
         if (row < 0 || row >= static_cast<int>(children.size())) return {};
         return ModelIndex(row, col, children[row]);
     }
@@ -485,23 +468,14 @@ public:
     }
 
     // ── Convenience mutations ─────────────────────────────────────────────
-    Node* addRoot(const ct::Vector<String>& cells)
-    {
-        auto* n = new Node();
-        n->cells = cells;
-        beginInsertRows({}, static_cast<int>(roots_.size()), static_cast<int>(roots_.size()));
-        roots_.push_back(n);
-        endInsertRows();
-        return n;
-    }
+    Node* addRoot(const ct::Vector<String>& cells) { return insertNode(nullptr, rowCount(), cells); }
+    Node* insertNode(Node* parent, int row, const ct::Vector<String>& cells);
+    void removeNode(Node* node);
+    bool moveNode(Node* node, Node* parent, int destination);
+    void clear();
 
-    void clear()
-    {
-        beginResetModel();
-        for (auto* r: roots_) delete r;
-        roots_.clear();
-        endResetModel();
-    }
+    ItemId itemId(const ModelIndex& idx) const override;
+    ModelIndex indexForId(ItemId id, int column = 0) const override;
 
     // ── Node ↔ Index ──────────────────────────────────────────────────────
     Node* nodeFromIndex(const ModelIndex& idx) const
@@ -534,6 +508,9 @@ private:
     int numCols_ = 0;
     ct::Vector<String> headers_;
     ct::Vector<Node*> roots_;
+    ct::HashMap<ItemId, Node*> nodes_;
+    ItemId nextId_ = 1;
+    void forgetSubtree(Node* node);
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -572,6 +549,9 @@ public:
 
     void sort(int column, bool ascending = true) override;
 
+    ItemId itemId(const ModelIndex& idx) const override;
+    ModelIndex indexForId(ItemId id, int column = 0) const override;
+
     // Map between proxy and source indices
     ModelIndex mapToSource(const ModelIndex& proxyIdx) const;
     ModelIndex mapFromSource(const ModelIndex& sourceIdx) const;
@@ -583,6 +563,7 @@ public:
 
 private:
     void invalidate();
+    void sourceChanged(const Change& change);
     void rebuild() const;
 
     AbstractItemModel* source_;
@@ -593,6 +574,7 @@ private:
     int sortCol_ = -1;
     bool sortAscending_ = true;
     mutable bool dirty_ = true;
+    mutable ct::Vector<int> inverse_;
     mutable ct::Vector<int> mapping_; // proxy row → source row
 };
 

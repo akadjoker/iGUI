@@ -18,7 +18,8 @@ enum class EventType : uint8_t
     KeyDown,
     TextInput,
     FocusLost,
-    ViewportChanged
+    ViewportChanged,
+    TextEditing
 };
 
 enum class PointerButton : uint8_t
@@ -57,7 +58,8 @@ enum class KeyCode : uint8_t
     N,
     O,
     F4,
-    F5
+    F5,
+    Space
 };
 
 struct FrameInfo
@@ -96,6 +98,7 @@ struct Event
     uint32_t textLength;
     bool control;
     bool shift;
+    uint32_t editCursor = 0;
 
     Event()
             : type(EventType::None),
@@ -173,6 +176,15 @@ struct Event
         for (StringView::size_type i = 0; i < count; ++i) event.text[i] = utf8[i];
         event.text[count] = '\0';
         event.textLength = static_cast<uint32_t>(count);
+        return event;
+    }
+
+    // An input method is composing utf8 (not final yet; empty ends it); cursorByte is the caret in it.
+    static Event textEditing(StringView utf8, uint32_t cursorByte)
+    {
+        Event event = textInput(utf8);
+        event.type = EventType::TextEditing;
+        event.editCursor = cursorByte;
         return event;
     }
 

@@ -14,37 +14,193 @@ Menu::Menu()
     scrollable_ = false;
 }
 
-MenuAction::~MenuAction()
+int Action::shortcutCount_ = 0;
+
+Action::Action(const String& text) : text_(text)
 {
-    if (gone_) *gone_ = true;
+    static uint64_t nextId = 0;
+    id_ = ++nextId;
+}
+
+Action::~Action()
+{
+    for (auto* frame = triggering_; frame; frame = frame->outer) frame->gone = true;
+    if (shortcutKey_) --shortcutCount_;
+    if (shortcutWidget_) shortcutWidget_->destroyed.disconnect(shortcutWidgetSlot_);
+    destroyed.emit();
     if (submenuOwned_) delete submenu_;
 }
 
-void MenuAction::setSubmenu(Menu* m, bool owned)
+void Action::setShortcutContext(ShortcutContext context, Widget* widget)
+{
+    if (context == ShortcutContext::Window) widget = nullptr;
+    if (shortcutContext_ == context && shortcutWidget_ == widget) return;
+    if (shortcutWidget_) shortcutWidget_->destroyed.disconnect(shortcutWidgetSlot_);
+    shortcutContext_ = context;
+    shortcutWidget_ = widget;
+    if (widget)
+        shortcutWidgetSlot_ = widget->destroyed.connect([this] { shortcutWidget_ = nullptr; });
+    changed.emit();
+}
+
+static int shortcutKey(const String& name)
+{
+    if (name.empty()) return 0;
+    if (name.size() == 1) return static_cast<unsigned char>(name[0]);
+    if (name[0] == 'f' && (name.size() == 2 || name.size() == 3))
+    {
+        const int number = name.size() == 2 ? name[1] - '0' : 10 + name[2] - '0';
+        if (number >= 1 && number <= 12 && (name.size() == 2 || name[1] == '1'))
+            return Key::F1 + number - 1;
+    }
+
+    struct NamedKey { const char* name; int key; };
+    static const NamedKey keys[] = {
+        {"enter", Key::Return}, {"return", Key::Return}, {"escape", Key::Escape},
+        {"esc", Key::Escape}, {"space", Key::Space}, {"tab", Key::Tab}, {"backspace", Key::Backspace},
+        {"delete", Key::Delete}, {"insert", Key::Insert}, {"home", Key::Home}, {"end", Key::End},
+        {"pageup", Key::PageUp}, {"pagedown", Key::PageDown}, {"left", Key::Left}, {"right", Key::Right},
+        {"up", Key::Up}, {"down", Key::Down}, {"plus", '+'}, {"minus", '-'},
+    };
+    for (const auto& entry : keys)
+        if (name == entry.name) return entry.key;
+    return 0;
+}
+
+void Action::setShortcut(const String& text)
+{
+    if (shortcut_ == text) return;
+    if (shortcutKey_) --shortcutCount_;
+    shortcut_ = text;
+    shortcutKey_ = 0;
+    shortcutModifiers_ = 0;
+    size_t start = 0;
+    for (size_t end = 0; end <= text.size(); ++end)
+    {
+        if (end < text.size() && text[end] != '+') continue;
+        String token;
+        for (size_t i = start; i < end; ++i)
+        {
+            const char ch = text[i];
+            if (ch == ' ' || ch == '	') continue;
+            token += static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch);
+        }
+        if (end == text.size())
+        {
+            shortcutKey_ = shortcutKey(token);
+            break;
+        }
+        const unsigned modifier = token == "ctrl" || token == "control" ? 1 :
+                token == "shift" ? 2 : token == "alt" ? 4 :
+                token == "super" || token == "meta" || token == "cmd" ? 8 : 0;
+        if (!modifier || (shortcutModifiers_ & modifier)) break;
+        shortcutModifiers_ |= modifier;
+        start = end + 1;
+        if (start + 1 == text.size() && text[start] == '+')
+        {
+            shortcutKey_ = '+';
+            break;
+        }
+    }
+    if (shortcutKey_) ++shortcutCount_;
+    changed.emit();
+}
+
+void Action::trigger()
+{
+    if (!enabled_ || separator_ || submenu_) return;
+    if (checkable_ && autoToggle_)
+    {
+        TriggerFrame frame{triggering_};
+        triggering_ = &frame;
+        checked_ = !checked_;
+        changed.emit();
+        if (frame.gone) return;
+        toggled.emit(checked_);
+        if (frame.gone) return;
+        triggering_ = frame.outer;
+    }
+    triggered.emit();
+}
+
+void Action::setSubmenu(Menu* m, bool owned)
 {
     if (m == submenu_)
     {
         submenuOwned_ = owned && m;
         return;
     }
-    if (submenuOwned_) delete submenu_; // the one it had, which it owned
+    if (submenuOwned_) delete submenu_;
     submenu_ = m;
     submenuOwned_ = owned && m;
+    changed.emit();
 }
 
 Menu::~Menu()
 {
     if (deletedFlag_) *deletedFlag_ = true;
-    // activeSubmenu_ is not touched: a caller's submenu may be gone already
-    for (auto* a: actions_) delete a;
+    releaseActions();
+}
+
+Action* Menu::insertAction(Action* action, bool owned)
+{
+    if (!action) return nullptr;
+    for (const auto& entry : actions_)
+        if (entry.action == action) return action;
+    Entry entry{action, owned, 0, 0};
+    entry.changed = action->changed.connect([this] { refreshActions(); });
+    entry.destroyed = action->destroyed.connect([this, action]
+    {
+        hideSubmenu_();
+        for (auto it = actions_.begin(); it != actions_.end(); ++it)
+        {
+            if (it->action != action) continue;
+            actions_.erase(it);
+            break;
+        }
+        hoveredIdx_ = -1;
+        refreshActions();
+    });
+    actions_.push_back(entry);
+    refreshActions();
+    return action;
+}
+
+void Menu::releaseActions()
+{
+    ct::Vector<Entry> old;
+    old.swap(actions_);
+    for (const auto& entry : old)
+    {
+        entry.action->changed.disconnect(entry.changed);
+        entry.action->destroyed.disconnect(entry.destroyed);
+    }
+    for (const auto& entry : old)
+        if (entry.owned) delete entry.action;
+}
+
+void Menu::refreshActions()
+{
+    if (auto* app = WidgetApp::existing())
+    {
+        if (app->popup() == this)
+        {
+            const Vec2f size = sizeHint();
+            rect_.w = size.x;
+            rect_.h = size.y;
+        }
+    }
+    markDirty();
 }
 
 MenuAction* Menu::addAction(const String& text)
 {
-    auto* a = new MenuAction();
-    a->text_ = text;
-    actions_.push_back(a);
-    return a;
+    return insertAction(new Action(text), true);
+}
+
+Action* Menu::addAction(Action* action)
+{
+    return insertAction(action, false);
 }
 
 MenuAction* Menu::addAction(const String& text, ct::Function<void()> cb)
@@ -57,8 +213,8 @@ MenuAction* Menu::addAction(const String& text, ct::Function<void()> cb)
 MenuAction* Menu::addCheckable(const String& text, bool checked)
 {
     auto* a = addAction(text);
-    a->checkable_ = true;
-    a->checked_ = checked;
+    a->setCheckable(true);
+    a->setChecked(checked);
     return a;
 }
 
@@ -72,10 +228,9 @@ Menu* Menu::addSubmenu(const String& text)
 
 MenuAction* Menu::addSeparator()
 {
-    auto* a = new MenuAction();
-    a->separator_ = true;
-    actions_.push_back(a);
-    return a;
+    auto* action = new Action();
+    action->separator_ = true;
+    return insertAction(action, true);
 }
 
 void Menu::clearActions()
@@ -83,15 +238,14 @@ void Menu::clearActions()
     // an open submenu is about to go (or to lose its action): close it first, and forget the highlight
     hideSubmenu_();
     hoveredIdx_ = -1;
-    for (auto* a: actions_) delete a;
-    actions_.clear();
-    markDirty();
+    releaseActions();
+    refreshActions();
 }
 
 MenuAction* Menu::action(int idx) const
 {
     if (idx < 0 || idx >= static_cast<int>(actions_.size())) return nullptr;
-    return actions_[idx];
+    return actions_[idx].action;
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -100,7 +254,7 @@ float Menu::rowY_(int idx) const
 {
     const auto& t = Theme::instance();
     float y = rect_.y + 4.0f;
-    for (int i = 0; i < idx; ++i) y += actions_[i]->isSeparator() ? kSepH : t.menuItemHeight;
+    for (int i = 0; i < idx; ++i) y += actions_[i].action->isSeparator() ? kSepH : t.menuItemHeight;
     return y;
 }
 
@@ -108,7 +262,7 @@ Rect Menu::actionRect(int idx) const
 {
     if (idx < 0 || idx >= static_cast<int>(actions_.size())) return Rect();
     const auto& t = Theme::instance();
-    const float h = actions_[idx]->isSeparator() ? kSepH : t.menuItemHeight;
+    const float h = actions_[idx].action->isSeparator() ? kSepH : t.menuItemHeight;
     return Rect(rect_.x, rowY_(idx), rect_.w, h);
 }
 
@@ -118,7 +272,7 @@ int Menu::hitItem_(float screenY) const
     float y = rect_.y + 4.0f;
     for (int i = 0; i < static_cast<int>(actions_.size()); ++i)
     {
-        float h = actions_[i]->isSeparator() ? kSepH : t.menuItemHeight;
+        float h = actions_[i].action->isSeparator() ? kSepH : t.menuItemHeight;
         if (screenY >= y && screenY < y + h) return i;
         y += h;
     }
@@ -129,8 +283,9 @@ float Menu::computeWidth_() const
 {
     const auto& t = Theme::instance();
     float maxW = t.menuMinWidth;
-    for (auto* a: actions_)
+    for (const auto& entry : actions_)
     {
+        auto* a = entry.action;
         if (a->isSeparator()) continue;
         float tw = WidgetApp::instance().textWidth(a->text().c_str());
         float sw = a->shortcut().empty()
@@ -149,7 +304,7 @@ Widget::Vec2f Menu::sizeHint() const
 {
     const auto& t = Theme::instance();
     float h = 8.0f;
-    for (auto* a: actions_) h += a->isSeparator() ? kSepH : t.menuItemHeight;
+    for (const auto& entry : actions_) h += entry.action->isSeparator() ? kSepH : t.menuItemHeight;
     return { computeWidth_(), h };
 }
 
@@ -203,12 +358,12 @@ void Menu::showSubmenu_(int idx)
 {
     if (activeSubmenuIdx_ == idx) return;
     hideSubmenu_();
-    MenuAction* a = actions_[idx];
+    MenuAction* a = actions_[idx].action;
     Menu* sub = a->submenu();
     if (!sub) return;
     sub->aboutToShow.emit();
     // (a handler that rebuilt this menu took the action away: nothing to open)
-    if (idx >= static_cast<int>(actions_.size()) || actions_[idx]->submenu() != sub) return;
+    if (idx >= static_cast<int>(actions_.size()) || actions_[idx].action->submenu() != sub) return;
 
     Widget::Vec2f sz = sub->sizeHint();
     Rect abs = absoluteRect();
@@ -261,7 +416,7 @@ void Menu::paint(PaintContext& ctx)
     float y = abs.y + 4.0f;
     for (int i = 0; i < static_cast<int>(actions_.size()); ++i)
     {
-        MenuAction* a = actions_[i];
+        MenuAction* a = actions_[i].action;
         float itemH = a->isSeparator() ? kSepH : t.menuItemHeight;
 
         if (a->isSeparator())
@@ -368,7 +523,7 @@ void Menu::onMousePress(MouseEvent& e)
         e.consumed = true;
         return;
     }
-    MenuAction* a = actions_[idx];
+    MenuAction* a = actions_[idx].action;
     if (a->isSeparator() || !a->isEnabled())
     {
         e.consumed = true;
@@ -383,25 +538,9 @@ void Menu::onMousePress(MouseEvent& e)
         return;
     }
 
-    const bool flipped = a->isCheckable() && a->autoToggle_;
-    if (flipped) a->checked_ = !a->checked_;
-    WidgetApp::instance().closePopup();
-    if (!flipped)
-    {
-        a->triggered.emit();
-        e.consumed = true;
-        return;
-    }
-    // two signals in a row: a handler of the first may rebuild the menu or delete it, and the action with it
-    bool gone = false;
-    a->gone_ = &gone;
-    a->toggled.emit(a->checked_);
-    if (!gone)
-    {
-        a->gone_ = nullptr;
-        a->triggered.emit();
-    }
     e.consumed = true;
+    WidgetApp::instance().closePopup();
+    a->trigger();
 }
 
 void Menu::onMouseMove(MouseEvent& e)
@@ -422,7 +561,7 @@ void Menu::onMouseMove(MouseEvent& e)
 
     if (idx >= 0 && idx < static_cast<int>(actions_.size()))
     {
-        MenuAction* a = actions_[idx];
+        MenuAction* a = actions_[idx].action;
         if (a->submenu()) showSubmenu_(idx); // open/switch submenu on hover
         else if (idx != activeSubmenuIdx_)
             hideSubmenu_(); // close submenu when on a non-submenu item

@@ -132,8 +132,8 @@ void collapsedPaneFocus()
     h.key(rt::Key::Tab);
     check(h.app.focused() == second, "Tab skips the collapsed pane");
     h.click(2, 110);
-    h.key(rt::Key::Tab);
-    check(h.app.focused() == first, "reopening the pane restores its tab stop");
+    h.key(rt::Key::Tab, true);
+    check(h.app.focused() == first, "reopening the pane restores its tab stop before the divider");
 }
 
 void retainedDoubleClick()
@@ -406,6 +406,110 @@ void immediateAnimation()
     check(near(s.value, 110), "immediate animation restores the second pane");
 }
 
+void keyboardSplitters()
+{
+    rt::Theme::instance() = rt::Theme::dark();
+    rt::Theme::instance().layout.splitAnimationSeconds = 0;
+    {
+        rh::Screen screen(320, 220);
+        auto& h = screen.h;
+        auto* splitter = h.root()->createChild<rt::Splitter>();
+        auto* pane = splitter->createChild<rt::Panel>();
+        splitter->createChild<rt::Panel>();
+        splitter->setCollapsible(0, true);
+        h.relayout();
+        const float width = pane->rect().w;
+        const int x = static_cast<int>(width) + 2;
+        const auto normal = screen.take();
+        h.key(rt::Key::Tab);
+        const auto focused = screen.take();
+        check(h.app.focused() == splitter, "Tab reaches the retained divider");
+        check(normal.px[80 * normal.w + x] != focused.px[80 * focused.w + x],
+                "the retained divider paints keyboard focus");
+        h.key(rt::Key::Return);
+        check(splitter->isCollapsed(0), "Enter collapses the retained divider");
+        h.key(rt::Key::Space);
+        check(!splitter->isCollapsed(0) && near(pane->rect().w, width),
+                "Space restores the retained divider width");
+        h.key(rt::Key::Right);
+        check(pane->rect().w > width, "Right resizes the retained divider");
+    }
+    {
+        rh::Screen screen(320, 220);
+        auto& h = screen.h;
+        auto* dock = h.root()->createChild<rt::DockPanel>();
+        dock->addPanel<rt::Panel>("Tools");
+        dock->addPanel<rt::Panel>("Canvas");
+        auto* timeline = dock->addPanel<rt::Panel>("Timeline");
+        dock->splitOff("Tools", rt::DockSide::Left, 0.25f);
+        dock->splitOff("Timeline", rt::DockSide::Bottom, 0.35f);
+        dock->setCollapsible("Tools", true);
+        dock->setCollapsible("Timeline", true);
+        h.relayout();
+        const float height = timeline->rect().h;
+        const auto normal = screen.take();
+        h.key(rt::Key::Tab);
+        const auto focused = screen.take();
+        check(normal.px != focused.px, "the dock paints its focused divider");
+        h.key(rt::Key::Return);
+        check(dock->isCollapsed("Tools") && !dock->isCollapsed("Timeline"),
+                "the first dock divider gets its own tab stop");
+        h.key(rt::Key::Space);
+        check(!dock->isCollapsed("Tools"), "Space reopens the focused dock divider");
+        h.key(rt::Key::Tab);
+        h.key(rt::Key::Down);
+        check(timeline->rect().h < height, "the nested dock divider has its own resizing keys");
+    }
+    {
+        ImmediateSplitter s;
+        s.context.theme().windowPadding = 0;
+        s.context.theme().splitAnimationSeconds = 0;
+        s.frame(1);
+        s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Tab));
+        s.frame();
+        s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Enter));
+        s.frame();
+        check(s.collapsed && s.toggled, "Tab and Enter activate the immediate divider");
+        s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Space));
+        s.frame();
+        check(!s.collapsed && near(s.value, 110), "Space restores the immediate divider width");
+        s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Right));
+        s.frame();
+        check(s.value > 110, "Right resizes the immediate divider");
+    }
+}
+
+void customTabOrder()
+{
+    rh::Harness h(320, 220);
+    auto* a = h.root()->createChild<rt::Button>("A");
+    auto* b = h.root()->createChild<rt::Button>("B");
+    auto* c = h.root()->createChild<rt::Button>("C");
+    auto* d = h.root()->createChild<rt::Button>("D");
+    h.relayout();
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == a, "default tab order starts at the first widget in the layout");
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == b, "default tab order follows the layout");
+    check(h.app.setTabOrder(c, b) && h.app.setTabOrder(a, c), "a custom chain can be set out of order");
+    check(!h.app.setTabOrder(b, a), "a circular custom chain is rejected");
+    h.app.setFocused(a);
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == c, "Tab uses the custom successor");
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == b, "Tab follows the rest of the custom chain");
+    h.key(rt::Key::Tab, true);
+    check(h.app.focused() == c, "Shift+Tab reverses the custom chain");
+    c->setVisible(false);
+    h.app.setFocused(a);
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == b, "a hidden custom tab stop is skipped");
+    h.root()->removeChild(b);
+    h.app.setFocused(a);
+    h.key(rt::Key::Tab);
+    check(h.app.focused() == d, "a deleted stop is removed from the custom order");
+}
+
 bool threeDots(const rh::Shot& shot, int x, int y, bool vertical)
 {
     const auto pixel = [&](int offset) {
@@ -518,6 +622,8 @@ int main()
     immediateSplitter();
     immediateAnimation();
     rasterGrips();
+    keyboardSplitters();
+    customTabOrder();
     rh::shutdown();
     printf("splitters: %d failures\n", rh::failures());
     return rh::failures() ? 1 : 0;

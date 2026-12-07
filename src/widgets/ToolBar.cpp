@@ -1,3 +1,4 @@
+#include "MenuWidgets.hpp"
 #include "ToolBar.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
@@ -15,6 +16,7 @@ ToolBar::ToolBar()
 
 ToolBar::~ToolBar()
 {
+    for (auto& item : items_) disconnectAction(item);
     if (gridTex_) WidgetApp::instance().destroyTexture(gridTex_);
     delete gridImg_;
 }
@@ -155,12 +157,55 @@ int ToolBar::addItemWithId(int id, ItemType type, int iconIndex, IconId icon, co
     return items_.back().id;
 }
 
+int ToolBar::addAction(Action* action)
+{
+    if (!action) return -1;
+    const int id = addItemWithId(0, ItemType::Button);
+    auto* item = findItem(id);
+    item->action = action;
+    item->actionChanged = action->changed.connect([this, id] { syncAction(id); });
+    item->actionDestroyed = action->destroyed.connect([this, id] { removeItem(id); });
+    syncAction(id);
+    return id;
+}
+
+Action* ToolBar::itemAction(int id) const
+{
+    const auto* item = findItem(id);
+    return item && item->visible ? item->action : nullptr;
+}
+
+void ToolBar::syncAction(int id)
+{
+    auto* item = findItem(id);
+    const auto* action = item->action;
+    item->type = action->isCheckable() ? ItemType::Toggle : ItemType::Button;
+    item->checked = action->isCheckable() && action->isChecked();
+    item->enabled = action->isEnabled();
+    item->iconId = action->icon();
+    item->tooltip = action->text();
+    markDirty();
+}
+
+void ToolBar::disconnectAction(Item& item)
+{
+    if (!item.action) return;
+    item.action->changed.disconnect(item.actionChanged);
+    item.action->destroyed.disconnect(item.actionDestroyed);
+    item.action = nullptr;
+}
+
 void ToolBar::removeItem(int id)
 {
-    items_.erase(std::remove_if(items_.begin(), items_.end(),
-                         [id](const Item& it) { return it.id == id; }),
-            items_.end());
-    markDirty();
+    for (auto it = items_.begin(); it != items_.end(); ++it)
+    {
+        if (it->id != id) continue;
+        disconnectAction(*it);
+        items_.erase(it);
+        if (drag_.itemId == id) drag_ = DragState();
+        markDirty();
+        return;
+    }
 }
 
 // ── Item state ───────────────────────────────────────────────────────────────
@@ -671,6 +716,13 @@ void ToolBar::onMouseRelease(MouseEvent& e)
         if (!ir.contains(e.x, e.y)) continue;
 
         const int id = items_[i].id;
+        if (auto* action = items_[i].action)
+        {
+            drag_ = DragState();
+            e.consumed = true;
+            action->trigger();
+            return;
+        }
         if (items_[i].type == ItemType::Button)
         {
             if (WidgetApp::instance().emitGone(this, buttonClicked, id)) // (a handler took the bar out of the tree: see WidgetApp::hasGone)

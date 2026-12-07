@@ -21,9 +21,24 @@ namespace retained
 
 class Menu;
 
-class MenuAction
+class Action
 {
 public:
+    enum class ShortcutContext { Window, WidgetFocus };
+
+    explicit Action(const String& text = "");
+    ~Action();
+    Action(const Action&) = delete;
+    Action& operator=(const Action&) = delete;
+
+    void setShortcutContext(ShortcutContext context, Widget* widget = nullptr);
+    ShortcutContext shortcutContext() const { return shortcutContext_; }
+    Widget* shortcutWidget() const { return shortcutWidget_; }
+    void trigger();
+
+    Signal<> changed;
+    Signal<> destroyed;
+
     /// @brief Get the action display text.
     const String& text() const
     {
@@ -68,27 +83,32 @@ public:
     /// @brief Set the display text.
     void setText(const String& t)
     {
+        if (text_ == t) return;
         text_ = t;
+        changed.emit();
     }
-    /// @brief Set the keyboard shortcut label.
-    void setShortcut(const String& s)
-    {
-        shortcut_ = s;
-    }
+    /// @brief Set a shortcut such as Ctrl+S or Shift+F2.
+    void setShortcut(const String& s);
     /// @brief Enable or disable the action.
     void setEnabled(bool e)
     {
+        if (enabled_ == e) return;
         enabled_ = e;
+        changed.emit();
     }
     /// @brief Set whether the action is checkable.
     void setCheckable(bool c)
     {
+        if (checkable_ == c) return;
         checkable_ = c;
+        changed.emit();
     }
     /// @brief Set the checked state. Silent: toggled is for the clicks of the person (as CheckBox's).
     void setChecked(bool c)
     {
+        if (checked_ == c) return;
         checked_ = c;
+        changed.emit();
     }
     /// @brief Whether a click on a checkable action flips it (default true, as it always did). With
     ///        false the click does not touch the checked state: the action only emits triggered()
@@ -111,7 +131,9 @@ public:
     ///        the menu does not change (the column was always there).
     void setIcon(IconId id)
     {
+        if (icon_ == id) return;
         icon_ = id;
+        changed.emit();
     }
     /// @brief Attach a submenu the caller owns: nothing here deletes it (the actions of a Menu are
     ///        deleted by it, the submenu they point to is not unless it was given as owned). The
@@ -136,9 +158,21 @@ public:
 
 private:
     friend class Menu;
-    MenuAction() = default;
+    friend class WidgetApp;
 
-    ~MenuAction(); // deletes the submenu when it owns it
+    struct TriggerFrame
+    {
+        TriggerFrame* outer;
+        bool gone = false;
+    };
+
+    static int shortcutCount_;
+    uint64_t id_;
+    int shortcutKey_ = 0;
+    unsigned shortcutModifiers_ = 0;
+    Widget* shortcutWidget_ = nullptr;
+    Signal<>::SlotId shortcutWidgetSlot_ = 0;
+    ShortcutContext shortcutContext_ = ShortcutContext::Window;
 
     String text_;
     String shortcut_;
@@ -150,8 +184,10 @@ private:
     bool autoToggle_ = true;
     IconId icon_ = IconId::None;
     Menu* submenu_ = nullptr;
-    bool* gone_ = nullptr; // set by the click that is emitting: becomes true if a handler deletes the action
+    TriggerFrame* triggering_ = nullptr;
 };
+
+using MenuAction = Action;
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  Menu — popup menu with a list of actions
@@ -179,6 +215,8 @@ public:
 
     /// @brief Add a text action to the menu.
     MenuAction* addAction(const String& text);
+    /// @brief Show an existing action. The caller owns it.
+    Action* addAction(Action* action);
     /// @brief Add a text action with a callback.
     MenuAction* addAction(const String& text, ct::Function<void()> cb);
     /// @brief Add a checkable action.
@@ -245,7 +283,18 @@ private:
     static constexpr float kPadX = 12.0f;
     static constexpr float kArrowW = 16.0f; // what an item with a submenu adds on the right for its arrow
 
-    ct::Vector<MenuAction*> actions_; // owned
+    struct Entry
+    {
+        Action* action;
+        bool owned;
+        Signal<>::SlotId changed;
+        Signal<>::SlotId destroyed;
+    };
+
+    Action* insertAction(Action* action, bool owned);
+    void releaseActions();
+    void refreshActions();
+    ct::Vector<Entry> actions_;
     int hoveredIdx_ = -1;
     Menu* activeSubmenu_ = nullptr; // not owned (belongs to MenuAction)
     int activeSubmenuIdx_ = -1;

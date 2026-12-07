@@ -1,4 +1,5 @@
 #include "igui/Gui.hpp"
+#include "igui/detail/Grapheme.hpp"
 
 #include <float.h>
 #include <limits.h>
@@ -1529,6 +1530,8 @@ void Context::beginFrame(const FrameInfo& frame)
     pageDownPressed_ = false;
     copyRequested_ = false;
     pasteRequested_ = false;
+    undoRequested_ = false;
+    redoRequested_ = false;
     escapePressed_ = false;
     tabPressed_ = false;
     tabShiftPressed_ = false;
@@ -5544,8 +5547,11 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
     const float wasShown = state->shown;
     const uint32_t left = buttonIndex(PointerButton::Left);
     const auto previousHandle = handleAt(wasCollapsed && !state->tween.active ? edge : wasShown);
-    const bool pressed = activeWidget_ == InvalidWidgetId &&
-            itemPressedIn(intersect(previousHandle.rect, clip), left);
+    const bool enabled = disabledDepth_ == 0u && !tooltipOpen_;
+    const Rect visible = intersect(previousHandle.rect, clip);
+    if (enabled && visible.w > 0.0f && visible.h > 0.0f) registerFocusable(id);
+    const bool pressed = enabled && activeWidget_ == InvalidWidgetId &&
+            itemPressedIn(visible, left);
     if (pressed)
     {
         activeWidget_ = id;
@@ -5580,6 +5586,33 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
         }
     }
 
+    const bool focused = enabled && hasKeyboardFocus(id);
+    if (focused && activeWidget_ == InvalidWidgetId)
+    {
+        const auto pressedKey = [&](KeyCode key)
+        {
+            return isKeyPressed(key) && !keyControl_[static_cast<unsigned>(key)];
+        };
+        const auto decrease = vertical ? KeyCode::Left : KeyCode::Up;
+        const auto increase = vertical ? KeyCode::Right : KeyCode::Down;
+        if (pressedKey(KeyCode::Enter) || pressedKey(KeyCode::Space))
+        {
+            state->collapsed = !state->collapsed;
+            state->tween.begin(wasShown, elapsedSeconds_);
+        }
+        else
+        {
+            const int direction = int(pressedKey(increase)) - int(pressedKey(decrease));
+            if (direction && (!state->collapsed || first == (direction > 0)))
+            {
+                state->collapsed = false;
+                state->openValue = clamp(state->openValue + direction * detail::splitterKeyStep,
+                        minimum, maximum);
+                state->tween.active = false;
+            }
+        }
+    }
+
     const float duration = theme_.splitAnimationSeconds;
     const float target = state->collapsed ? edge : clamp(state->openValue, minimum, maximum);
     state->shown = state->tween.position(target, elapsedSeconds_, duration);
@@ -5595,7 +5628,8 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
         pointerCursor_ = onGrip && !(active && state->gesture.moved) ? PointerCursor::Hand : resize;
     }
     drawList->addRectFilled(handle.rect,
-            hovered || active ? theme_.dialogBtnPrimary : theme_.borderColor, clip);
+            focused ? theme_.focusColor : hovered || active ? theme_.dialogBtnPrimary : theme_.borderColor,
+            clip);
     const Color grip = onGrip ? theme_.splitGripHot : theme_.splitGrip;
     handle.drawGrip([&](const Vec2& point, float radius) {
         drawList->addCircleFilled(point, radius, grip, clip, 12);
@@ -5603,6 +5637,7 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
 
     value = state->shown;
     collapsed = state->collapsed;
+    item_.focused = focused;
     item_.toggledOpen = collapsed != wasCollapsed;
     item_.edited = value != wasShown || item_.toggledOpen;
     return item_.edited;
@@ -6287,25 +6322,14 @@ bool Context::stepperInt(StringView labelText, int& value, int minimum, int maxi
 namespace
 {
 
-bool isUtf8Continuation(char byte)
-{
-    return (static_cast<uint8_t>(byte) & 0xC0u) == 0x80u;
-}
-
 String::size_type previousCodePoint(const String& text, String::size_type offset)
 {
-    if (offset == 0u) return 0u;
-    --offset;
-    while (offset != 0u && isUtf8Continuation(text[offset])) --offset;
-    return offset;
+    return detail::graphemePrevious(text, offset);
 }
 
 String::size_type nextCodePoint(const String& text, String::size_type offset)
 {
-    if (offset >= text.size()) return text.size();
-    ++offset;
-    while (offset < text.size() && isUtf8Continuation(text[offset])) ++offset;
-    return offset;
+    return detail::graphemeNext(text, offset);
 }
 
 String::size_type lineStart(const String& text, String::size_type offset)
@@ -6531,6 +6555,32 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
                              InputTextFlags::CharsScientific | InputTextFlags::CharsNoBlank |
                              InputTextFlags::CharsUppercase)) != 0u;
     if (cursor > value.size()) cursor = value.size();
+    if (textHistoryWidget_ != textInputWidget_ || textHistoryValue_ != value)
+    {
+        textHistory_.clear();
+        textHistoryWidget_ = textInputWidget_;
+    }
+    using HistoryKind = detail::TextHistory::Kind;
+    const auto recordEdit = [&](HistoryKind kind)
+    {
+        if (!textHistory_.merges(kind, static_cast<int64_t>(cursor), false))
+            textHistory_.push({ value, static_cast<int64_t>(cursor), static_cast<int64_t>(cursor) });
+    };
+    const auto committedEdit = [&](HistoryKind kind)
+    {
+        textHistory_.committed(kind, static_cast<int64_t>(cursor));
+    };
+    if (!readOnly && (undoRequested_ || redoRequested_))
+    {
+        detail::TextHistory::State state{ value, static_cast<int64_t>(cursor), static_cast<int64_t>(cursor) };
+        if (redoRequested_ ? textHistory_.redo(state) : textHistory_.undo(state))
+        {
+            value = state.text;
+            cursor = static_cast<String::size_type>(state.cursor);
+            if (cursor > value.size()) cursor = value.size();
+            changed = true;
+        }
+    }
     if (homePressed_) cursor = multiline ? lineStart(value, cursor) : 0u;
     if (endPressed_) cursor = multiline ? lineEnd(value, cursor) : value.size();
     if (leftPressed_) cursor = previousCodePoint(value, cursor);
@@ -6558,13 +6608,16 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         {
             String filtered;
             filterInputText("\t", 1u, flags, filtered);
+            if (filtered.size() != 0u) recordEdit(HistoryKind::Other);
             changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
                       changed;
         }
         else
         {
+            recordEdit(HistoryKind::Other);
             changed = insertText(value, cursor, "\t", 1u, multiline) || changed;
         }
+        committedEdit(HistoryKind::Other);
         // Consumido: o foco fica onde está.
         tabPressed_ = false;
         tabShiftPressed_ = false;
@@ -6576,18 +6629,25 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         {
             String filtered;
             filterInputText(clipboard.data(), clipboard.size(), flags, filtered);
+            if (filtered.size() != 0u) recordEdit(HistoryKind::Other);
             changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
                       changed;
         }
         else
+        {
+            if (clipboard.size() != 0u) recordEdit(HistoryKind::Other);
             changed = insertText(value, cursor, clipboard.data(), clipboard.size(), multiline) ||
                       changed;
+        }
+        committedEdit(HistoryKind::Other);
     }
     if (multiline && !readOnly && enterPressed_)
     {
+        recordEdit(HistoryKind::Other);
         value.insert(cursor, "\n", 1u);
         ++cursor;
         changed = true;
+        committedEdit(HistoryKind::Other);
     }
     for (ct::Vector<Event>::size_type i = 0; i < textEvents_.size(); ++i)
     {
@@ -6597,24 +6657,34 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         {
             String filtered;
             filterInputText(event.text, event.textLength, flags, filtered);
+            if (filtered.size() != 0u) recordEdit(HistoryKind::Type);
             changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
                       changed;
         }
         else
+        {
+            if (event.textLength != 0u) recordEdit(HistoryKind::Type);
             changed = insertText(value, cursor, event.text, event.textLength, multiline) || changed;
+        }
+        committedEdit(HistoryKind::Type);
     }
     if (!readOnly && backspacePressed_ && cursor != 0u)
     {
+        recordEdit(HistoryKind::Backspace);
         const String::size_type eraseBegin = previousCodePoint(value, cursor);
         value.erase(eraseBegin, cursor - eraseBegin);
         cursor = eraseBegin;
         changed = true;
+        committedEdit(HistoryKind::Backspace);
     }
     if (!readOnly && keyPressed_[static_cast<uint32_t>(KeyCode::Delete)] && cursor < value.size())
     {
+        recordEdit(HistoryKind::Delete);
         value.erase(cursor, nextCodePoint(value, cursor) - cursor);
         changed = true;
+        committedEdit(HistoryKind::Delete);
     }
+    textHistoryValue_ = value;
     if (changed) item_.edited = true;
     return changed;
 }
@@ -6674,11 +6744,6 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
             masked.push_back('*');
         }
     }
-    const StringView shown = masked.size() > 0u ? StringView(masked) : StringView(value);
-    const TextMetrics metrics = measureText(theme_.font, shown, theme_.fontSize);
-    const float leftPadding = theme_.windowPadding * 0.5f;
-    const float availableWidth = rect.width - theme_.windowPadding;
-    float horizontalOffset = metrics.width > availableWidth ? availableWidth - metrics.width : 0.0f;
     // textCursor_ belongs to the field that has focus: for any other field the
     // view would run past the end of its string (and the caret math below only
     // uses it while focused).
@@ -6700,23 +6765,51 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
         }
         if (drawnCaret > masked.size()) drawnCaret = masked.size();
     }
+    const String& plain = masked.size() > 0u ? masked : value;
+    const bool composing = focused && preEdit_.size() != 0u;
+    String composed;
+    if (composing)
+    {
+        composed.append(plain.data(), drawnCaret);
+        composed.append(preEdit_.data(), preEdit_.size());
+        composed.append(plain.data() + drawnCaret, plain.size() - drawnCaret);
+    }
+    const StringView shown = composing ? StringView(composed) : StringView(plain);
+    const TextMetrics metrics = measureText(theme_.font, shown, theme_.fontSize);
+    const float leftPadding = theme_.windowPadding * 0.5f;
+    const float availableWidth = rect.width - theme_.windowPadding;
+    float horizontalOffset = metrics.width > availableWidth ? availableWidth - metrics.width : 0.0f;
     const StringView prefix(shown.data(), drawnCaret);
     const TextMetrics prefixMetrics = measureText(theme_.font, prefix, theme_.fontSize);
-    if (focused && prefixMetrics.width + horizontalOffset < 0.0f)
-        horizontalOffset = -prefixMetrics.width;
-    else if (focused && prefixMetrics.width + horizontalOffset > availableWidth)
-        horizontalOffset = availableWidth - prefixMetrics.width;
+    float caretWidth = prefixMetrics.width;
+    float composedWidth = 0.0f;
+    if (composing)
+    {
+        const uint32_t inside = preEditCursor_ < preEdit_.size() ? preEditCursor_ : static_cast<uint32_t>(preEdit_.size());
+        composedWidth = measureText(theme_.font, StringView(preEdit_), theme_.fontSize).width;
+        caretWidth += measureText(theme_.font, StringView(preEdit_.data(), inside), theme_.fontSize).width;
+    }
+    if (focused && caretWidth + horizontalOffset < 0.0f)
+        horizontalOffset = -caretWidth;
+    else if (focused && caretWidth + horizontalOffset > availableWidth)
+        horizontalOffset = availableWidth - caretWidth;
     const Vec2 textPosition(rect.x + leftPadding + horizontalOffset,
             rect.y + (rect.height - metrics.height) * 0.5f);
-    if (value.size() == 0u && hint.size() > 0u)
+    if (value.size() == 0u && hint.size() > 0u && !composing)
         drawText(*drawList, theme_.font, hint, textPosition, theme_.fontSize, theme_.textDisabled,
                 textClip);
     else
         drawText(*drawList, theme_.font, shown, textPosition, theme_.fontSize, theme_.buttonText,
                 textClip);
+    if (composing)
+    {
+        const float underlineY = textPosition.y + metrics.height - 1.0f;
+        drawList->addRectFilled(Rect(textPosition.x + prefixMetrics.width, underlineY, composedWidth, 1.0f),
+                theme_.buttonText, textClip);
+    }
     if (focused)
     {
-        const float caretX = textPosition.x + prefixMetrics.width + 1.0f;
+        const float caretX = textPosition.x + caretWidth + 1.0f;
         drawList->addRectFilled(
                 Rect(caretX, rect.y + 5.0f, 1.0f, rect.height > 10.0f ? rect.height - 10.0f : 0.0f),
                 theme_.buttonText, textClip);
@@ -12403,10 +12496,25 @@ void Context::consumeEvents()
                     copyRequested_ = true;
                 else if (event.control && event.key == KeyCode::V)
                     pasteRequested_ = true;
+                else if (event.control && event.key == KeyCode::Z)
+                {
+                    if (event.shift) redoRequested_ = true;
+                    else undoRequested_ = true;
+                }
+                else if (event.control && event.key == KeyCode::Y)
+                    redoRequested_ = true;
                 break;
             }
             case EventType::TextInput:
-                if (event.textLength != 0u) textEvents_.push_back(event);
+                if (event.textLength != 0u)
+                {
+                    textEvents_.push_back(event);
+                    preEdit_.clear();
+                }
+                break;
+            case EventType::TextEditing:
+                preEdit_ = String(event.text, event.textLength);
+                preEditCursor_ = event.editCursor;
                 break;
             case EventType::FocusLost:
                 pointer_.down[0] = false;
@@ -12425,6 +12533,7 @@ void Context::consumeEvents()
                 resizingWindow_ = WindowHandle();
                 focusedWidget_ = InvalidWidgetId;
                 textInputWidget_ = InvalidWidgetId;
+                preEdit_.clear();
                 openCombo_ = InvalidWidgetId;
                 dragDrop_ = DragDropState();
                 tableResize_ = TableResizeState();

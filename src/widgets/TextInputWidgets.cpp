@@ -29,8 +29,73 @@ void TextInput::setText(const String& t)
     if (cursor_ > len) cursor_ = len;
     selStart_ = selEnd_ = cursor_;
     scrollX_ = 0;
+    history_.clear();
     markDirty();
     textChanged.emit(text_);
+}
+
+ig::detail::TextHistory::State TextInput::snapshot() const
+{
+    return { text_, cursor_, selStart_ };
+}
+
+void TextInput::restore(const ig::detail::TextHistory::State& state)
+{
+    text_ = state.text;
+    const int len = utf8Length(text_);
+    cursor_ = max2(0, min2(static_cast<int>(state.cursor), len));
+    selStart_ = max2(0, min2(static_cast<int>(state.anchor), len));
+    selEnd_ = cursor_;
+    clearPreEdit();
+    blinkTimer_ = 0;
+    markDirty();
+    textChanged.emit(text_);
+}
+
+void TextInput::recordEdit(ig::detail::TextHistory::Kind kind)
+{
+    if (!history_.merges(kind, cursor_, hasSelection())) history_.push(snapshot());
+}
+
+bool TextInput::undo()
+{
+    if (mode_ == Mode::ReadOnly) return false;
+    auto state = snapshot();
+    if (!history_.undo(state)) return false;
+    restore(state);
+    return true;
+}
+
+bool TextInput::redo()
+{
+    if (mode_ == Mode::ReadOnly) return false;
+    auto state = snapshot();
+    if (!history_.redo(state)) return false;
+    restore(state);
+    return true;
+}
+
+void TextInput::clearPreEdit()
+{
+    if (preEdit_.empty()) return;
+    preEdit_.clear();
+    preEditCursor_ = 0;
+    markDirty();
+}
+
+void TextInput::onPreEdit(const String& text, int cursor)
+{
+    if (mode_ == Mode::ReadOnly || !isEnabledInTree()) return;
+    if (preEdit_ == text && preEditCursor_ == cursor) return;
+    preEdit_ = text;
+    preEditCursor_ = cursor < 0 ? 0 : cursor > static_cast<int>(text.size()) ? static_cast<int>(text.size()) : cursor;
+    blinkTimer_ = 0;
+    markDirty();
+}
+
+void TextInput::onFocusLost()
+{
+    clearPreEdit();
 }
 
 void TextInput::selectAll()
@@ -95,18 +160,29 @@ int TextInput::hitTestChar(const ig::retained::Font* font, float localX) const
     auto& wa = WidgetApp::instance();
     String maskScratch;
     const String& disp = shownText(maskScratch);
-    int len = utf8Length(text_);
+    const bool masked = mode_ == Mode::Password;
     float pad = Theme::instance().padding;
     float x = pad - scrollX_;
 
-    for (int i = 0; i < len; ++i)
+    size_t byte = 0;
+    int index = 0;
+    while (byte < disp.size())
     {
-        String ch = utf8Substr(disp, i, i + 1);
-        float cw = wa.textWidth(ch.c_str(), font);
-        if (localX < x + cw * 0.5f) return i;
+        const size_t next = masked ? byte + static_cast<size_t>(utf8CharLen(disp.c_str() + byte)) : utf8NextOffset(disp, byte);
+        const String ch = disp.substr(byte, next - byte);
+        const float cw = wa.textWidth(ch.c_str(), font);
+        if (localX < x + cw * 0.5f) return index;
         x += cw;
+        index += masked ? 1 : utf8Length(ch);
+        byte = next;
     }
-    return len;
+    return index;
+}
+
+float TextInput::preEditCaretWidth(const ig::retained::Font* font) const
+{
+    if (preEdit_.empty() || !isFocused()) return 0.0f;
+    return WidgetApp::instance().textWidth(preEdit_.substr(0, static_cast<size_t>(preEditCursor_)).c_str(), font);
 }
 
 float TextInput::cursorXOffset(const ig::retained::Font* font, int pos) const
@@ -130,18 +206,21 @@ void TextInput::deleteSelection()
     selStart_ = selEnd_ = cursor_;
 }
 
-void TextInput::insertText(const String& t)
+void TextInput::insertText(const String& t, ig::detail::TextHistory::Kind kind)
 {
     if (mode_ == Mode::ReadOnly) return;
     if (mode_ == Mode::NumberOnly)
         for (char c: t)
             if (!isNumberChar(c)) return;
 
+    recordEdit(kind);
+    clearPreEdit();
     deleteSelection();
     size_t bytePos = utf8ByteOffset(text_, cursor_);
     text_.insert(bytePos, t);
     cursor_ += utf8Length(t);
     selStart_ = selEnd_ = cursor_;
+    history_.committed(kind, cursor_);
     markDirty();
     textChanged.emit(text_);
 }
@@ -151,7 +230,7 @@ void TextInput::ensureCursorVisible(const ig::retained::Font* font)
     if (!font) return;
     float pad = Theme::instance().padding;
     float fieldW = rect_.w - pad * 2;
-    float cx = cursorXOffset(font, cursor_);
+    float cx = cursorXOffset(font, cursor_) + preEditCaretWidth(font);
     if (cx - scrollX_ < 0) scrollX_ = cx;
     else if (cx - scrollX_ > fieldW)
         scrollX_ = cx - fieldW;
@@ -230,7 +309,8 @@ void TextInput::paint(PaintContext& ctx)
     else
     {
         // Selection highlight
-        if (hasSelection() && isFocused() && font)
+        const bool composing = !preEdit_.empty() && isFocused() && font;
+        if (hasSelection() && isFocused() && font && !composing)
         {
             int lo = std::min(selStart_, selEnd_);
             int hi = std::max(selStart_, selEnd_);
@@ -250,12 +330,28 @@ void TextInput::paint(PaintContext& ctx)
         // Text
         ctx.font.SetColor(enabled ? t.textColor : t.textDisabled);
         String maskScratch;
-        ctx.font.Print(shownText(maskScratch).c_str(), textX, textY);
+        const String& shown = shownText(maskScratch);
+        String composed;
+        if (composing)
+        {
+            const size_t at = utf8ByteOffset(shown, cursor_);
+            composed = shown.substr(0, at) + preEdit_ + shown.substr(at);
+        }
+        ctx.font.Print((composing ? composed : shown).c_str(), textX, textY);
+
+        if (composing)
+        {
+            const float from = textArea.x + cursorXOffset(font, cursor_) - scrollX_;
+            const float to = from + WidgetApp::instance().textWidth(preEdit_.c_str(), font);
+            const int underline = static_cast<int>(textY + 2.0f);
+            ctx.line.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
+            ctx.line.Line2D(static_cast<int>(from), underline, static_cast<int>(to), underline);
+        }
 
         // Cursor
-        if (isFocused() && blinkTimer_ < 0.5f && mode_ != Mode::ReadOnly && font)
+        if (isFocused() && (blinkTimer_ < 0.5f || composing) && mode_ != Mode::ReadOnly && font)
         {
-            float cx = textArea.x + cursorXOffset(font, cursor_) - scrollX_;
+            float cx = textArea.x + cursorXOffset(font, cursor_) + preEditCaretWidth(font) - scrollX_;
             if (cx >= textArea.x && cx <= textArea.x + textArea.w)
             {
                 ctx.line.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
@@ -300,7 +396,9 @@ void TextInput::clipReplaceSelection(const String& text)
         return;
     }
     if (selStart_ == selEnd_) return;
+    recordEdit(ig::detail::TextHistory::Kind::Other);
     deleteSelection();
+    history_.committed(ig::detail::TextHistory::Kind::Other, cursor_);
     markDirty();
     textChanged.emit(text_);
 }
@@ -343,6 +441,16 @@ void TextInput::onKeyPress(KeyEvent& e)
     if (textclip::onKey(*this, e)) return; // the clipboard keys, and Ctrl+A (before the read only check: a read only field copies)
     if (mode_ == Mode::ReadOnly) return;
 
+    if (e.ctrl && !e.alt && !e.super && (e.key == ig::retained::Key::Z || e.key == ig::retained::Key::Y))
+    {
+        const bool again = e.key == ig::retained::Key::Y || e.shift;
+        if (again ? !history_.canRedo() : !history_.canUndo()) return;
+        e.consumed = true;
+        if (again) redo();
+        else undo();
+        return;
+    }
+
     int len = utf8Length(text_);
     blinkTimer_ = 0;
 
@@ -353,12 +461,12 @@ void TextInput::onKeyPress(KeyEvent& e)
             {
                 if (e.shift)
                 {
-                    cursor_--;
+                    cursor_ = utf8GraphemeStep(text_, cursor_, false);
                     selEnd_ = cursor_;
                 }
                 else
                 {
-                    cursor_ = hasSelection() ? std::min(selStart_, selEnd_) : cursor_ - 1;
+                    cursor_ = hasSelection() ? std::min(selStart_, selEnd_) : utf8GraphemeStep(text_, cursor_, false);
                     selStart_ = selEnd_ = cursor_;
                 }
             }
@@ -373,12 +481,12 @@ void TextInput::onKeyPress(KeyEvent& e)
             {
                 if (e.shift)
                 {
-                    cursor_++;
+                    cursor_ = utf8GraphemeStep(text_, cursor_, true);
                     selEnd_ = cursor_;
                 }
                 else
                 {
-                    cursor_ = hasSelection() ? std::max(selStart_, selEnd_) : cursor_ + 1;
+                    cursor_ = hasSelection() ? std::max(selStart_, selEnd_) : utf8GraphemeStep(text_, cursor_, true);
                     selStart_ = selEnd_ = cursor_;
                 }
             }
@@ -414,15 +522,19 @@ void TextInput::onKeyPress(KeyEvent& e)
             }
             if (hasSelection())
             {
+                recordEdit(ig::detail::TextHistory::Kind::Other);
                 deleteSelection();
+                history_.committed(ig::detail::TextHistory::Kind::Other, cursor_);
             }
             else if (cursor_ > 0)
             {
+                recordEdit(ig::detail::TextHistory::Kind::Backspace);
                 size_t byteEnd = utf8ByteOffset(text_, cursor_);
-                cursor_--;
-                size_t byteStart = utf8ByteOffset(text_, cursor_);
+                size_t byteStart = utf8PrevOffset(text_, byteEnd);
+                cursor_ = utf8Length(text_.substr(0, byteStart));
                 text_.erase(byteStart, byteEnd - byteStart);
                 selStart_ = selEnd_ = cursor_;
+                history_.committed(ig::detail::TextHistory::Kind::Backspace, cursor_);
             }
             markDirty();
             textChanged.emit(text_);
@@ -437,14 +549,18 @@ void TextInput::onKeyPress(KeyEvent& e)
             }
             if (hasSelection())
             {
+                recordEdit(ig::detail::TextHistory::Kind::Other);
                 deleteSelection();
+                history_.committed(ig::detail::TextHistory::Kind::Other, cursor_);
             }
             else if (cursor_ < len)
             {
+                recordEdit(ig::detail::TextHistory::Kind::Delete);
                 size_t byteStart = utf8ByteOffset(text_, cursor_);
-                size_t byteEnd = utf8ByteOffset(text_, cursor_ + 1);
+                size_t byteEnd = utf8NextOffset(text_, byteStart);
                 text_.erase(byteStart, byteEnd - byteStart);
                 selStart_ = selEnd_ = cursor_;
+                history_.committed(ig::detail::TextHistory::Kind::Delete, cursor_);
             }
             markDirty();
             textChanged.emit(text_);
@@ -478,7 +594,7 @@ void TextInput::onTextInput(KeyEvent& e)
     if (t.empty()) return;
     blinkTimer_ = 0;
     e.consumed = true;
-    insertText(t); // (last: a handler of textChanged may take the input out of the tree, see WidgetApp::hasGone)
+    insertText(t, ig::detail::TextHistory::Kind::Type); // (last: a handler of textChanged may take the input out of the tree, see WidgetApp::hasGone)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -539,6 +655,7 @@ bool TextEdit::hasMarker(int line, MarkerType type) const
 void TextEdit::setText(const String& text)
 {
     const int oldCount = static_cast<int>(lines_.size());
+    if (!restoring_) history_.clear();
     lines_.clear();
     String line;
     for (char c: text)
@@ -566,6 +683,59 @@ void TextEdit::setText(const String& text)
     linesChanged(0, oldCount, static_cast<int>(lines_.size()));
     markers_ = std::move(markers);
     markDirty();
+}
+
+ig::detail::TextHistory::State TextEdit::snapshot() const
+{
+    return { text(), flatPos(cursor_), flatPos(selAnchor_) };
+}
+
+void TextEdit::restore(const ig::detail::TextHistory::State& state)
+{
+    const float x = scrollX_;
+    const float y = scrollY_;
+    restoring_ = true;
+    setText(state.text);
+    restoring_ = false;
+    scrollX_ = x;
+    scrollY_ = y;
+    cursor_ = { static_cast<int>(state.cursor >> 32), static_cast<int>(state.cursor & 0xFFFFFFFF) };
+    selAnchor_ = { static_cast<int>(state.anchor >> 32), static_cast<int>(state.anchor & 0xFFFFFFFF) };
+    clampPos(cursor_);
+    clampPos(selAnchor_);
+    blinkTimer_ = 0;
+    ensureCursorVisible();
+    markDirty();
+    notifyEdited();
+}
+
+void TextEdit::recordEdit(ig::detail::TextHistory::Kind kind)
+{
+    if (!recordsHistory_) return;
+    if (!history_.merges(kind, flatPos(cursor_), hasSelection())) history_.push(snapshot());
+}
+
+void TextEdit::committedEdit(ig::detail::TextHistory::Kind kind)
+{
+    if (recordsHistory_) history_.committed(kind, flatPos(cursor_));
+}
+
+bool TextEdit::undo()
+{
+    if (readOnly_ || !recordsHistory_) return false;
+    auto state = snapshot();
+    if (!history_.undo(state)) return false;
+    restore(state);
+    return true;
+}
+
+bool TextEdit::redo()
+{
+    if (readOnly_ || !recordsHistory_) return false;
+    auto state = snapshot();
+    if (!history_.redo(state)) return false;
+    restore(state);
+    return true;
 }
 
 String TextEdit::text() const
@@ -647,7 +817,9 @@ void TextEdit::clipReplaceSelection(const String& text)
         return;
     }
     if (!hasSelection()) return;
+    recordEdit(ig::detail::TextHistory::Kind::Other);
     deleteSelection();
+    committedEdit(ig::detail::TextHistory::Kind::Other);
     markDirty();
     notifyEdited(); // (last)
 }
@@ -1037,9 +1209,10 @@ void TextEdit::deleteSelection()
         linesChanged(s.line, e.line - s.line + 1, 1);
 }
 
-void TextEdit::insertTextAtCursor(const String& t)
+void TextEdit::insertTextAtCursor(const String& t, ig::detail::TextHistory::Kind kind)
 {
     if (readOnly_) return;
+    recordEdit(kind);
     deleteSelection();
     ct::Vector<String> insertLines;
     String line;
@@ -1087,6 +1260,7 @@ void TextEdit::insertTextAtCursor(const String& t)
         linesChanged(firstLine + 1, 0, added);
     else
         linesChanged(firstLine, 1, added + 1);
+    committedEdit(kind);
     markDirty();
     notifyEdited();
 }
@@ -1104,6 +1278,7 @@ bool TextEdit::notifyEdited()
 void TextEdit::splitLine()
 {
     if (readOnly_) return;
+    recordEdit(ig::detail::TextHistory::Kind::Other);
     deleteSelection();
     const int line = cursor_.line;
     const int length = lineColCount(line);
@@ -1119,6 +1294,7 @@ void TextEdit::splitLine()
         linesChanged(line + 1, 0, 1);
     else
         linesChanged(line, 1, 2);
+    committedEdit(ig::detail::TextHistory::Kind::Other);
     markDirty();
     notifyEdited();
 }
@@ -1970,6 +2146,16 @@ void TextEdit::onKeyPress(KeyEvent& e)
     blinkTimer_ = 0;
     int lc = static_cast<int>(lines_.size());
 
+    if (e.ctrl && !e.alt && !e.super && (e.key == ig::retained::Key::Z || e.key == ig::retained::Key::Y))
+    {
+        const bool again = e.key == ig::retained::Key::Y || e.shift;
+        if (!recordsHistory_ || (again ? !history_.canRedo() : !history_.canUndo())) return;
+        e.consumed = true;
+        if (again) redo();
+        else undo();
+        return;
+    }
+
     if (e.ctrl)
     {
         switch (e.key)
@@ -1996,7 +2182,7 @@ void TextEdit::onKeyPress(KeyEvent& e)
     switch (e.key)
     {
         case ig::retained::Key::Left:
-            if (cursor_.col > 0) cursor_.col--;
+            if (cursor_.col > 0) cursor_.col = utf8GraphemeStep(lines_[cursor_.line], cursor_.col, false);
             else if (cursor_.line > 0)
             {
                 cursor_.line--;
@@ -2010,7 +2196,7 @@ void TextEdit::onKeyPress(KeyEvent& e)
             break;
 
         case ig::retained::Key::Right:
-            if (cursor_.col < lineColCount(cursor_.line)) cursor_.col++;
+            if (cursor_.col < lineColCount(cursor_.line)) cursor_.col = utf8GraphemeStep(lines_[cursor_.line], cursor_.col, true);
             else if (cursor_.line < lc - 1)
             {
                 cursor_.line++;
@@ -2119,20 +2305,26 @@ void TextEdit::onKeyPress(KeyEvent& e)
             {
                 if (hasSelection())
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Other);
                     deleteSelection();
+                    committedEdit(ig::detail::TextHistory::Kind::Other);
                 }
                 else if (cursor_.col > 0)
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Backspace);
                     size_t byteEnd = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-                    cursor_.col--;
-                    size_t byteStart = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
+                    size_t byteStart = utf8PrevOffset(lines_[cursor_.line], byteEnd);
+                    cursor_.col = utf8Length(lines_[cursor_.line].substr(0, byteStart));
                     lines_[cursor_.line].erase(byteStart, byteEnd - byteStart);
                     selAnchor_ = cursor_;
                     linesChanged(cursor_.line, 1, 1);
+                    committedEdit(ig::detail::TextHistory::Kind::Backspace);
                 }
-                else
+                else if (cursor_.line > 0)
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Backspace);
                     mergeWithPrevLine();
+                    committedEdit(ig::detail::TextHistory::Kind::Backspace);
                 }
                 ensureCursorVisible();
                 markDirty();
@@ -2147,19 +2339,25 @@ void TextEdit::onKeyPress(KeyEvent& e)
             {
                 if (hasSelection())
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Other);
                     deleteSelection();
+                    committedEdit(ig::detail::TextHistory::Kind::Other);
                 }
                 else if (cursor_.col < lineColCount(cursor_.line))
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Delete);
                     size_t bs = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-                    size_t be = utf8ByteOffset(lines_[cursor_.line], cursor_.col + 1);
+                    size_t be = utf8NextOffset(lines_[cursor_.line], bs);
                     lines_[cursor_.line].erase(bs, be - bs);
                     selAnchor_ = cursor_;
                     linesChanged(cursor_.line, 1, 1);
+                    committedEdit(ig::detail::TextHistory::Kind::Delete);
                 }
-                else
+                else if (cursor_.line < lc - 1)
                 {
+                    recordEdit(ig::detail::TextHistory::Kind::Delete);
                     mergeWithNextLine();
+                    committedEdit(ig::detail::TextHistory::Kind::Delete);
                 }
                 markDirty();
                 e.consumed = true;
@@ -2191,7 +2389,7 @@ void TextEdit::onTextInput(KeyEvent& e)
     blinkTimer_ = 0;
     e.consumed = true;
     const uint32_t seen = WidgetApp::instance().deletions();
-    insertTextAtCursor(t);
+    insertTextAtCursor(t, ig::detail::TextHistory::Kind::Type);
     if (WidgetApp::instance().hasGone(this, seen)) return; // (a handler of textChanged took the editor out of the tree)
     ensureCursorVisible();
 }

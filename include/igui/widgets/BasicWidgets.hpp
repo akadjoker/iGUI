@@ -184,6 +184,11 @@ public:
     IG_WIDGET_CLASS(Button, Widget);
 
     explicit Button(const String& text = "");
+    ~Button() override;
+    void setAction(Action* action);
+    Action* action() const { return action_; }
+    bool isChecked() const;
+    void onKeyPress(KeyEvent& e) override;
 
     /// @brief Set the button label text.
     void setText(const String& t);
@@ -228,6 +233,11 @@ public:
     void paint(PaintContext& ctx) override;
 
 private:
+    void syncAction();
+    Action* action_ = nullptr;
+    Signal<>::SlotId actionChanged_ = 0;
+    Signal<>::SlotId actionDestroyed_ = 0;
+    Signal<>::SlotId actionClicked_ = 0;
     mutable HintMemo hint_; // what sizeHint() was last time (see Label)
     String text_;
     TextAlign align_ = TextAlign::CENTER;

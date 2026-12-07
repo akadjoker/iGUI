@@ -91,6 +91,9 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
                 case SDLK_DELETE:
                     key = KeyCode::Delete;
                     break;
+                case SDLK_SPACE:
+                    key = KeyCode::Space;
+                    break;
                 case SDLK_TAB:
                     key = KeyCode::Tab;
                     break;
@@ -174,6 +177,18 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
         case SDL_TEXTINPUT:
             event = Event::textInput(StringView(nativeEvent.text.text));
             return event.textLength != 0u;
+        case SDL_TEXTEDITING:
+        {
+            const char* text = nativeEvent.edit.text;
+            uint32_t cursor = 0u;
+            for (int characters = nativeEvent.edit.start; characters > 0 && text[cursor] != '\0'; --characters)
+            {
+                ++cursor;
+                while ((static_cast<unsigned char>(text[cursor]) & 0xC0) == 0x80) ++cursor;
+            }
+            event = Event::textEditing(StringView(text), cursor);
+            return true;
+        }
         case SDL_WINDOWEVENT:
             if (nativeEvent.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             {

@@ -307,6 +307,12 @@ private:
     int lastClickRow_ = -1;
 
     // Model/View
+    void rememberModelSelection();
+    void modelChanged(const AbstractItemModel::Change& change);
+    AbstractItemModel::ItemId modelRowId(int row) const;
+    AbstractItemModel::ItemId selectedId_ = 0;
+    AbstractItemModel::ItemId editId_ = 0;
+    ct::Vector<AbstractItemModel::ItemId> selectedIds_;
     AbstractItemModel* model_ = nullptr;
     AbstractItemModel::Connections modelSlots_;
     void detachModel();

@@ -1,3 +1,4 @@
+#include "DockPanel.hpp"
 #include "WidgetSerializer.hpp"
 #include "BasicWidgets.hpp"
 #include "InputWidgets.hpp"
@@ -297,7 +298,9 @@ void WidgetSerializer::deserializeBase(const json& j, Widget* w)
 json WidgetSerializer::serializeChildren(const Widget* w)
 {
     json arr = json::array();
-    for (const auto* child: w->children()) arr.push_back(save(child));
+    const auto* dock = widget_cast<DockPanel>(w);
+    for (const auto* child : w->children())
+        if (!dock || !dock->isSplitterFocus(child)) arr.push_back(save(child));
     return arr;
 }
 

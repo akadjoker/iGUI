@@ -625,6 +625,10 @@ void App::feedInput(PlatformWindow *pw)
             const uint32_t c = e.data.codepoint;
             if (c >= 32u && c != 127u) io.addInputCharacter(c);
         }
+        else if (e.type == EVENT_TEXT_EDIT)
+        {
+            io.setPreEdit(e.data.edit.text, e.data.edit.cursor);
+        }
         else if (e.type == EVENT_KEY)
         {
             if (e.data.key.down && e.data.key.key == KEY_F2 && !useGl_)

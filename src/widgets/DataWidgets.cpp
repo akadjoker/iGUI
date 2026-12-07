@@ -344,9 +344,7 @@ void DataGrid::clearRows()
 {
     rows_.clear();
     sortedIndices_.clear();
-    selectedRow_ = -1;
-    selectedRows_.clear();
-    selectedSet_.clear();
+    clearSelection();
     scrollY_ = 0;
     markDirty();
 }
@@ -392,6 +390,7 @@ void DataGrid::setSelectedRow(int row)
         selectedRows_.push_back(row);
         selectedSet_.insert(row);
     }
+    rememberModelSelection();
     markDirty();
 }
 
@@ -400,6 +399,7 @@ void DataGrid::clearSelection()
     selectedRow_ = -1;
     selectedRows_.clear();
     selectedSet_.clear();
+    rememberModelSelection();
     markDirty();
 }
 
@@ -548,6 +548,7 @@ void DataGrid::startEdit(int row, int col)
     if (model_ && !modelIsEditable(row, col)) return;
     editing_ = true;
     editRow_ = row;
+    editId_ = modelRowId(row);
     editCol_ = col;
     editBuf_ = modelCell(row, col);
     editCursor_ = static_cast<int>(editBuf_.size());
@@ -558,25 +559,27 @@ void DataGrid::startEdit(int row, int col)
 void DataGrid::commitEdit()
 {
     if (!editing_) return;
-    editing_ = false;
     const int row = editRow_, col = editCol_;
-    bool edited = false;
-    if (row >= 0 && row < modelRowCount() && col >= 0 && col < static_cast<int>(columns_.size()))
+    const auto id = editId_;
+    cancelEdit();
+    if (row < 0 || row >= modelRowCount() || col < 0 || col >= static_cast<int>(columns_.size()))
+        return;
+    if (!model_)
     {
-        if (model_)
-        {
-            model_->setData(model_->index(row, col), editBuf_);
-        }
-        else
-        {
-            rows_[row].cells[col] = editBuf_;
-        }
-        edited = true;
+        rows_[row].cells[col] = editBuf_;
+        cellEdited.emit(row, col);
+        return;
     }
-    editRow_ = -1;
-    editCol_ = -1;
-    markDirty();
-    if (edited) cellEdited.emit(row, col); // (last: a handler may take the grid out of the tree, see WidgetApp::hasGone)
+
+    auto* model = model_;
+    auto& app = WidgetApp::instance();
+    const auto seen = app.deletions();
+    const String value = editBuf_;
+    if (!model->setData(model->index(row, col), value) || app.hasGone(this, seen) || model_ != model)
+        return;
+
+    const int currentRow = id ? model->indexForId(id, col).row() : row;
+    if (currentRow >= 0) cellEdited.emit(currentRow, col);
 }
 
 void DataGrid::cancelEdit()
@@ -584,6 +587,7 @@ void DataGrid::cancelEdit()
     editing_ = false;
     editRow_ = -1;
     editCol_ = -1;
+    editId_ = 0;
     markDirty();
 }
 
@@ -944,9 +948,13 @@ void DataGrid::onMousePress(MouseEvent& e)
 
     if (editing_)
     {
+        auto* model = model_;
+        const auto id = modelRowId(dataIdx);
         const uint32_t seen = WidgetApp::instance().deletions();
         commitEdit();
-        if (WidgetApp::instance().hasGone(this, seen)) return; // (a handler of cellEdited took the grid out of the tree)
+        if (WidgetApp::instance().hasGone(this, seen) || model_ != model) return;
+        if (id) dataIdx = model_->indexForId(id).row();
+        if (dataIdx < 0 || dataIdx >= modelRowCount()) return;
     }
 
     if (multiSelect_)
@@ -996,6 +1004,7 @@ void DataGrid::onMousePress(MouseEvent& e)
         selectedSet_.insert(dataIdx);
     }
     markDirty();
+    rememberModelSelection();
     selectionChanged.emit(dataIdx);
 }
 
@@ -1194,7 +1203,8 @@ void DataGrid::onKeyPress(KeyEvent& e)
                 selectedRows_.push_back(i);
                 selectedSet_.insert(i);
             }
-            if (nr > 0) selectedRow_ = 0;
+            selectedRow_ = nr > 0 ? 0 : -1;
+            rememberModelSelection();
             markDirty();
             return;
         }
@@ -1273,7 +1283,9 @@ void DataGrid::detachModel()
 
 void DataGrid::setModel(AbstractItemModel* model)
 {
+    if (model_ == model) return;
     detachModel();
+    modelChanged(AbstractItemModel::Change(AbstractItemModel::Change::Reset));
     model_ = model;
     if (!model_) return;
 
@@ -1292,46 +1304,76 @@ void DataGrid::setModel(AbstractItemModel* model)
         invalidateColumns();
     }
 
-    // Connect model signals to refresh the view
-    modelSlots_.reset = model_->modelReset.connect(
-            [this]
-            {
-                selectedRow_ = -1;
-                selectedRows_.clear();
-                selectedSet_.clear();
-                scrollY_ = 0;
-                sortDirty_ = true;
-                markDirty();
-            });
-    modelSlots_.inserted = model_->rowsInserted.connect(
-            [this]
-            {
-                sortDirty_ = true;
-                markDirty();
-            });
-    modelSlots_.removed = model_->rowsRemoved.connect(
-            [this]
-            {
-                sortDirty_ = true;
-                markDirty();
-            });
-    modelSlots_.changed = model_->dataChanged.connect([this](ModelIndex) { markDirty(); });
-    modelSlots_.layout = model_->layoutChanged.connect([this] { markDirty(); });
-    modelSlots_.destroyed = model_->destroyed.connect(
-            [this]
-            {
-                model_ = nullptr;
-                modelSlots_ = AbstractItemModel::Connections();
-                selectedRow_ = -1;
-                selectedRows_.clear();
-                selectedSet_.clear();
-                scrollY_ = 0;
-                sortDirty_ = true;
-                markDirty();
-            });
+    modelSlots_.changed = model_->modelChanged.connect(
+            [this](const AbstractItemModel::Change& change) { modelChanged(change); });
+    modelSlots_.destroyed = model_->destroyed.connect([this]
+    {
+        model_ = nullptr;
+        modelSlots_ = AbstractItemModel::Connections();
+        modelChanged(AbstractItemModel::Change(AbstractItemModel::Change::Reset));
+    });
+}
 
+AbstractItemModel::ItemId DataGrid::modelRowId(int row) const
+{
+    return model_ && row >= 0 ? model_->itemId(model_->index(row, 0)) : 0;
+}
+
+void DataGrid::rememberModelSelection()
+{
+    if (!model_) return;
+    selectedId_ = modelRowId(selectedRow_);
+    selectedIds_.clear();
+    for (int row : selectedRows_) selectedIds_.push_back(modelRowId(row));
+}
+
+void DataGrid::modelChanged(const AbstractItemModel::Change& change)
+{
+    using Change = AbstractItemModel::Change;
     sortDirty_ = true;
     markDirty();
+    if (change.kind == Change::Data) return;
+
+    lastClickRow_ = -1;
+    if (change.kind == Change::Reset)
+    {
+        clearSelection();
+        selectedId_ = 0;
+        selectedIds_.clear();
+        cancelEdit();
+        scrollY_ = 0;
+        return;
+    }
+
+    auto resolve = [&](int row, AbstractItemModel::ItemId id)
+    {
+        if (!id) return change.remapRootRow(row);
+        const auto index = model_->indexForId(id);
+        return model_->parent(index).isValid() ? -1 : index.row();
+    };
+    selectedRow_ = resolve(selectedRow_, selectedId_);
+    selectedSet_.clear();
+    int kept = 0;
+    for (int i = 0; i < static_cast<int>(selectedRows_.size()); ++i)
+    {
+        const int row = resolve(selectedRows_[i], selectedIds_[i]);
+        if (row < 0) continue;
+        selectedRows_[kept] = row;
+        selectedIds_[kept++] = selectedIds_[i];
+        selectedSet_.insert(row);
+    }
+    selectedRows_.resize(kept);
+    selectedIds_.resize(kept);
+    if (selectedRow_ < 0)
+    {
+        selectedRow_ = kept ? selectedRows_[0] : -1;
+        selectedId_ = kept ? selectedIds_[0] : 0;
+    }
+    if (editing_)
+    {
+        editRow_ = resolve(editRow_, editId_);
+        if (editRow_ < 0) cancelEdit();
+    }
 }
 
 int DataGrid::modelRowCount() const

@@ -56,6 +56,7 @@ ig::String edit(const char* initial, const char* const* keys, int count, bool mu
         const char* name;
         ig::KeyCode key;
         bool control;
+        bool shift = false;
     };
     const Named named[] = {
         { "<L>", ig::KeyCode::Left, false },
@@ -69,6 +70,9 @@ ig::String edit(const char* initial, const char* const* keys, int count, bool mu
         { "<ENTER>", ig::KeyCode::Enter, false },
         { "<PASTE>", ig::KeyCode::V, true },
         { "<TAB>", ig::KeyCode::Tab, false },
+        { "<UNDO>", ig::KeyCode::Z, true },
+        { "<REDO>", ig::KeyCode::Z, true, true },
+        { "<REDOY>", ig::KeyCode::Y, true },
     };
     for (int k = 0; k < count; ++k)
     {
@@ -77,7 +81,7 @@ ig::String edit(const char* initial, const char* const* keys, int count, bool mu
         {
             if (strcmp(keys[k], named[n].name) == 0)
             {
-                context.pushEvent(ig::Event::keyDown(named[n].key, named[n].control));
+                context.pushEvent(ig::Event::keyDown(named[n].key, named[n].control, named[n].shift));
                 isKey = true;
             }
         }
@@ -86,6 +90,13 @@ ig::String edit(const char* initial, const char* const* keys, int count, bool mu
     }
     if (returnedTrue) *returnedTrue = returned;
     return value;
+}
+
+ig::String join(const char* a, const char* b)
+{
+    ig::String s(a);
+    s += b;
+    return s;
 }
 
 void expect(const char* what, const ig::String& actual, const char* expected)
@@ -139,6 +150,85 @@ void test_single_line()
     const char* paste[] = { "<HOME>", "<PASTE>" };
     expect("Single line drops newlines from pasted text", edit("a", paste, 2, false, "x\r\ny"),
             "xya");
+}
+
+void test_graphemes_and_undo()
+{
+    const char* const accent = "e\xCC\x81";
+    const char* const flags = "\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7\xF0\x9F\x87\xB5\xF0\x9F\x87\xB9";
+    const char* const thumbs = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD";
+    const char* back[] = { "<BS>" };
+    for (int multiline = 0; multiline < 2; ++multiline)
+    {
+        const bool m = multiline != 0;
+        expect("Backspace removes a letter with its accent", edit("xe\xCC\x81", back, 1, m), "x");
+        expect("Backspace removes an emoji with its modifier",
+                edit("x\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", back, 1, m), "x");
+        expect("Backspace removes one flag", edit(flags, back, 1, m), "\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7");
+        const char* del[] = { "<HOME>", "<DEL>" };
+        expect("Delete removes the accent too", edit("e\xCC\x81x", del, 2, m), "x");
+        expect("Delete removes the emoji with its modifier",
+                edit("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBDx", del, 2, m), "x");
+        const char* left[] = { "<L>", "X" };
+        expect("Left steps over a cluster", edit("a\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", left, 2, m),
+                "aX\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD");
+        const char* right[] = { "<HOME>", "<R>", "X" };
+        expect("Right steps over a cluster", edit(join(accent, "b").c_str(), right, 3, m),
+                "e\xCC\x81Xb");
+        (void) thumbs;
+    }
+
+    const char* typed[] = { "a", "b", "c" };
+    expect("typing in a row is one step", edit("", typed, 3, false), "abc");
+    const char* undo[] = { "a", "b", "c", "<UNDO>" };
+    expect("Ctrl+Z undoes the typing in one step", edit("", undo, 4, false), "");
+    const char* redo[] = { "a", "b", "<UNDO>", "<REDO>" };
+    expect("Ctrl+Shift+Z redoes it", edit("", redo, 4, false), "ab");
+    const char* redoY[] = { "a", "b", "<UNDO>", "<REDOY>" };
+    expect("Ctrl+Y redoes it", edit("", redoY, 4, false), "ab");
+    const char* parts[] = { "a", "b", "<BS>", "<BS>", "c", "<UNDO>" };
+    expect("deleting in a row is a step apart from the typing", edit("", parts, 6, false), "");
+    const char* two[] = { "a", "<L>", "<R>", "<BS>", "<UNDO>" };
+    expect("undo puts back what a backspace took", edit("", two, 5, false), "a");
+    const char* none[] = { "<UNDO>" };
+    expect("nothing to undo changes nothing", edit("keep", none, 1, false), "keep");
+    const char* lines[] = { "a", "<ENTER>", "b", "<UNDO>" };
+    expect("multiline undo", edit("", lines, 4, true), "a\n");
+    const char* lines2[] = { "a", "<ENTER>", "b", "<UNDO>", "<UNDO>", "<REDO>" };
+    expect("multiline undo and redo", edit("", lines2, 6, true), "a\n");
+}
+
+void test_pre_edit_is_drawn()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    ig::String value("ab");
+    auto build = [&](ig::Context& c)
+    {
+        c.beginMainWindow("main");
+        c.inputText("text", value, ig::Rect(10.0f, 10.0f, 300.0f, 28.0f));
+        c.endWindow();
+    };
+    harness.frame(build);
+    harness.click(150.0f, 24.0f, build);
+    const size_t plain = harness.frame(build).vertices.size();
+    context.pushEvent(ig::Event::textEditing("WW", 2));
+    const size_t composing = harness.frame(build).vertices.size();
+    if (composing <= plain || value != "ab")
+    {
+        ++gFailures;
+        printf("FAIL the pre-edit text is not drawn (%zu then %zu vertices, text '%s')\n", plain,
+                composing, value.c_str());
+    }
+    context.pushEvent(ig::Event::textInput("x"));
+    harness.frame(build);
+    harness.frame(build);
+    if (value != "abx")
+    {
+        ++gFailures;
+        printf("FAIL the commit did not replace the pre-edit (text '%s')\n", value.c_str());
+    }
 }
 
 // Os flags do inputText: o que se escreve é filtrado (os Chars*), o campo é só de
@@ -377,6 +467,8 @@ int main()
     test_single_line();
     test_multiline();
     test_input_text_flags();
+    test_graphemes_and_undo();
+    test_pre_edit_is_drawn();
     test_undo_shortcut_belongs_to_focused_text_field();
     test_message_box_enter_accepts();
     test_password_is_not_copied();
