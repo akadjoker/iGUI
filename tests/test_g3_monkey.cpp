@@ -195,19 +195,28 @@ public:
     {
         h_.io().mouseDown[0] = h_.io().mouseDown[1] = h_.io().mouseDown[2] = false;
         h_.io().deltaTime = 1.0f / 60.0f;
-        h_.frames(200);
         const String stage = h_.app.currentStageName();
-        if (stage == String("video") || h_.app.isTransitioning() || h_.app.isDragging()) return true; // animated on purpose
-        const unsigned long long before = gAllocs;
-        h_.frames(8);
-        const unsigned long long asked = gAllocs - before;
-        if (asked != 0)
+        if (stage == String("video")) return true; // its clock runs on purpose
+        // the gallery's video stage has a 30 fps clock that runs wherever the program is: it leaves while the program is measured
+        const bool hadVideo = h_.app.removeStage("video");
+        h_.frames(200);
+        bool ok = true;
+        if (!h_.app.isTransitioning() && !h_.app.isDragging())
         {
-            report(index, "%llu heap requests in 8 idle frames of the stage %s (popup: %s)", asked, stage.c_str(),
-                    h_.app.popup() ? h_.app.popup()->typeName() : "none");
-            return false;
+            const unsigned long long before = gAllocs;
+            gTraceAllocs = getenv("IGUI_TRACE_ALLOCS") != nullptr;
+            h_.frames(8);
+            gTraceAllocs = false;
+            const unsigned long long asked = gAllocs - before;
+            if (asked != 0)
+            {
+                report(index, "%llu heap requests in 8 idle frames of the stage %s (popup: %s)", asked, stage.c_str(),
+                        h_.app.popup() ? h_.app.popup()->typeName() : "none");
+                ok = false;
+            }
         }
-        return true;
+        if (hadVideo) registerVideoStage(h_.app);
+        return ok;
     }
 
     void medians(float& first, float& last) const
@@ -711,7 +720,7 @@ struct Outcome
 };
 
 // Runs a list of events in a process of its own: 0 when every check held.
-Outcome runEventsInChild(const ct::Vector<Ev>& events, bool idleChecks)
+Outcome runEventsInChild(const ct::Vector<Ev>& events, bool idleChecks, bool idleAtEnd = false)
 {
     Shared* sh = makeShared(1);
     Outcome out;
@@ -728,6 +737,7 @@ Outcome runEventsInChild(const ct::Vector<Ev>& events, bool idleChecks)
                 _exit(1);
             if (idleChecks && i % 997 == 996 && !run.idleAllocations(static_cast<int>(i))) _exit(1);
         }
+        if (idleAtEnd && !events.empty() && !run.idleAllocations(static_cast<int>(events.size()))) _exit(1);
         run.finish();
         shutdown();
         _exit(0);
@@ -742,13 +752,13 @@ Outcome runEventsInChild(const ct::Vector<Ev>& events, bool idleChecks)
     return out;
 }
 
-bool failsQuietly(const ct::Vector<Ev>& events)
+bool failsQuietly(const ct::Vector<Ev>& events, bool idleAtEnd = false)
 {
     // the candidates of the reducer: their own output (a sanitizer's report) is not wanted
     const int saved = dup(2);
     const int devnull = open("/dev/null", O_WRONLY);
     if (devnull >= 0) dup2(devnull, 2);
-    const Outcome o = runEventsInChild(events, false);
+    const Outcome o = runEventsInChild(events, false, idleAtEnd);
     if (saved >= 0)
     {
         dup2(saved, 2);
@@ -759,7 +769,7 @@ bool failsQuietly(const ct::Vector<Ev>& events)
 }
 
 // Delta debugging: the shortest list that still fails (as far as removing chunks of it finds), within a time budget.
-ct::Vector<Ev> reduce(const ct::Vector<Ev>& failing, double budgetSeconds)
+ct::Vector<Ev> reduce(const ct::Vector<Ev>& failing, double budgetSeconds, bool idleAtEnd = false)
 {
     const double start = now();
     ct::Vector<Ev> cur = failing;
@@ -774,7 +784,7 @@ ct::Vector<Ev> reduce(const ct::Vector<Ev>& failing, double budgetSeconds)
             for (size_t i = 0; i < cur.size(); ++i)
                 if (i < from || i >= from + size) candidate.push_back(cur[i]);
             if (candidate.empty()) continue;
-            if (failsQuietly(candidate))
+            if (failsQuietly(candidate, idleAtEnd))
             {
                 cur = candidate;
                 chunks = chunks > 2 ? chunks - 1 : 2;
@@ -853,12 +863,12 @@ bool runSeed(uint32_t seed, int frames, bool doReduce, const char* outDir, doubl
         printf("  FAIL seed %u at step %d of %d (status %d, signal %d): %s\n", seed, at, frames, WIFEXITED(status) ? WEXITSTATUS(status) : -1,
                 WIFSIGNALED(status) ? WTERMSIG(status) : 0, sh->message);
         ++failures();
-        if (doReduce && at >= 0)
+        if (doReduce && at >= 0 && strncmp(sh->message, "frame time grew", 15) != 0)
         {
             ct::Vector<Ev> upTo;
             for (int i = 0; i <= at && i < sh->count; ++i) upTo.push_back(sh->events[i]);
             printf("  reducing %zu events...\n", upTo.size());
-            const ct::Vector<Ev> small = reduce(upTo, 1200.0);
+            const ct::Vector<Ev> small = reduce(upTo, 1200.0, strstr(sh->message, "heap requests") != nullptr);
             char name[64];
             snprintf(name, sizeof name, "seed_%u.events", seed);
             char why[400];
@@ -964,7 +974,7 @@ int main(int argc, char** argv)
             printf("cannot read %s\n", replay);
             return 2;
         }
-        const Outcome o = runEventsInChild(events, false);
+        const Outcome o = runEventsInChild(events, false, true);
         printf("%s: %zu events, %s %s\n", replay, events.size(), o.ok ? "pass" : "FAIL", o.message);
         return o.ok ? 0 : 1;
     }
@@ -979,7 +989,7 @@ int main(int argc, char** argv)
             ct::Vector<Ev> events;
             const String path = String(IGUI_MONKEY_SEEDS_DIR) + "/" + de->d_name;
             if (!readEvents(path.c_str(), events)) continue;
-            const Outcome o = runEventsInChild(events, false);
+            const Outcome o = runEventsInChild(events, false, true);
             printf("  kept seed %s (%zu events): %s %s\n", de->d_name, events.size(), o.ok ? "pass" : "FAIL", o.message);
             check(o.ok, (String("the kept seed ") + de->d_name + " passes").c_str());
             ++replayed;
