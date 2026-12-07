@@ -132,6 +132,12 @@ public:
         };
         ct::Vector<ShortcutConflict> shortcutConflicts_;
         ct::Vector<FocusLoan> focusLoans_;
+        struct TabLink
+        {
+            Widget* first;
+            Widget* second;
+        };
+        ct::Vector<TabLink> tabOrder_;
         Widget* hovered_ = nullptr;
         Widget* pressed_ = nullptr;
         int pressedButtons_ = 0; // buttons held since a press went to pressed_
@@ -725,6 +731,10 @@ public:
     // ── Focus ─────────────────────────────────────────────────────────────
     /// @brief Set the focused widget.
     void setFocused(Widget* w);
+
+    /// @brief Put second immediately after first in this surface's tab order.
+    /// Chains can be set in any order. If either endpoint is hidden, Tab skips it.
+    bool setTabOrder(Widget* first, Widget* second);
     /// @brief Get the currently focused widget.
     Widget* focused() const
     {

@@ -5544,8 +5544,11 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
     const float wasShown = state->shown;
     const uint32_t left = buttonIndex(PointerButton::Left);
     const auto previousHandle = handleAt(wasCollapsed && !state->tween.active ? edge : wasShown);
-    const bool pressed = activeWidget_ == InvalidWidgetId &&
-            itemPressedIn(intersect(previousHandle.rect, clip), left);
+    const bool enabled = disabledDepth_ == 0u && !tooltipOpen_;
+    const Rect visible = intersect(previousHandle.rect, clip);
+    if (enabled && visible.w > 0.0f && visible.h > 0.0f) registerFocusable(id);
+    const bool pressed = enabled && activeWidget_ == InvalidWidgetId &&
+            itemPressedIn(visible, left);
     if (pressed)
     {
         activeWidget_ = id;
@@ -5580,6 +5583,33 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
         }
     }
 
+    const bool focused = enabled && hasKeyboardFocus(id);
+    if (focused && activeWidget_ == InvalidWidgetId)
+    {
+        const auto pressedKey = [&](KeyCode key)
+        {
+            return isKeyPressed(key) && !keyControl_[static_cast<unsigned>(key)];
+        };
+        const auto decrease = vertical ? KeyCode::Left : KeyCode::Up;
+        const auto increase = vertical ? KeyCode::Right : KeyCode::Down;
+        if (pressedKey(KeyCode::Enter) || pressedKey(KeyCode::Space))
+        {
+            state->collapsed = !state->collapsed;
+            state->tween.begin(wasShown, elapsedSeconds_);
+        }
+        else
+        {
+            const int direction = int(pressedKey(increase)) - int(pressedKey(decrease));
+            if (direction && (!state->collapsed || first == (direction > 0)))
+            {
+                state->collapsed = false;
+                state->openValue = clamp(state->openValue + direction * detail::splitterKeyStep,
+                        minimum, maximum);
+                state->tween.active = false;
+            }
+        }
+    }
+
     const float duration = theme_.splitAnimationSeconds;
     const float target = state->collapsed ? edge : clamp(state->openValue, minimum, maximum);
     state->shown = state->tween.position(target, elapsedSeconds_, duration);
@@ -5595,7 +5625,8 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
         pointerCursor_ = onGrip && !(active && state->gesture.moved) ? PointerCursor::Hand : resize;
     }
     drawList->addRectFilled(handle.rect,
-            hovered || active ? theme_.dialogBtnPrimary : theme_.borderColor, clip);
+            focused ? theme_.focusColor : hovered || active ? theme_.dialogBtnPrimary : theme_.borderColor,
+            clip);
     const Color grip = onGrip ? theme_.splitGripHot : theme_.splitGrip;
     handle.drawGrip([&](const Vec2& point, float radius) {
         drawList->addCircleFilled(point, radius, grip, clip, 12);
@@ -5603,6 +5634,7 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
 
     value = state->shown;
     collapsed = state->collapsed;
+    item_.focused = focused;
     item_.toggledOpen = collapsed != wasCollapsed;
     item_.edited = value != wasShown || item_.toggledOpen;
     return item_.edited;

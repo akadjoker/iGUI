@@ -50,6 +50,32 @@ DockNode* DockNode::findTab(const String& name, int* outIdx)
 //  DockPanel - lifecycle
 // ─────────────────────────────────────────────────────────────────────────────
 
+class DockPanel::SplitFocus : public Widget
+{
+public:
+    IG_WIDGET_CLASS(SplitFocus, Widget);
+
+    SplitFocus(DockPanel& dock, DockNode* node) : dock_(dock), node_(node)
+    {
+        acceptsFocus_ = true;
+        setRect({-1, -1, 0, 0});
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        if (focused_ && isEnabledInTree()) dock_.splitKey(node_, e);
+    }
+
+private:
+    DockPanel& dock_;
+    DockNode* node_;
+};
+
+bool DockPanel::isSplitterFocus(const Widget* widget) const
+{
+    return widget_cast<SplitFocus>(widget);
+}
+
 DockPanel::~DockPanel()
 {
     freeNode(root_);
@@ -58,6 +84,7 @@ DockPanel::~DockPanel()
 void DockPanel::freeNode(DockNode* n)
 {
     if (!n) return;
+    if (n->focusHandle) removeChild(n->focusHandle);
     if (splitDrag_.node == n) splitDrag_ = {};
     if (hoveredSplit_ == n)
     {
@@ -172,6 +199,8 @@ void DockPanel::setCollapsible(const String& name, bool enabled)
     DockNode* split = collapseNode(root_, name);
     if (!split || split->collapsible == enabled) return;
     split->collapsible = enabled;
+    if (split->focusHandle) split->focusHandle->setVisible(enabled);
+    invalidateLayout();
     markDirty();
     if (!enabled && split->collapsed) changeCollapsed(split, false, false);
 }
@@ -222,6 +251,38 @@ void DockPanel::changeCollapsed(DockNode* node, bool collapsed, bool animate, bo
         node->tween.begin(first / total, app.clockSeconds());
     invalidateLayout();
     app.emitGone(this, collapsedChanged, node->outer, collapsed);
+}
+
+void DockPanel::splitKey(DockNode* node, KeyEvent& e)
+{
+    if (!node->collapsible || e.ctrl || e.alt || e.super) return;
+    if (e.key == Key::Return || e.key == Key::KPEnter || e.key == Key::Space)
+    {
+        e.consumed = true;
+        changeCollapsed(node, !node->collapsed, true);
+        return;
+    }
+
+    const bool vertical = node->splitDir == LayoutDir::Horizontal;
+    const int decrease = vertical ? Key::Left : Key::Up;
+    const int increase = vertical ? Key::Right : Key::Down;
+    if (e.key != decrease && e.key != increase) return;
+    e.consumed = true;
+    const float total = (vertical ? node->rect.w : node->rect.h) - handleW_;
+    if (total <= 0.0f) return;
+    const float step = e.key == increase ? ig::detail::splitterKeyStep : -ig::detail::splitterKeyStep;
+    if (node->collapsed)
+    {
+        if ((node->outer == 0) != (step > 0.0f)) return;
+        auto& app = WidgetApp::instance();
+        const auto seen = app.deletions();
+        const auto* handle = node->focusHandle;
+        changeCollapsed(node, false, false);
+        if (app.hasGone(handle, seen) || node->collapsed) return;
+    }
+    node->tween.active = false;
+    node->ratio = ig::clamp(node->ratio + step / total, 0.05f, 0.95f);
+    invalidateLayout();
 }
 
 void DockPanel::closePanel(const String& nameRef)
@@ -651,6 +712,10 @@ void DockPanel::layoutNode(DockNode* node, const Rect& r)
     {
         const bool vertical = node->splitDir == LayoutDir::Horizontal;
         const float available = (vertical ? r.w : r.h) - handleW_;
+        if (node->collapsible && !node->focusHandle)
+            node->focusHandle = addChild(new SplitFocus(*this, node));
+        if (node->focusHandle)
+            node->focusHandle->setVisible(node->collapsible && available > 0 && r.w > 0 && r.h > 0);
         const float total = available > 0.0f ? available : 0.0f;
         const float target = node->collapsed ? static_cast<float>(node->outer) : node->ratio;
         const float seconds = Theme::instance().layout.splitAnimationSeconds;
@@ -721,7 +786,9 @@ void DockPanel::paintNode(DockNode* node, PaintContext& ctx)
 
         const bool hot = hoveredSplit_ == node || (splitDrag_.active && splitDrag_.node == node);
         const auto h = splitHandle(node, sr.x - node->rect.x, sr.y - node->rect.y);
-        ctx.fill.SetColor(hot ? dc.handleHover : dc.handle);
+        const bool focused = node->focusHandle && node->focusHandle->isFocused() &&
+                node->focusHandle->isVisible();
+        ctx.fill.SetColor(focused ? theme.focusColor : hot ? dc.handleHover : dc.handle);
         ctx.fillRect(h.rect.x, h.rect.y, h.rect.w, h.rect.h);
 
         if (node->collapsible)

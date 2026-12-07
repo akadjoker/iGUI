@@ -698,6 +698,7 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onKeyPress(KeyEvent& e) override;
 
 private:
     friend class WidgetSerializer;
@@ -721,6 +722,7 @@ private:
     float firstSize(float total) const;
     ig::detail::SplitterHandle handle() const;
     void updateHover(float x, float y);
+    void toggleCollapse();
     void changeCollapsed(int index, bool animate, bool fromDrag = false);
 };
 

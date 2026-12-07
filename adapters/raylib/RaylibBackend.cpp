@@ -35,6 +35,9 @@ bool keyCode(int nativeKey, KeyCode& key)
         case KEY_DELETE:
             key = KeyCode::Delete;
             return true;
+        case KEY_SPACE:
+            key = KeyCode::Space;
+            return true;
         case KEY_TAB:
             key = KeyCode::Tab;
             return true;
@@ -195,7 +198,7 @@ void processInput(Context& context)
 
     const int keys[] = { KEY_BACKSPACE, KEY_ENTER, KEY_DELETE, KEY_TAB, KEY_LEFT, KEY_RIGHT, KEY_UP,
         KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_ESCAPE, KEY_A, KEY_C, KEY_D,
-        KEY_F, KEY_H, KEY_S, KEY_V, KEY_X, KEY_Y, KEY_Z, KEY_N, KEY_O, KEY_F4, KEY_F5 };
+        KEY_F, KEY_H, KEY_S, KEY_V, KEY_X, KEY_Y, KEY_Z, KEY_N, KEY_O, KEY_F4, KEY_F5, KEY_SPACE };
     for (uint32_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i)
     {
         if (::IsKeyPressed(keys[i]) || ::IsKeyPressedRepeat(keys[i]))

@@ -57,7 +57,8 @@ enum class KeyCode : uint8_t
     N,
     O,
     F4,
-    F5
+    F5,
+    Space
 };
 
 struct FrameInfo

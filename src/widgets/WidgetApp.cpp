@@ -1,3 +1,4 @@
+#include "LayoutWidgets.hpp"
 #include "BasicWidgets.hpp"
 #include "ToolBar.hpp"
 #include <stdio.h>
@@ -30,10 +31,14 @@ struct ContextMenu
 static void collectFocusable(Widget* w, ct::Vector<Widget*>& out, const Widget* from)
 {
     if (!w || !w->isVisible() || !w->isEnabled()) return;
-    if ((w->acceptsFocus() && w->isTabStop()) || w == from) out.push_back(w);
+    const bool stop = (w->acceptsFocus() && w->isTabStop()) || w == from;
+    const auto& children = w->children();
+    const bool betweenPanes = stop && w->childrenShown() && !children.empty() && widget_cast<Splitter>(w);
+    if (betweenPanes && w->childShown(children[0])) collectFocusable(children[0], out, from);
+    if (stop) out.push_back(w);
     if (!w->childrenShown()) return;
-    for (auto* c: w->children())
-        if (w->childShown(c)) collectFocusable(c, out, from);
+    for (size_t i = betweenPanes ? 1 : 0; i < children.size(); ++i)
+        if (w->childShown(children[i])) collectFocusable(children[i], out, from);
 }
 
 static bool shownForKeyboard(const Widget* w)
@@ -864,6 +869,28 @@ void WidgetApp::dropMouseFocus()
     }
 }
 
+bool WidgetApp::setTabOrder(Widget* first, Widget* second)
+{
+    if (first == second || !isWidgetInTrees(first) || !isWidgetInTrees(second)) return false;
+    auto& order = s_.tabOrder_;
+    for (auto* next = second; next;)
+    {
+        if (next == first) return false;
+        Widget* following = nullptr;
+        for (const auto& link : order)
+            if (link.first == next && link.second != second) following = link.second;
+        next = following;
+    }
+
+    for (auto it = order.begin(); it != order.end();)
+    {
+        if (it->first == first || it->second == second) it = order.erase(it);
+        else ++it;
+    }
+    order.push_back({first, second});
+    return true;
+}
+
 void WidgetApp::focusNeighbor(Widget* from, bool backward)
 {
     ct::Vector<Widget*> focusable;
@@ -874,6 +901,36 @@ void WidgetApp::focusNeighbor(Widget* from, bool backward)
         for (auto* fw: s_.floats_) collectFocusable(fw, focusable, from);
     }
     if (focusable.empty()) return;
+
+    if (!s_.tabOrder_.empty())
+    {
+        ct::HashMap<Widget*, Widget*> previous, next;
+        ct::HashSet<Widget*> available;
+        for (const auto& link : s_.tabOrder_)
+        {
+            next[link.first] = link.second;
+            previous[link.second] = link.first;
+        }
+        for (auto* widget : focusable) available.insert(widget);
+
+        ct::Vector<Widget*> ordered;
+        ordered.reserve(focusable.size());
+        for (auto* widget : focusable)
+        {
+            bool followsVisibleStop = false;
+            for (auto* prior = previous.find(widget); prior; prior = previous.find(*prior))
+            {
+                if (!available.contains(*prior)) continue;
+                followsVisibleStop = true;
+                break;
+            }
+            if (followsVisibleStop) continue;
+            ordered.push_back(widget);
+            for (auto* following = next.find(widget); following; following = next.find(*following))
+                if (available.contains(*following)) ordered.push_back(*following);
+        }
+        focusable.swap(ordered);
+    }
 
     auto it = std::find(focusable.begin(), focusable.end(), from);
     if (backward)
@@ -1337,6 +1394,11 @@ void WidgetApp::notifyWidgetRemoved(Widget* w)
     ++deletions_;
     if (Animator* animator = Animator::existing()) animator->forget(w);
     if (releasing_) return; // the whole surface is going (releaseSurface): nothing in it to fix
+    for (auto it = s_.tabOrder_.begin(); it != s_.tabOrder_.end();)
+    {
+        if (isDescendantOf(it->first, w) || isDescendantOf(it->second, w)) it = s_.tabOrder_.erase(it);
+        else ++it;
+    }
     for (Surface::DeferredCall& call: s_.deferredCalls_)
         if (call.owner && isDescendantOf(call.owner, w)) call.owner = nullptr;
     if (s_.tooltipWidget_ && isDescendantOf(s_.tooltipWidget_, w))

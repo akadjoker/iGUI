@@ -41,6 +41,7 @@ struct DockNode
     bool collapsed = false;
     float restoreSize = -1.0f;
     ig::detail::SplitterTween tween;
+    Widget* focusHandle = nullptr;
 
     // ── Leaf ──────────────────────────────────────────────────────────────
     struct Tab
@@ -223,6 +224,10 @@ public:
     void onMouseLeave() override;
 
 private:
+    class SplitFocus;
+    friend class WidgetSerializer;
+    bool isSplitterFocus(const Widget* widget) const;
+    void splitKey(DockNode* node, KeyEvent& e);
     DockNode* root_ = nullptr;
     ct::Vector<DockNode::Tab> hidden_;
     bool closeHides_ = false;

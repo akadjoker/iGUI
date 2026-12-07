@@ -91,6 +91,9 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
                 case SDLK_DELETE:
                     key = KeyCode::Delete;
                     break;
+                case SDLK_SPACE:
+                    key = KeyCode::Space;
+                    break;
                 case SDLK_TAB:
                     key = KeyCode::Tab;
                     break;

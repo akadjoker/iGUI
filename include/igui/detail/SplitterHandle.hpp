@@ -66,6 +66,8 @@ inline int splitterDragCollapse(float first, float total, float minFirst, float 
     return -1;
 }
 
+constexpr float splitterKeyStep = 8.0f;
+
 struct SplitterGesture
 {
     Vec2 press;
