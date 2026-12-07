@@ -11,6 +11,7 @@
 
 #include "G3Specs.hpp"
 #include "LeakRounds.hpp"
+#include "ScratchDir.hpp"
 
 #include <stdlib.h>
 
@@ -166,6 +167,7 @@ void runClass(const Spec& s, int rounds)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    ScratchDir scratch; // the file dialogs make folders under the random input
     int rounds = 1000;
     const char* only = nullptr;
     bool list = false;

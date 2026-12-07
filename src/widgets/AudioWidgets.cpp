@@ -1145,8 +1145,9 @@ void WaveformView::setViewRange(float start, float end)
 ct::Vector<WaveformView::EnvPair> WaveformView::buildEnvelope(int ch, float vs, float ve,
         int pw) const
 {
+    if (pw <= 0 || pw > 65536) return ct::Vector<EnvPair>();
     ct::Vector<EnvPair> env(pw, { 0.f, 0.f });
-    if (sampleCount_ <= 0 || pw <= 0) return env;
+    if (sampleCount_ <= 0) return env;
     for (int px = 0; px < pw; ++px)
     {
         float t0 = vs + (ve - vs) * (float(px) / pw);
@@ -1212,8 +1213,8 @@ void WaveformView::paint(PaintContext& ctx)
 
             // Waveform envelope via vertical lines
             const int maxCols = 512;
-            int pw = std::min(maxCols, static_cast<int>(b.w));
-            float colW = b.w / pw;
+            const int pw = (b.w >= 1.f) ? static_cast<int>(std::min(static_cast<float>(maxCols), b.w)) : 0;
+            const float colW = pw > 0 ? b.w / pw : 0.f;
             auto env = buildEnvelope(ch, viewStart_, viewEnd_, pw);
             ctx.line.SetColor(waveColor_.r, waveColor_.g, waveColor_.b, 220);
             for (int px = 0; px < pw; ++px)

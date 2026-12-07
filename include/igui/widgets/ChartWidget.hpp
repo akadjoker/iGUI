@@ -383,6 +383,28 @@ private:
     Rect   plot_ = {};
     Rect   legendArea_ = {};
     ct::Vector<LegendEntry> legend_;
+    // Lists a paint fills, kept between paints so that a paint allocates nothing once they have grown
+    ct::Vector<int> catScratch_, serScratch_, pieOrder_;
+    struct PieLabel
+    {
+        int   slice;
+        float x, y;      // text position (top-left), absolute
+        float w;
+        bool  outside;
+        bool  right;     // on the right half of the pie
+        float ax, ay;    // anchor on the rim, absolute
+        char  text[64];
+    };
+    ct::Vector<PieLabel> pieLabels_;
+    // The legend is laid out again only when what it is made of changed: a layout builds the entries (a string each) and a paint of a
+    // program that is left alone must not allocate. The signature covers the labels, colours, visibility and the font; the rectangles are compared.
+    struct LegendCache
+    {
+        bool valid = false;
+        unsigned long long signature = 0;
+        Rect bounds, titleArea, plotIn, plotOut;
+    } legendCache_;
+    unsigned long long legendSignature(PaintContext& ctx) const;
     ct::Vector<Slice>       slices_;
     ct::Vector<Bar>         bars_;
     ct::Vector<Point>       points_;
@@ -429,6 +451,7 @@ private:
     int  firstVisibleSeries() const;
     bool legendOnRight(const Rect& b) const;
     void buildLegend(PaintContext& ctx, const Rect& b, const Rect& titleArea, Rect& plot);
+    void buildLegendNow(PaintContext& ctx, const Rect& b, const Rect& titleArea, Rect& plot);
     void buildSlices();
     void buildHistogram();
     void sliceLabel(const Slice& slice, double sum, char* out, int outSize) const;

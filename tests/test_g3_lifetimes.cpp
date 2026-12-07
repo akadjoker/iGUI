@@ -9,6 +9,7 @@
 //   igui_g3_lifetimes_tests [rounds] [--only=TEXT]
 
 #include "LeakRounds.hpp"
+#include "ScratchDir.hpp"
 
 #include <igui/widgets/Widgets.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
@@ -537,6 +538,7 @@ void testEverythingOpenAtShutdown()
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    ScratchDir scratch; // the file dialogs make folders under the random input
     for (int i = 1; i < argc; ++i)
     {
         if (strncmp(argv[i], "--only=", 7) == 0) gOnly = argv[i] + 7;

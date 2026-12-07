@@ -295,6 +295,7 @@ void Chart::clear()
     categoryHidden_.clear();
     series_.clear();
     legend_.clear();
+    legendCache_.valid = false;
     slices_.clear();
     bars_.clear();
     points_.clear();
@@ -1005,12 +1006,92 @@ void Chart::paintAxisTitles(PaintContext& ctx, const Rect& b, Rect& plot)
 }
 
 // Lays the legend entries out and takes their space from the plot.
+namespace
+{
+void mixBits(unsigned long long& h, unsigned long long v)
+{
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+}
+bool sameRect(const Rect& a, const Rect& b)
+{
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+unsigned long long bitsOf(float f)
+{
+    unsigned int u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+} // namespace
+
+unsigned long long Chart::legendSignature(PaintContext& ctx) const
+{
+    unsigned long long h = 1469598103934665603ULL;
+    mixBits(h, static_cast<unsigned long long>(legendPosition_));
+    mixBits(h, isPie() ? 1 : 0);
+    mixBits(h, bitsOf(lineHeight(ctx)));
+    mixBits(h, bitsOf(ctx.font.GetTextWidth("Mmmmmmmm")));
+    auto mixString = [&](const String& str)
+    {
+        for (size_t i = 0; i < str.size(); ++i) mixBits(h, static_cast<unsigned char>(str[i]));
+        mixBits(h, str.size());
+    };
+    if (!isPie())
+    {
+        mixBits(h, static_cast<unsigned long long>(seriesCount()));
+        for (int s = 0; s < seriesCount(); ++s)
+        {
+            const ChartSeries& sr = series_[static_cast<size_t>(s)];
+            mixString(sr.name);
+            mixBits(h, (static_cast<unsigned long long>(sr.color.r) << 24) | (static_cast<unsigned long long>(sr.color.g) << 16) |
+                               (static_cast<unsigned long long>(sr.color.b) << 8) | sr.color.a);
+            mixBits(h, sr.visible ? 1 : 0);
+        }
+    }
+    else
+    {
+        mixBits(h, static_cast<unsigned long long>(categoryCount()));
+        for (int i = 0; i < categoryCount(); ++i)
+        {
+            mixString(categories_[static_cast<size_t>(i)]);
+            const Color c = colorOf(0, i);
+            mixBits(h, (static_cast<unsigned long long>(c.r) << 24) | (static_cast<unsigned long long>(c.g) << 16) | (static_cast<unsigned long long>(c.b) << 8) | c.a);
+            mixBits(h, categoryVisible(i) ? 1 : 0);
+        }
+    }
+    return h;
+}
+
 void Chart::buildLegend(PaintContext& ctx, const Rect& b, const Rect& titleArea, Rect& plot)
+{
+    if (legendPosition_ == LegendPosition::Hidden)
+    {
+        legend_.clear();
+        legendArea_ = Rect();
+        legendCache_.valid = false;
+        return;
+    }
+    const unsigned long long signature = legendSignature(ctx);
+    if (legendCache_.valid && legendCache_.signature == signature && sameRect(legendCache_.bounds, b) &&
+            sameRect(legendCache_.titleArea, titleArea) && sameRect(legendCache_.plotIn, plot))
+    {
+        plot = legendCache_.plotOut;
+        return;
+    }
+    const Rect plotIn = plot;
+    buildLegendNow(ctx, b, titleArea, plot);
+    legendCache_.valid = true;
+    legendCache_.signature = signature;
+    legendCache_.bounds = b;
+    legendCache_.titleArea = titleArea;
+    legendCache_.plotIn = plotIn;
+    legendCache_.plotOut = plot;
+}
+
+void Chart::buildLegendNow(PaintContext& ctx, const Rect& b, const Rect& titleArea, Rect& plot)
 {
     legend_.clear();
     legendArea_ = Rect();
-    if (legendPosition_ == LegendPosition::Hidden)
-        return;
 
     // Entries: the categories of a pie, the series otherwise.
     ct::Vector<LegendEntry> entries;
@@ -1222,17 +1303,9 @@ void Chart::paintPie(PaintContext& ctx, const Rect& b, const Rect& plot)
 
     // Slices as one convex polygon each (pie) or a strip of quads (donut).
     const float step = r > 0.0f ? (3.0f / r < 0.09f ? (3.0f / r > 0.02f ? 3.0f / r : 0.02f) : 0.09f) : 0.09f;
-    struct Label
-    {
-        int   slice;
-        float x, y;      // text position (top-left), absolute
-        float w;
-        bool  outside;
-        bool  right;     // on the right half of the pie
-        float ax, ay;    // anchor on the rim, absolute
-        char  text[64];
-    };
-    ct::Vector<Label> labels;
+    using Label = PieLabel;
+    ct::Vector<Label>& labels = pieLabels_;
+    labels.clear();
 
     for (size_t si = 0; si < slices_.size(); ++si)
     {
@@ -1341,7 +1414,8 @@ void Chart::paintPie(PaintContext& ctx, const Rect& b, const Rect& plot)
     for (int side = 0; side < 2; ++side)
     {
         const bool right = side == 0;
-        ct::Vector<int> order;
+        ct::Vector<int>& order = pieOrder_;
+        order.clear();
         for (size_t i = 0; i < labels.size(); ++i)
             if (labels[i].outside && labels[i].right == right)
                 order.push_back(static_cast<int>(i));
@@ -1483,11 +1557,13 @@ void Chart::paintBars(PaintContext& ctx, const Rect& b, const Rect& plot)
     paintValueAxis(ctx, ax, ay, area.w, area.h, lo, hi, step, decimals);
 
     // Visible categories and series.
-    ct::Vector<int> cats;
+    ct::Vector<int>& cats = catScratch_;
+    cats.clear();
     for (int i = 0; i < categoryCount(); ++i)
         if (categoryVisible(i) || histogram)
             cats.push_back(i);
-    ct::Vector<int> sers;
+    ct::Vector<int>& sers = serScratch_;
+    sers.clear();
     for (int s = 0; s < seriesCount(); ++s)
         if (series_[static_cast<size_t>(s)].visible)
             sers.push_back(s);

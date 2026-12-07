@@ -9,6 +9,7 @@
 
 #include "G3Specs.hpp"
 #include "LeakRounds.hpp"
+#include "ScratchDir.hpp"
 
 #include <limits.h>
 #include <float.h>
@@ -780,17 +781,38 @@ void testThemeMidDrag()
     h.frames(2);
 }
 
+void testWaveformSizes()
+{
+    printf("a waveform in a widget with a negative, empty or huge width\n");
+    Harness h(900.0f, 600.0f);
+    Widget* holder = h.root()->createChild<Widget>();
+    holder->setRect(Rect(0.0f, 0.0f, 900.0f, 600.0f));
+    WaveformView* w = holder->createChild<WaveformView>();
+    ct::Vector<float> data;
+    for (int i = 0; i < 4000; ++i) data.push_back(sinf(static_cast<float>(i) * 0.05f));
+    w->setSamples(data.data(), 2000, 2);
+    const float widths[] = {-300.0f, -1.0f, 0.0f, 0.4f, 1.0f, 511.0f, 513.0f, 1e9f, -1e9f, 3.4e38f, -3.4e38f, nan(), inf(), -inf()};
+    for (float width: widths)
+    {
+        w->setRect(Rect(10.0f, 10.0f, width, 120.0f));
+        h.frames(2);
+        w->setRect(Rect(10.0f, 10.0f, 300.0f, width));
+        h.frames(2);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    ScratchDir scratch; // the file dialogs make folders under the random input
     for (int i = 1; i < argc; ++i)
     {
         if (strncmp(argv[i], "--only=", 7) == 0) gOnly = argv[i] + 7;
         else if (strcmp(argv[i], "--list") == 0)
         {
-            printf("texts\npopups\nnumbers\nmodels\ninput\npaste\ntheme\n");
+            printf("texts\npopups\nnumbers\nmodels\ninput\npaste\ntheme\nwaveform\n");
             return 0;
         }
     }
@@ -801,6 +823,7 @@ int main(int argc, char** argv)
     if (wanted("input")) testInputCorners();
     if (wanted("paste")) testPasteTenMegabytes();
     if (wanted("theme")) testThemeMidDrag();
+    if (wanted("waveform")) testWaveformSizes();
     shutdown();
     if (failures())
     {

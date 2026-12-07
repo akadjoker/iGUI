@@ -416,14 +416,14 @@ void ConsoleWidget::paintToolbar(PaintContext& ctx, const Rect& area)
             ctx.lineRoundedRect(px, by, sw, bh, 3.f);
 
             setupFont(ctx, cc.text, 12.f);
-            String disp = searchBuf_;
-            if (disp.empty())
+            const char* disp = searchBuf_.c_str();
+            if (searchBuf_.empty())
             {
                 setupFont(ctx, cc.searchHint, 12.f);
                 disp = "Search...";
             }
             ctx.pushClip({ px + 4.f, by, sw - 8.f, bh });
-            ctx.font.Print(disp.c_str(), px + 4.f,
+            ctx.font.Print(disp, px + 4.f,
                     by + (bh - 12.f) * 0.5f + ctx.font.GetAscender());
             ctx.popClip();
         }

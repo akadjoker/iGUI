@@ -16,6 +16,7 @@
 #define IGUI_ALLOC_COUNTER_LIVE 1
 #include "AllocCounter.hpp"
 #include "RetainedHarness.hpp"
+#include "ScratchDir.hpp"
 
 #include <igui/widgets/Widgets.hpp>
 
@@ -213,6 +214,10 @@ public:
                 report(index, "%llu heap requests in 8 idle frames of the stage %s (popup: %s)", asked, stage.c_str(),
                         h_.app.popup() ? h_.app.popup()->typeName() : "none");
                 ok = false;
+                // where they come from (on stderr: addr2line -f -C -i -e <this program> <the addresses>)
+                gTraceAllocs = true;
+                h_.frames(2);
+                gTraceAllocs = false;
             }
         }
         if (hadVideo) registerVideoStage(h_.app);
@@ -711,6 +716,24 @@ bool readEvents(const char* path, ct::Vector<Ev>& out)
 
 // ---- processes ----------------------------------------------------------------------------------------------------
 
+// A crash in a seed's process says where it was (on stderr: addr2line -f -C -i -e <this program> <the addresses>) and then goes on dying.
+void crashHandler(int sig)
+{
+    void* frames[32];
+    const int n = backtrace(frames, 32);
+    backtrace_symbols_fd(frames, n, 2);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+void installCrashHandlers()
+{
+    signal(SIGABRT, crashHandler);
+    signal(SIGSEGV, crashHandler);
+    signal(SIGBUS, crashHandler);
+    signal(SIGFPE, crashHandler);
+}
+
 struct Outcome
 {
     bool ok = true;
@@ -729,6 +752,7 @@ Outcome runEventsInChild(const ct::Vector<Ev>& events, bool idleChecks, bool idl
     const pid_t pid = fork();
     if (pid == 0)
     {
+        installCrashHandlers();
         Run run(sh, true);
         for (size_t i = 0; i < events.size(); ++i)
         {
@@ -773,6 +797,17 @@ ct::Vector<Ev> reduce(const ct::Vector<Ev>& failing, double budgetSeconds, bool 
 {
     const double start = now();
     ct::Vector<Ev> cur = failing;
+    // most failures need only what happened just before them: the last few events first, then the usual halving
+    for (size_t tail = 8; tail < cur.size() && now() - start < budgetSeconds; tail *= 4)
+    {
+        ct::Vector<Ev> candidate;
+        for (size_t i = cur.size() - tail; i < cur.size(); ++i) candidate.push_back(cur[i]);
+        if (failsQuietly(candidate, idleAtEnd))
+        {
+            cur = candidate;
+            break;
+        }
+    }
     size_t chunks = 2;
     while (cur.size() >= 2 && now() - start < budgetSeconds)
     {
@@ -828,6 +863,7 @@ bool runSeed(uint32_t seed, int frames, bool doReduce, const char* outDir, doubl
     const pid_t pid = fork();
     if (pid == 0)
     {
+        installCrashHandlers();
         Run run(sh, true);
         Generator gen(seed * 2654435761u + 12345u);
         for (int i = 0; i < frames; ++i)
@@ -961,6 +997,18 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outDir = argv[++i];
     }
     if (sanitizedBuild() && !framesGiven) frames = 400;
+    static char replayPath[1024], outPath[1024];
+    if (replay)
+    {
+        ScratchDir::absolute(replay, replayPath, sizeof replayPath);
+        replay = replayPath;
+    }
+    if (outDir && *outDir)
+    {
+        ScratchDir::absolute(outDir, outPath, sizeof outPath);
+        outDir = outPath;
+    }
+    ScratchDir scratch; // the file dialogs of the gallery make folders: they do it here
     if (selftest)
     {
         selfTestReducer();
