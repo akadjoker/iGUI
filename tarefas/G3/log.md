@@ -38,3 +38,4 @@
 - holes test, more: vector, matrix and colour helpers, list/tree/proxy models, widget tree to a file and back (and a missing, a broken and an unwritable file), stages, transitions, tags, the icon atlas, a missing image.
 - Bug 13 (UBSan, igui_g3_holes): DrawList::pathArcToFast took the remainder of a negative step as an index into the 12 point table (index -5), and asked for as many points as the range of two ints; the remainder is wrapped to 0..11 and the range is cut to 64 turns.
 - Bug 14 (UBSan, same test): Color::FromFloat, Lerp and FromHSV turned floats outside 0..255 (and NaN) into bytes (undefined), and a negative or huge hue picked a negative sector. A channel is cut to 0..255 (ToByte), NaN is 0, the hue wraps round (-60 is 300).
+- Final (Release, cache original): ctest 71/71; 20 seeds x 100000 frames of the monkey, no failure (worst frame 173.6 ms of CPU time); ASan+UBSan+LSan ctest 71/71; gallery 21/21 under the sanitizers.
