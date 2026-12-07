@@ -1,0 +1,122 @@
+file                                                 lines                  branches               functions             
+include/igui/Backend.hpp                              82.14%     23/28      -                       77.78%      7/9      
+include/igui/CodeEditor.hpp                           79.66%     47/59       75.00%      6/8        78.95%     15/19     
+include/igui/Color.hpp                                46.15%     60/130     100.00%     12/12       85.71%     12/14     
+include/igui/DrawData.hpp                             67.35%     66/98      100.00%      6/6        68.75%     11/16     
+include/igui/Events.hpp                              100.00%     83/83       75.00%      3/4       100.00%     11/11     
+include/igui/FileDialog.hpp                           94.23%     98/104     -                       77.78%      7/9      
+include/igui/FontAtlas.hpp                           100.00%     16/16      -                      100.00%      2/2      
+include/igui/Gui.hpp                                  98.20%    491/500      78.95%     30/38       94.67%     71/75     
+include/igui/Math.hpp                                 70.77%     46/65      100.00%     16/16       78.57%     11/14     
+include/igui/Syntax.hpp                              100.00%    122/122      75.00%     18/24      100.00%     34/34     
+include/igui/Theme.hpp                                53.45%    124/232     -                       50.00%      1/2      
+include/igui/Types.hpp                                75.00%     18/24      -                       75.00%      6/8      
+include/igui/WindowStateIni.hpp                       95.65%     88/92       65.56%     59/90       93.33%     14/15     
+include/igui/detail/Grapheme.hpp                      72.97%     81/111      63.19%     91/144      72.73%      8/11     
+include/igui/detail/SplitterHandle.hpp               100.00%     61/61       92.65%     63/68      100.00%     12/12     
+include/igui/detail/TextHistory.hpp                   97.73%     43/44       88.89%     16/18       88.89%      8/9      
+include/igui/iGUI.hpp                                 90.62%     29/32      -                       87.50%      7/8      
+include/igui/widgets/Animation.hpp                    64.71%     44/68      -                       66.67%     16/24     
+include/igui/widgets/AppWidgets.hpp                   94.92%    112/118     100.00%     10/10       94.74%     36/38     
+include/igui/widgets/AssetBrowser.hpp                100.00%     24/24      -                      100.00%      7/7      
+include/igui/widgets/AudioWidgets.hpp                 99.00%    398/402     100.00%      8/8        99.09%    109/110    
+include/igui/widgets/AutomotiveWidgets.hpp           100.00%    166/166     -                      100.00%     44/44     
+include/igui/widgets/BasicWidgets.hpp                 98.38%    182/185     100.00%     10/10       98.28%     57/58     
+include/igui/widgets/BuImage.hpp                     100.00%      9/9        50.00%      2/4       100.00%      3/3      
+include/igui/widgets/ChartWidget.hpp                  98.86%     87/88       95.45%     21/22       98.33%     59/60     
+include/igui/widgets/ChartWidgets.hpp                 98.27%    170/173      75.00%      3/4        98.00%     49/50     
+include/igui/widgets/CodeEditor.hpp                   97.84%    136/139      60.00%      6/10       98.25%     56/57     
+include/igui/widgets/ComboBox.hpp                     75.00%     12/16      -                       80.00%      4/5      
+include/igui/widgets/ConsoleWidget.hpp               100.00%     45/45      100.00%      2/2       100.00%     14/14     
+include/igui/widgets/DataWidgets.hpp                 100.00%     94/94      100.00%     16/16      100.00%     27/27     
+include/igui/widgets/DialogWidgets.hpp                78.57%     11/14      -                       80.00%      4/5      
+include/igui/widgets/DirCache.hpp                     40.00%      6/15      -                       40.00%      2/5      
+include/igui/widgets/DockPanel.hpp                   100.00%     49/49       83.33%      5/6       100.00%     16/16     
+include/igui/widgets/FileDialog.hpp                  100.00%     33/33      -                      100.00%     11/11     
+include/igui/widgets/GizmoWidgets.hpp                100.00%    103/103     -                      100.00%     31/31     
+include/igui/widgets/IconAtlas.hpp                   100.00%     21/21      -                      100.00%      7/7      
+include/igui/widgets/InputWidgets.hpp                 91.77%    145/158      86.36%     19/22       93.48%     43/46     
+include/igui/widgets/ItemModel.hpp                    77.83%    179/230      57.84%     59/102      89.47%     51/57     
+include/igui/widgets/LayoutWidgets.hpp                99.01%    399/403      83.33%     15/18       99.21%    126/127    
+include/igui/widgets/MenuWidgets.hpp                  97.70%     85/87       90.00%      9/10       96.30%     26/27     
+include/igui/widgets/NodeEditor.hpp                   91.43%     32/35      -                       90.91%     10/11     
+include/igui/widgets/PlotChart.hpp                   100.00%      3/3       -                      100.00%      1/1      
+include/igui/widgets/PlotChartCore.hpp                98.78%    242/245      92.11%    105/114      93.33%     14/15     
+include/igui/widgets/Range.hpp                        84.21%     32/38      -                       84.62%     11/13     
+include/igui/widgets/Retained.hpp                     86.16%    137/159      68.75%     11/16       85.11%     40/47     
+include/igui/widgets/RetainedBase.hpp                100.00%    162/162      83.33%     40/48      100.00%     41/41     
+include/igui/widgets/ScrollWidgets.hpp               100.00%     79/79       80.00%      8/10      100.00%     20/20     
+include/igui/widgets/SideTabBar.hpp                  100.00%     18/18      100.00%      4/4       100.00%     14/14     
+include/igui/widgets/Signal.hpp                       96.43%    108/112      80.77%     42/52      100.00%     12/12     
+include/igui/widgets/SpinSlider.hpp                  100.00%     27/27      100.00%      4/4       100.00%      9/9      
+include/igui/widgets/StateMachineEditor.hpp          100.00%     27/27      -                      100.00%      9/9      
+include/igui/widgets/SymbolOutline.hpp               100.00%      9/9       -                      100.00%      3/3      
+include/igui/widgets/TextClip.hpp                     88.37%     38/43      -                       86.67%     13/15     
+include/igui/widgets/TextInputWidgets.hpp            100.00%    176/176      90.62%     29/32      100.00%     56/56     
+include/igui/widgets/Theme.hpp                        97.21%    663/682      63.46%     33/52       90.00%     18/20     
+include/igui/widgets/ThumbnailGrid.hpp                92.11%     35/38      -                       90.91%     10/11     
+include/igui/widgets/Timeline.hpp                     92.44%    110/119     100.00%      4/4        91.67%     33/36     
+include/igui/widgets/ToolBar.hpp                     100.00%     53/53       50.00%      2/4       100.00%     16/16     
+include/igui/widgets/TreePropertyColorWidgets.hpp     91.67%     99/108      50.00%      2/4        91.18%     31/34     
+include/igui/widgets/Utf8.hpp                         66.67%     34/51      100.00%     16/16       75.00%      3/4      
+include/igui/widgets/ViewWidgets.hpp                 100.00%    163/163      50.00%      3/6       100.00%     50/50     
+include/igui/widgets/Widget.hpp                       72.57%    291/401      88.24%     60/68       78.85%     82/104    
+include/igui/widgets/WidgetApp.hpp                    79.02%    113/143      81.25%     13/16       78.26%     36/46     
+src/CodeEditorImmediate.cpp                           77.43%   1506/1945     67.90%    732/1078     85.92%     61/71     
+src/DrawList.cpp                                      94.68%    961/1015     81.97%    441/538      95.24%     40/42     
+src/FileDialog.cpp                                    95.19%   1286/1351     87.65%    710/810     100.00%     11/11     
+src/FontAtlas.cpp                                     84.77%    434/512      63.18%    187/296      97.06%     33/34     
+src/Gui.cpp                                           95.59%  11434/11962    76.70%   5963/7774     99.24%    525/529    
+src/Symbols.cpp                                       88.70%    824/929      72.90%    659/904      97.50%     39/40     
+src/Syntax.cpp                                        94.94%   2062/2172     82.52%   1015/1230    100.00%     72/72     
+src/iGUI.cpp                                          77.65%   1209/1557     48.26%    389/806      98.65%     73/74     
+src/widgets/Animation.cpp                             91.30%    294/322      71.54%     93/130     100.00%     34/34     
+src/widgets/AppWidgets.cpp                            84.17%   1484/1763     72.07%    627/870      91.89%    102/111    
+src/widgets/AssetBrowser.cpp                          86.23%    238/276      75.37%    101/134     100.00%     11/11     
+src/widgets/AudioWidgets.cpp                          92.16%   1587/1722     82.26%    640/778      95.73%    112/117    
+src/widgets/AutomotiveWidgets.cpp                     85.18%    408/479      72.37%    110/152     100.00%     33/33     
+src/widgets/BasicWidgets.cpp                          83.94%    784/934      77.12%    364/472      93.33%     70/75     
+src/widgets/BuImage.cpp                               88.62%   1036/1169     81.68%    544/666      98.04%     50/51     
+src/widgets/ChartWidget.cpp                           96.17%   1608/1672     84.72%    732/864      96.46%    109/113    
+src/widgets/ChartWidgets.cpp                          81.00%    976/1205     64.79%    333/514      95.24%     80/84     
+src/widgets/CodeEditor.cpp                            81.05%   2497/3081     67.51%   1145/1696     97.73%    129/132    
+src/widgets/CodeEditorTools.cpp                       94.55%   1162/1229     70.64%    640/906     100.00%     58/58     
+src/widgets/ComboBox.cpp                              97.88%    277/283      82.00%    123/150     100.00%     26/26     
+src/widgets/ConsoleWidget.cpp                         82.30%    609/740      75.46%    246/326      97.06%     33/34     
+src/widgets/DataWidgets.cpp                           93.61%   1861/1988     79.20%    925/1168     96.26%    103/107    
+src/widgets/DialogWidgets.cpp                         89.28%    533/597      74.73%    136/182      84.48%     49/58     
+src/widgets/DirCache.cpp                             100.00%    251/251      84.51%    120/142     100.00%     23/23     
+src/widgets/DockPanel.cpp                             79.83%    962/1205     64.82%    586/904      91.78%     67/73     
+src/widgets/EditText.hpp                              83.33%     20/24       66.67%     12/18      100.00%      1/1      
+src/widgets/FileDialog.cpp                            72.91%    829/1137     52.42%    325/620      84.85%     56/66     
+src/widgets/FileSystem.cpp                            94.65%    177/187      74.17%     89/120     100.00%     20/20     
+src/widgets/FontColor.cpp                             78.45%    375/478      61.88%    224/362      87.50%     14/16     
+src/widgets/FontColor.hpp                            100.00%      3/3        70.00%      7/10      100.00%      1/1      
+src/widgets/GizmoWidgets.cpp                          72.97%    737/1010     51.48%    243/472      87.18%     34/39     
+src/widgets/GridSteps.hpp                            100.00%     34/34       69.05%     29/42      100.00%      3/3      
+src/widgets/IconAtlas.cpp                            100.00%    601/601      98.55%    136/138     100.00%     53/53     
+src/widgets/InputWidgets.cpp                          82.69%   1027/1242     71.94%    400/556      91.14%     72/79     
+src/widgets/ItemModel.cpp                             90.81%    336/370      53.98%    122/226      98.00%     49/50     
+src/widgets/LayoutWidgets.cpp                         85.08%   1494/1756     67.23%    710/1056     96.23%    102/106    
+src/widgets/MenuWidgets.cpp                           97.06%    628/647      75.00%    267/356      98.46%     64/65     
+src/widgets/NodeEditor.cpp                            84.47%    631/747      70.51%    251/356      93.48%     43/46     
+src/widgets/NumberText.cpp                            98.96%    286/289      82.91%    194/234     100.00%     16/16     
+src/widgets/PlotChart.cpp                             90.71%   1758/1938     68.84%    822/1194     95.97%    143/149    
+src/widgets/Range.cpp                                100.00%    221/221      87.29%    103/118     100.00%     21/21     
+src/widgets/Retained.cpp                              90.75%   2287/2520     82.25%   1140/1386     93.85%    122/130    
+src/widgets/ScrollWidgets.cpp                         96.49%    577/598      77.99%    209/268      96.49%     55/57     
+src/widgets/SideTabBar.cpp                            96.49%    440/456      78.29%    238/304      95.92%     47/49     
+src/widgets/SpinSlider.cpp                           100.00%    565/565      84.43%    282/334     100.00%     54/54     
+src/widgets/StateMachineEditor.cpp                    59.43%    788/1326     46.23%    307/664      90.77%     59/65     
+src/widgets/SymbolOutline.cpp                         96.35%    132/137      75.00%     66/88      100.00%     16/16     
+src/widgets/TextClip.cpp                              97.76%    131/134      94.00%     94/100     100.00%     15/15     
+src/widgets/TextInputWidgets.cpp                      92.17%   1860/2018     81.13%    894/1102     93.91%    108/115    
+src/widgets/ThumbnailGrid.cpp                         86.39%    330/382      68.22%    146/214      88.89%     32/36     
+src/widgets/Timeline.cpp                              89.68%   2068/2306     78.29%   1165/1488     94.44%    102/108    
+src/widgets/ToolBar.cpp                               87.75%    580/661      69.06%    279/404      95.83%     46/48     
+src/widgets/TreePropertyColorWidgets.cpp              79.45%   2188/2754     60.19%    880/1462     85.39%    152/178    
+src/widgets/ViewWidgets.cpp                           74.45%    504/677      56.15%    219/390      94.00%     47/50     
+src/widgets/Widget.cpp                                85.14%    831/976      78.39%    439/560      95.18%     79/83     
+src/widgets/WidgetApp.cpp                             91.83%   1921/2092     81.91%   1173/1432     98.31%    116/118    
+src/widgets/WidgetSerializer.cpp                      91.42%   1162/1271     61.42%    414/674      90.32%     56/62     
+TOTAL                                                 88.62%  68461/77248    73.31%  30321/41360    94.58%   5308/5612   

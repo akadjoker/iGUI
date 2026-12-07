@@ -94,6 +94,10 @@ for t in tests:
     dm2 = demangle(live)
     for n in live:
         d = dm2[n]
+        if d.startswith("ig::Context::") or d.startswith("GUI::"):
+            callreach.setdefault(d.split("(")[0], [])
+            if t not in callreach[d.split("(")[0]]:
+                callreach[d.split("(")[0]].append(t)
         for c in classes:
             if c in d and pat[c].match(d):
                 if t not in reach[c]:
@@ -101,3 +105,11 @@ for t in tests:
 with open(os.path.join(out, "classes.txt"), "w") as fp:
     for c in classes:
         fp.write("%-22s %s\n" % (c, ", ".join(reach[c]) if reach[c] else "NONE"))
+for f in dead:
+    for x in dead[f]:
+        d = dm[x]
+        if d.startswith("ig::Context::") or d.startswith("GUI::"):
+            callreach.setdefault(d.split("(")[0], [])
+with open(os.path.join(out, "calls.txt"), "w") as fp:
+    for call in sorted(callreach):
+        fp.write("%-60s %s\n" % (call, ", ".join(callreach[call]) if callreach[call] else "NONE"))

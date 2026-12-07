@@ -1,0 +1,492 @@
+== include/igui/Backend.hpp (2)
+  ig::Backend::setPointerCursor(ig::PointerCursor)
+  ig::TextProvider::bakedSize(ig::FontId) const
+== include/igui/CodeEditor.hpp (4)
+  ig::CodeEditorState::canRedo() const
+  ig::CodeEditorState::canUndo() const
+  ig::CodeEditorState::zoomIn()
+  ig::CodeEditorState::zoomReset()
+== include/igui/Color.hpp (2)
+  ig::Color::FromHSV(float, float, float, float)
+  ig::Color::ToHSV(float&, float&, float&) const
+== include/igui/DrawData.hpp (5)
+  ig::DrawCommand::DrawCommand()
+  ig::DrawCommand::operator=(ig::DrawCommand const&)
+  ig::DrawList::disabledFade() const
+  ig::DrawList::solidTexture() const
+  ig::DrawList::solidUv() const
+== include/igui/FileDialog.hpp (2)
+  ig::FileDialogProvider::createDirectory(ct::StringView, ct::StringView)
+  ig::FileDialogProvider::imagePreview(ct::StringView)
+== include/igui/Gui.hpp (4)
+  ig::Context::clickEffect() const
+  ig::Context::doubleClickDistance() const
+  ig::Context::pointerCursor() const
+  ig::CurvePoint::CurvePoint()
+== include/igui/Math.hpp (3)
+  ig::clamp(float, float, float)
+  ig::clampDouble(double, double, double)
+  ig::intersect(ig::Rect const&, ig::Rect const&)
+== include/igui/Theme.hpp (1)
+  ig::makeTheme(ig::ThemePreset)
+== include/igui/Types.hpp (2)
+  ig::FontId::operator!=(ig::FontId const&) const
+  ig::TextureId::operator!=(ig::TextureId const&) const
+== include/igui/WindowStateIni.hpp (1)
+  ig::WindowStateIni::size() const
+== include/igui/detail/Grapheme.hpp (3)
+  ig::detail::graphemeDecode(char const*, char const*, int&)
+  ig::detail::graphemeHangul(unsigned int)
+  ig::detail::graphemePictographic(unsigned int)
+== include/igui/detail/TextHistory.hpp (1)
+  ig::detail::TextHistory::breakMerge()
+== include/igui/iGUI.hpp (1)
+  GUI::IsKeyPressed(ig::KeyCode) const
+== include/igui/widgets/Animation.hpp (8)
+  ig::retained::Animation::duration() const
+  ig::retained::Animation::from() const
+  ig::retained::Animation::progress() const
+  ig::retained::Animation::setDelay(float)
+  ig::retained::Animation::setTag(ct::String const&)
+  ig::retained::Animation::tag() const
+  ig::retained::Animation::to() const
+  ig::retained::AnimationGroup::setAutoDelete(bool)
+== include/igui/widgets/AppWidgets.hpp (2)
+  ig::retained::Outliner::setDragFilter(ct::Function<bool (ig::retained::TreeNode*)>)
+  ig::retained::Outliner::setDropFilter(ct::Function<bool (ig::retained::TreeNode*, ig::retained::TreeNode*, ig::retained::Outliner::DropZone)>)
+== include/igui/widgets/AudioWidgets.hpp (1)
+  ig::retained::VUMeter::setOrientation(ig::retained::VUMeter::Orientation)
+== include/igui/widgets/BasicWidgets.hpp (1)
+  ig::retained::RadioGroup::selected() const
+== include/igui/widgets/ChartWidget.hpp (1)
+  ig::retained::Chart::Item::operator!=(ig::retained::Chart::Item const&) const
+== include/igui/widgets/ChartWidgets.hpp (1)
+  ig::retained::CurveEditor::curve(int) const
+== include/igui/widgets/CodeEditor.hpp (2)
+  ig::retained::CodeEditor::setLanguage(ig::syntax::SyntaxLanguage const&)
+  ig::syntax::DefinedHighlighter* ig::retained::CodeEditor::setHighlighter<ig::syntax::DefinedHighlighter, ig::syntax::SyntaxLanguage const&>(ig::syntax::SyntaxLanguage const&)
+== include/igui/widgets/ComboBox.hpp (1)
+  ig::retained::ComboBox::setItems(ct::Vector<ct::String, ct::HeapAlloc> const&)
+== include/igui/widgets/DialogWidgets.hpp (1)
+  ig::retained::Dialog::setOnClose(ct::Function<void ()>)
+== include/igui/widgets/DirCache.hpp (3)
+  ig::retained::DirCache::cachedDirCount() const
+  ig::retained::DirCache::cachedNodeCount() const
+  ig::retained::DirCache::showHidden() const
+== include/igui/widgets/InputWidgets.hpp (3)
+  ig::retained::Date::operator!=(ig::retained::Date const&) const
+  ig::retained::Slider::setValueDecimals(int)
+  ig::retained::Time::operator!=(ig::retained::Time const&) const
+== include/igui/widgets/ItemModel.hpp (6)
+  ig::retained::AbstractItemModel::flags(ig::retained::ModelIndex const&) const
+  ig::retained::AbstractItemModel::indexForId(unsigned long, int) const
+  ig::retained::AbstractItemModel::setData(ig::retained::ModelIndex const&, ct::String const&, ig::retained::ItemRole)
+  ig::retained::AbstractItemModel::sort(int, bool)
+  ig::retained::ListModel::flags(ig::retained::ModelIndex const&) const
+  ig::retained::TreeModel::parent(ig::retained::ModelIndex const&) const
+== include/igui/widgets/LayoutWidgets.hpp (1)
+  ig::retained::SlidePanel::setSide(ig::retained::SlidePanel::Side)
+== include/igui/widgets/MenuWidgets.hpp (1)
+  ig::retained::Menu::layout()
+== include/igui/widgets/NodeEditor.hpp (1)
+  ig::retained::NodeEditor::node(int) const
+== include/igui/widgets/PlotChartCore.hpp (1)
+  ig::retained::plot::Pyramid::samples() const
+== include/igui/widgets/Range.hpp (2)
+  ig::retained::Range::ratioExp() const
+  ig::retained::Range::usingRoundedValues() const
+== include/igui/widgets/Retained.hpp (7)
+  ig::retained::ClippedGeometry::clear()
+  ig::retained::DrawList::antiAliasing() const
+  ig::retained::DrawList::special(ig::retained::DrawCmd const&) const
+  ig::retained::FontAtlas::fontCount() const
+  ig::retained::FontAtlas::texture() const
+  ig::retained::Mesh::id() const
+  ig::retained::Mesh::revision() const
+== include/igui/widgets/Signal.hpp (64)
+  ig::retained::Signal<ig::retained::ModelIndex>::removeDead() const
+  stage_advanced.cpp:ig::retained::Signal<>::connect<registerToolsStage(ig::retained::WidgetApp&)::$_0>(registerToolsStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_controls.cpp:ig::retained::Signal<float>::connect<registerControlsStage(ig::retained::WidgetApp&)::$_6>(registerControlsStage(ig::retained::WidgetApp&)::$_6&&)::{lambda(void*, float)#1}::operato
+  stage_controls.cpp:ig::retained::Signal<float>::connect<registerControlsStage(ig::retained::WidgetApp&)::$_7>(registerControlsStage(ig::retained::WidgetApp&)::$_7&&)::{lambda(void*, float)#1}::operato
+  stage_controls.cpp:ig::retained::Signal<int>::connect<registerControlsStage(ig::retained::WidgetApp&)::$_2>(registerControlsStage(ig::retained::WidgetApp&)::$_2&&)::{lambda(void*, int)#1}::operator()(
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_1>(registerDialogsStage(ig::retained::WidgetApp&)::$_1&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_3>(registerDialogsStage(ig::retained::WidgetApp&)::$_3&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_4>(registerDialogsStage(ig::retained::WidgetApp&)::$_4&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_5>(registerDialogsStage(ig::retained::WidgetApp&)::$_5&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_7>(registerDialogsStage(ig::retained::WidgetApp&)::$_7&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dialogs.cpp:ig::retained::Signal<>::connect<registerDialogsStage(ig::retained::WidgetApp&)::$_8>(registerDialogsStage(ig::retained::WidgetApp&)::$_8&&)::{lambda(void*)#1}::operator()(void*) cons
+  stage_dock.cpp:ig::retained::Signal<>::connect<registerCollapsibleStage(ig::retained::WidgetApp&)::$_0>(registerCollapsibleStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(void*)
+  stage_dock.cpp:ig::retained::Signal<>::connect<registerCollapsibleStage(ig::retained::WidgetApp&)::$_1>(registerCollapsibleStage(ig::retained::WidgetApp&)::$_1&&)::{lambda(void*)#1}::operator()(void*)
+  stage_inputs.cpp:ig::retained::Signal<>::connect<registerInputsStage(ig::retained::WidgetApp&)::$_0>(registerInputsStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_inputs.cpp:ig::retained::Signal<>::connect<registerInputsStage(ig::retained::WidgetApp&)::$_2>(registerInputsStage(ig::retained::WidgetApp&)::$_2&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_menus.cpp:ig::retained::Signal<>::connect<registerMenusStage(ig::retained::WidgetApp&)::$_13>(registerMenusStage(ig::retained::WidgetApp&)::$_13&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_menus.cpp:ig::retained::Signal<>::connect<registerMenusStage(ig::retained::WidgetApp&)::$_14>(registerMenusStage(ig::retained::WidgetApp&)::$_14&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_properties.cpp:ig::retained::Signal<>::connect<registerPropertiesStage(ig::retained::WidgetApp&)::$_0>(registerPropertiesStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(vo
+  stage_scroll.cpp:ig::retained::Signal<>::connect<registerScrollStage(ig::retained::WidgetApp&)::$_0>(registerScrollStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(void*) const
+  stage_sidetabs.cpp:ig::retained::Signal<>::connect<registerSideTabsStage(ig::retained::WidgetApp&)::$_0>(registerSideTabsStage(ig::retained::WidgetApp&)::$_0&&)::{lambda(void*)#1}::operator()(void*) c
+  test_g3_edges.cpp:ig::retained::Signal<>::connect<(anonymous namespace)::testInputCorners()::$_1>((anonymous namespace)::testInputCorners()::$_1&&)::{lambda(void*)#1}::operator()(void*) const
+  test_g3_lifetimes.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::testSignalClosures()::$_4>((anonymous namespace)::testSignalClosures()::$_4&&)::{lambda(void*, int)#1}::operator()(void*
+  test_g3_lifetimes.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::testSignalClosures()::$_5>((anonymous namespace)::testSignalClosures()::$_5&&)::{lambda(void*, int)#1}::operator()(void*
+  test_g3_lifetimes.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::testSignalClosures()::$_6>((anonymous namespace)::testSignalClosures()::$_6&&)::{lambda(void*, int)#1}::operator()(void*
+  test_original_widgets.cpp:ig::retained::Signal<>::connect<test_signal_handlers_can_change_the_signal()::$_4>(test_signal_handlers_can_change_the_signal()::$_4&&)::{lambda(void*)#1}::operator()(void*) 
+  test_original_widgets.cpp:ig::retained::Signal<int, int, int>::connect<test_date_picker_keeps_real_dates()::$_0>(test_date_picker_keeps_real_dates()::$_0&&)::{lambda(void*, int, int, int)#1}::operator
+  test_original_widgets.cpp:ig::retained::Signal<int>::connect<test_scrolling_stays_in_the_view_that_scrolls()::$_0>(test_scrolling_stays_in_the_view_that_scrolls()::$_0&&)::{lambda(void*, int)#1}::oper
+  test_plot_chart.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::watch(ig::retained::PlotChart*, (anonymous namespace)::Seen&)::$_7>((anonymous namespace)::watch(ig::retained::PlotChart*,
+  test_plot_chart.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::watch(ig::retained::PlotChart*, (anonymous namespace)::Seen&)::$_8>((anonymous namespace)::watch(ig::retained::PlotChart*,
+  test_retained_fuzz.cpp:ig::retained::Signal<bool>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(bool)#1}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda
+  test_retained_fuzz.cpp:ig::retained::Signal<double>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(double)#1}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{la
+  test_retained_fuzz.cpp:ig::retained::Signal<float>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(float)#2}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lamb
+  test_retained_fuzz.cpp:ig::retained::Signal<float>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(float)#3}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lamb
+  test_retained_fuzz.cpp:ig::retained::Signal<int, int, float, float>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(int, int, float, float)#1}>((anonymous namespace)::Fuzz::
+  test_retained_fuzz.cpp:ig::retained::Signal<int, int>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(int, int)#1}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*):
+  test_retained_fuzz.cpp:ig::retained::Signal<int, int>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(int, int)#2}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*):
+  test_retained_fuzz.cpp:ig::retained::Signal<int, int>::connect<(anonymous namespace)::Fuzz::hook(ig::retained::Widget*)::{lambda(int, int)#3}>((anonymous namespace)::Fuzz::hook(ig::retained::Widget*):
+  test_retained_fuzz.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::Fuzz::mutateOp()::{lambda(int)#1}>((anonymous namespace)::Fuzz::mutateOp()::{lambda(int)#1}&&)::{lambda(void*, int)#1}:
+  test_retained_grid.cpp:ig::retained::Signal<ig::retained::TreeGrid::Node*, int>::connect<(anonymous namespace)::testTreeGridDoubleClickIsPerGridAndForgottenWithTheNode()::$_0>((anonymous namespace)::t
+  test_retained_grid.cpp:ig::retained::Signal<ig::retained::TreeGrid::Node*, int>::connect<(anonymous namespace)::testTreeGridDoubleClickIsPerGridAndForgottenWithTheNode()::$_1>((anonymous namespace)::t
+  test_retained_grid.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::ModelRig::ModelRig<(anonymous namespace)::testStretchWithAModel()::$_2>(float, (anonymous namespace)::TextModel*, (anon
+  test_retained_layout.cpp:ig::retained::Signal<float>::connect<(anonymous namespace)::testSliderRangeSetUnderTheValue()::$_0>((anonymous namespace)::testSliderRangeSetUnderTheValue()::$_0&&)::{lambda(v
+  test_retained_menus4b.cpp:ig::retained::Signal<>::connect<(anonymous namespace)::testMenuToggledHandlerRebuildsMenu()::$_1>((anonymous namespace)::testMenuToggledHandlerRebuildsMenu()::$_1&&)::{lambda
+  test_retained_menus4b.cpp:ig::retained::Signal<>::connect<(anonymous namespace)::testMenuToggledHandlerRebuildsMenu()::$_3>((anonymous namespace)::testMenuToggledHandlerRebuildsMenu()::$_3&&)::{lambda
+  test_retained_menus4b.cpp:ig::retained::Signal<bool>::connect<(anonymous namespace)::testMenuToggled()::$_1>((anonymous namespace)::testMenuToggled()::$_1&&)::{lambda(void*, bool)#1}::operator()(void*
+  test_retained_round5.cpp:ig::retained::Signal<int, ig::retained::PianoNote const&>::connect<(anonymous namespace)::SignalLog::connect(ig::retained::PianoRoll*)::{lambda(int, ig::retained::PianoNote co
+  test_retained_round6.cpp:ig::retained::Signal<int, ig::retained::PianoNote const&>::connect<(anonymous namespace)::testHandlerDeletesThePianoRoll()::$_7>((anonymous namespace)::testHandlerDeletesThePi
+  test_retained_round6.cpp:ig::retained::Signal<int>::connect<(anonymous namespace)::testHandlerDeletesThePianoRoll()::$_1>((anonymous namespace)::testHandlerDeletesThePianoRoll()::$_1&&)::{lambda(void*
+  test_retained_round7.cpp:ig::retained::Signal<>::connect<rh::victim<ig::retained::SpinSlider, (anonymous namespace)::testRangeGridsEditors()::$_2, (anonymous namespace)::testRangeGridsEditors()::$_4, 
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TextEdit::TextPos>::connect<rh::victim<ig::retained::TextEdit, (anonymous namespace)::testText()::$_19, (anonymous namespace)::testText()::$
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TextEdit::TextPos>::connect<rh::victim<ig::retained::TextEdit, (anonymous namespace)::testText()::$_19, (anonymous namespace)::testText()::$
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TextEdit::TextPos>::connect<rh::victim<ig::retained::TextEdit, (anonymous namespace)::testText()::$_24, (anonymous namespace)::testText()::$
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TextEdit::TextPos>::connect<rh::victim<ig::retained::TextEdit, (anonymous namespace)::testText()::$_27, (anonymous namespace)::testText()::$
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TextEdit::TextPos>::connect<rh::victim<ig::retained::TextEdit, (anonymous namespace)::testText()::$_30, (anonymous namespace)::testText()::$
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TreeNode*>::connect<rh::victim<ig::retained::Outliner, (anonymous namespace)::testApp()::$_14, (anonymous namespace)::testApp()::$_13, (anon
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TreeNode*>::connect<rh::victim<ig::retained::Outliner, (anonymous namespace)::testApp()::$_14, (anonymous namespace)::testApp()::$_13, (anon
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TreeNode*>::connect<rh::victim<ig::retained::TreeView, (anonymous namespace)::testTreeProperty()::$_2, (anonymous namespace)::testTreeProper
+  test_retained_round7.cpp:ig::retained::Signal<ig::retained::TreeNode*>::connect<rh::victim<ig::retained::TreeView, (anonymous namespace)::testTreeProperty()::$_2, (anonymous namespace)::testTreeProper
+  test_retained_round7.cpp:ig::retained::Signal<int, int, float, float>::connect<rh::victim<ig::retained::Timeline, (anonymous namespace)::testTimeline()::$_2, (anonymous namespace)::testTimeline()::$_1
+  test_retained_round7.cpp:ig::retained::Signal<int, int, float, float>::connect<rh::victim<ig::retained::Timeline, (anonymous namespace)::testTimeline()::$_2, (anonymous namespace)::testTimeline()::$_9
+  test_retained_round7.cpp:ig::retained::Signal<int, int, float, float>::connect<rh::victim<ig::retained::Timeline, (anonymous namespace)::testTimeline()::$_2, (anonymous namespace)::testTimeline()::$_9
+  test_retained_round7.cpp:ig::retained::Signal<int, int>::connect<rh::victim<ig::retained::Chart, (anonymous namespace)::testBaseSignals()::$_1, (anonymous namespace)::testBaseSignals()::$_0, (anonymou
+  test_retained_round7.cpp:ig::retained::Signal<int>::connect<rh::victim<ig::retained::ThumbnailGrid, (anonymous namespace)::testRangeGridsEditors()::$_11, (anonymous namespace)::testRangeGridsEditors()
+  test_retained_round7.cpp:ig::retained::Signal<int>::connect<rh::victim<ig::retained::ThumbnailGrid, (anonymous namespace)::testRangeGridsEditors()::$_11, (anonymous namespace)::testRangeGridsEditors()
+== include/igui/widgets/TextClip.hpp (20)
+  ig::retained::ConsoleWidget::clipPlaceCursor(ig::retained::MouseEvent const&)
+  ig::retained::ConsoleWidget::clipWidget()
+  ig::retained::DataGrid::clipPlaceCursor(ig::retained::MouseEvent const&)
+  ig::retained::DataGrid::clipWidget()
+  ig::retained::PropertyGrid::clipChanged()
+  ig::retained::PropertyGrid::clipCursor() const
+  ig::retained::PropertyGrid::clipEditable() const
+  ig::retained::PropertyGrid::clipLine() const
+  ig::retained::PropertyGrid::clipLineRef()
+  ig::retained::PropertyGrid::clipPlaceCursor(ig::retained::MouseEvent const&)
+  ig::retained::PropertyGrid::clipSetCursor(int)
+  ig::retained::PropertyGrid::clipWidget()
+  ig::retained::TreeGrid::clipChanged()
+  ig::retained::TreeGrid::clipCursor() const
+  ig::retained::TreeGrid::clipEditable() const
+  ig::retained::TreeGrid::clipLine() const
+  ig::retained::TreeGrid::clipLineRef()
+  ig::retained::TreeGrid::clipPlaceCursor(ig::retained::MouseEvent const&)
+  ig::retained::TreeGrid::clipSetCursor(int)
+  ig::retained::TreeGrid::clipWidget()
+== include/igui/widgets/Theme.hpp (2)
+  ig::retained::Theme::apply(ig::retained::Theme const&)
+  ig::retained::Theme::byName(char const*)
+== include/igui/widgets/ThumbnailGrid.hpp (1)
+  ig::retained::ThumbnailGrid::setDropFilter(ct::Function<bool (ig::retained::DragPayload const&, int)>)
+== include/igui/widgets/Timeline.hpp (3)
+  ig::retained::Timeline::setClipTooltip(ct::Function<ct::String (int, int)>)
+  ig::retained::Timeline::setSnapTargets(ct::Vector<float, ct::HeapAlloc> const&)
+  ig::retained::Timeline::track(int) const
+== include/igui/widgets/TreePropertyColorWidgets.hpp (4)
+  ig::retained::PropertyGrid::PropColor& ig::retained::PropertyGrid::propData<ig::retained::PropertyGrid::PropColor>(int)
+  ig::retained::PropertyGrid::PropCombo& ig::retained::PropertyGrid::propData<ig::retained::PropertyGrid::PropCombo>(int)
+  ig::retained::TreeNode::toggleState(int) const
+  ig::retained::TreeView::setDragFilter(ct::Function<bool (ig::retained::TreeNode*)>)
+== include/igui/widgets/Utf8.hpp (1)
+  ig::retained::utf8Decode(char const*, int&)
+== include/igui/widgets/Widget.hpp (43)
+  ig::retained::ColorProxy::Render()
+  ig::retained::ColorProxy::SetAlpha(float)
+  ig::retained::ColorProxy::SetColor(float, float, float)
+  ig::retained::Edges::horizontal() const
+  ig::retained::Edges::vertical() const
+  ig::retained::FontProxy::SetClip(int, int, int, int)
+  ig::retained::FontStamp::sameFont(ig::retained::FontStamp const&) const
+  ig::retained::PaintContext::currentFont() const
+  ig::retained::Range::typeName() const
+  ig::retained::Range::typeNameStatic()
+  ig::retained::TextInput* ig::retained::Widget::createChild<ig::retained::TextInput, ct::String, ig::retained::TextInput::Mode>(ct::String&&, ig::retained::TextInput::Mode&&)
+  ig::retained::Widget::onDragBegin()
+  ig::retained::Widget::onDragEnd(bool)
+  ig::retained::Widget::onDropReceive(ig::retained::DragPayload const&)
+  ig::retained::Widget::onPreEdit(ct::String const&, int)
+  ig::retained::Widget::overrideFont() const
+  ig::retained::Widget::removeData(ct::String const&)
+  ig::retained::Widget::removeTag(ct::String const&)
+  ig::retained::Widget::setMargins(float)
+  ig::retained::Widget::setMargins(float, float)
+  ig::retained::Widget::setMargins(float, float, float, float)
+  ig::retained::Widget::setTooltipImage(ig::retained::TextureHandle, float, float)
+  ig::retained::Widget::tooltipImageHeight() const
+  ig::retained::Widget::tooltipImageWidth() const
+  ig::retained::detail::sameBytes(ct::String const&, ct::String const&)
+  rh::LayoutCounter::typeName() const
+  rh::LayoutCounter::typeNameStatic()
+  test_retained_basic.cpp:(anonymous namespace)::AsWideAsItIs::typeName() const
+  test_retained_basic.cpp:(anonymous namespace)::AsWideAsItIs::typeNameStatic()
+  test_retained_basic.cpp:(anonymous namespace)::LayoutProbe::typeName() const
+  test_retained_basic.cpp:(anonymous namespace)::LayoutProbe::typeNameStatic()
+  test_retained_basic.cpp:(anonymous namespace)::Wants::typeName() const
+  test_retained_basic.cpp:(anonymous namespace)::Wants::typeNameStatic()
+  test_retained_idle.cpp:(anonymous namespace)::LayoutProbe::typeName() const
+  test_retained_idle.cpp:(anonymous namespace)::LayoutProbe::typeNameStatic()
+  test_retained_round4b.cpp:(anonymous namespace)::InputProbe::typeName() const
+  test_retained_round4b.cpp:(anonymous namespace)::InputProbe::typeNameStatic()
+  test_retained_round4b.cpp:(anonymous namespace)::PassCounter::typeName() const
+  test_retained_round4b.cpp:(anonymous namespace)::PassCounter::typeNameStatic()
+  test_retained_round5.cpp:(anonymous namespace)::Wants::typeName() const
+  test_retained_round5.cpp:(anonymous namespace)::Wants::typeNameStatic()
+  test_retained_round6.cpp:(anonymous namespace)::Solid::typeName() const
+  test_retained_round6.cpp:(anonymous namespace)::Solid::typeNameStatic()
+== include/igui/widgets/WidgetApp.hpp (11)
+  ig::retained::FileDialog* ig::retained::WidgetApp::addFloat<ig::retained::FileDialog, char const (&) [17]>(char const (&) [17])
+  ig::retained::WidgetApp::dragPayload() const
+  ig::retained::WidgetApp::dragThreshold() const
+  ig::retained::WidgetApp::fps() const
+  ig::retained::WidgetApp::setBgColor(ig::Color const&)
+  ig::retained::WidgetApp::setDragThreshold(float)
+  ig::retained::WidgetApp::setOverlayCallback(ct::Function<void (ig::retained::PaintContext&)>)
+  ig::retained::WidgetApp::transitionDuration() const
+  ig::retained::WidgetApp::transitionEase() const
+  ig::retained::WidgetApp::transitionType() const
+  ig::retained::WidgetApp::widget(ct::String const&)
+== src/CodeEditorImmediate.cpp (10)
+  CodeEditorImmediate.cpp:ig::CodeEditorState::setText(ct::String const&)::$_0::operator()(int) const
+  ig::CodeEditorState::findNext(ct::String const&, bool, bool)
+  ig::CodeEditorState::findPrev(ct::String const&, bool, bool)
+  ig::CodeEditorState::foldAll()
+  ig::CodeEditorState::selectedText() const
+  ig::CodeEditorState::setHighlighter(ig::syntax::SyntaxHighlighter*)
+  ig::CodeEditorState::setLanguage(ig::syntax::SyntaxLanguage const&)
+  ig::CodeEditorState::unfoldAll()
+  ig::Context::acceptCodeCompletion(ig::CodeEditorState&)
+  ig::Context::codeEditorCopy(ig::CodeEditorState&)
+== src/DrawList.cpp (2)
+  ig::DrawList::addImageQuad(ig::TextureId, ig::Vec2 const (&) [4], ig::Vec2 const (&) [4], ig::Color const&, ig::Rect const&)
+  ig::DrawList::operator=(ig::DrawList const&)
+== src/FontAtlas.cpp (1)
+  ig::FontAtlas::texture() const
+== src/Gui.cpp (5)
+  Gui.cpp:ig::(anonymous namespace)::defaultPlotHeight(ig::Theme const&)
+  Gui.cpp:ig::Context::sequencer(ct::StringView, ct::Vector<ig::SequencerTrack, ct::HeapAlloc>&, int, int, int&, int&, ig::Rect const&)::$_1::operator()(float) const
+  Gui.cpp:unsigned short ig::(anonymous namespace)::scalarClampedTo<unsigned short>(double, double, double)
+  ig::Context::openPopup(ct::StringView, ig::Vec2 const&, ig::Vec2 const&)
+  ig::Context::unindent(float)
+== src/Symbols.cpp (1)
+  ig::syntax::isContainerKind(ig::syntax::SymbolKind)
+== src/iGUI.cpp (1)
+  GUI::GetCharPressed()
+== src/widgets/AppWidgets.cpp (9)
+  AppWidgets.cpp:ig::retained::ContextMenuBuilder::build(ig::retained::Widget*, ct::Vector<ig::retained::ContextMenuItem, ct::HeapAlloc> const&)::$_0::operator()() const
+  ig::retained::ContextMenuBuilder::build(ig::retained::Widget*, ct::Vector<ig::retained::ContextMenuItem, ct::HeapAlloc> const&)
+  ig::retained::Outliner::acceptsDrop(ig::retained::DragPayload const&)
+  ig::retained::Outliner::dropSpotAt(float)
+  ig::retained::Outliner::onDragBegin()
+  ig::retained::Outliner::onDragEnd(bool)
+  ig::retained::Outliner::onDropReceive(ig::retained::DragPayload const&)
+  ig::retained::RichText::xOf(ig::retained::RichText::Line const&, int, int) const
+  ig::retained::Viewport3D::setTexture(ig::retained::TextureHandle, int, int)
+== src/widgets/AudioWidgets.cpp (5)
+  AudioWidgets.cpp:(anonymous namespace)::setupFont(ig::retained::PaintContext&, ig::Color const&)
+  AudioWidgets.cpp:(anonymous namespace)::todB(float)
+  ig::retained::PianoRoll::beatToX(float) const
+  ig::retained::PianoRoll::noteRect(ig::retained::PianoNote const&) const
+  ig::retained::SpectrumAnalyzer::setFreqLabels(float const*, int)
+== src/widgets/BasicWidgets.cpp (5)
+  BasicWidgets.cpp:ig::retained::Toolbar::addButton(ct::String const&, ig::retained::IconButton::Icon, ct::Function<void ()>)::$_0::operator()() const
+  ig::retained::IconButton::setIcon(ig::retained::IconButton::Icon)
+  ig::retained::RadioButton::setGroup(ig::retained::RadioGroup*)
+  ig::retained::Toolbar::addButton(ct::String const&, ig::retained::IconButton::Icon, ct::Function<void ()>)
+  ig::retained::Toolbar::addWidget(ig::retained::Widget*)
+== src/widgets/BuImage.cpp (1)
+  ig::retained::BuImage::BuImage(int, int, int, unsigned char*)
+== src/widgets/ChartWidget.cpp (5)
+  ChartWidget.cpp:ig::retained::(anonymous namespace)::muted(ig::Color const&)
+  ig::retained::Chart::addSeries(ct::String const&, ct::Vector<float, ct::HeapAlloc> const&, ig::Color const&)
+  ig::retained::Chart::setPalette(ct::Vector<ig::Color, ct::HeapAlloc> const&)
+  ig::retained::Chart::setSeriesX(int, ct::Vector<float, ct::HeapAlloc> const&)
+  void ig::retained::Chart::setSeriesXT<float>(int, ct::Vector<float, ct::HeapAlloc> const&)
+== src/widgets/ChartWidgets.cpp (4)
+  ig::retained::CurveEditor::evalSegment(ig::retained::CurveKey const&, ig::retained::CurveKey const&, float) const
+  ig::retained::CurveEditor::snap(float, float) const
+  ig::retained::HistogramWidget::setBins(ct::Vector<float, ct::HeapAlloc> const&, float, float)
+  ig::retained::PlotWidget::setPoints(int, ct::Vector<float, ct::HeapAlloc> const&)
+== src/widgets/CodeEditor.cpp (3)
+  CodeEditor.cpp:(anonymous namespace)::isIdChar(char)
+  CodeEditor.cpp:ig::retained::CodeEditor::handleKeyPress(ig::retained::KeyEvent&)::$_0::operator()(ig::retained::CodeEditor::handleKeyPress(ig::retained::KeyEvent&)::CursorInfo const&, ig::retained::Co
+  ig::retained::CodeEditor::applyToCursors(ct::Function<void (ig::retained::TextEdit::TextPos&, ig::retained::TextEdit::TextPos&)>)
+== src/widgets/ConsoleWidget.cpp (1)
+  ig::retained::ConsoleWidget::filter(ig::retained::LogLevel) const
+== src/widgets/DataWidgets.cpp (4)
+  ig::retained::DataGrid::columnX(int) const
+  ig::retained::DataGrid::modelColCount() const
+  ig::retained::DataGrid::modelHeader(int) const
+  ig::retained::TreeGrid::columnX(int) const
+== src/widgets/DialogWidgets.cpp (9)
+  DialogWidgets.cpp:ig::retained::ChoiceDialog::addChoice(ct::String const&, ig::retained::IconId, ig::retained::ChoiceDialog::Role)::$_0::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_1::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_2::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_3::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_4::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_6::operator()() const
+  DialogWidgets.cpp:ig::retained::MessageBox::buildUI()::$_7::operator()() const
+  ig::retained::AlertDialog::show(ct::String const&, ct::String const&, ct::Function<void ()>)
+  ig::retained::Dialog::layout()
+== src/widgets/DockPanel.cpp (6)
+  ig::retained::DockPanel::computeDropZone(ig::retained::DockNode*, float, float, float, float) const
+  ig::retained::DockPanel::isSplitterFocus(ig::retained::Widget const*) const
+  ig::retained::DockPanel::nodeInTree(ig::retained::DockNode const*, ig::retained::DockNode const*)
+  ig::retained::DockPanel::paintDraggedTab(ig::retained::PaintContext&)
+  ig::retained::DockPanel::paintDropOverlay(ig::retained::PaintContext&)
+  ig::retained::DockPanel::performDrop()
+== src/widgets/FileDialog.cpp (10)
+  FileDialog.cpp:ig::retained::FileDialog::buildSidebar()::$_0::operator()() const
+  FileDialog.cpp:ig::retained::FileDialog::buildUI()::$_4::operator()() const
+  FileDialog.cpp:ig::retained::FileDialog::buildUI()::$_5::operator()() const
+  FileDialog.cpp:ig::retained::FileDialog::buildUI()::$_8::operator()() const
+  FileDialog.cpp:ig::retained::FileDialog::buildUI()::$_9::operator()() const
+  FileDialog.cpp:ig::retained::FileDialog::newFolderPrompt()::$_0::operator()(ct::String const&) const
+  FileDialog.cpp:ig::retained::FileDialog::newFolderPrompt()::$_1::operator()(ct::String const&) const
+  ig::retained::FileDialog::isImageExt(ct::String const&)
+  ig::retained::FileDialog::loadPreview(ct::String const&)
+  ig::retained::FileDialog::paintPreview(ig::retained::PaintContext&, ig::Rect const&)
+== src/widgets/FontColor.cpp (2)
+  FontColor.cpp:ig::retained::fontcolor::(anonymous namespace)::Reader::s16(unsigned long) const
+  FontColor.cpp:ig::retained::fontcolor::(anonymous namespace)::renderSbix(ig::retained::fontcolor::(anonymous namespace)::Reader const&, stbtt_fontinfo const&, ig::retained::fontcolor::Tables const&, i
+== src/widgets/GizmoWidgets.cpp (5)
+  ig::retained::Gizmo2D::paintRotate(ig::retained::PaintContext&, float, float)
+  ig::retained::Gizmo2D::paintScale(ig::retained::PaintContext&, float, float)
+  ig::retained::Gizmo2D::snap(float, float) const
+  ig::retained::Gizmo3D::paintScale3D(ig::retained::PaintContext&)
+  ig::retained::Gizmo3D::snap(float, float) const
+== src/widgets/InputWidgets.cpp (7)
+  CalendarPopup_::onKeyPress(ig::retained::KeyEvent&)
+  CalendarPopup_::onMousePressYear(ig::retained::MouseEvent&)
+  CalendarPopup_::paintYearPicker(ig::retained::PaintContext&, ig::Rect const&)
+  ig::retained::DatePicker::adjust(int, int)
+  ig::retained::DatePicker::formatDate() const
+  ig::retained::DatePicker::onMouseScroll(ig::retained::MouseEvent&)
+  ig::retained::TimePicker::formatTime() const
+== src/widgets/ItemModel.cpp (1)
+  ItemModel.cpp:ig::retained::SortFilterProxyModel::SortFilterProxyModel(ig::retained::AbstractItemModel*)::$_1::operator()() const
+== src/widgets/LayoutWidgets.cpp (4)
+  LayoutWidgets.cpp:ig::retained::BorderLayout::sizeHint() const::$_0::operator()(ig::retained::BorderRegion, float) const
+  LayoutWidgets.cpp:ig::retained::StackLayout::paint(ig::retained::PaintContext&)::$_0::operator()(ig::retained::Widget*, float) const
+  LayoutWidgets.cpp:ig::retained::TabLayout::computeRects(ig::Rect&, ig::Rect&) const::$_0::operator()() const
+  ig::retained::SlidePanel::onMousePress(ig::retained::MouseEvent&)
+== src/widgets/MenuWidgets.cpp (1)
+  MenuWidgets.cpp:ig::retained::Action::setShortcutContext(ig::retained::Action::ShortcutContext, ig::retained::Widget*)::$_0::operator()() const
+== src/widgets/NodeEditor.cpp (3)
+  NodeEditor.cpp:ig::retained::NodeEditor::removeNode(int)::$_0::operator()(ig::retained::Link const&) const
+  ig::retained::NodeEditor::sx(float) const
+  ig::retained::NodeEditor::sy(float) const
+== src/widgets/PlotChart.cpp (6)
+  PlotChart.cpp:ig::retained::(anonymous namespace)::luma(ig::Color const&)
+  ig::retained::PlotAxisLink::remove(ig::retained::PlotChart*)
+  ig::retained::PlotChart::dataExtent(double&, double&) const
+  ig::retained::PlotChart::setStats(ct::Vector<ct::String, ct::HeapAlloc> const&, ct::Vector<ig::retained::PlotStatsColumn, ct::HeapAlloc> const&)
+  ig::retained::PlotChart::setXTickFormatter(ct::Function<ct::String (double, double)>)
+  ig::retained::PlotChart::setYTickFormatter(int, ct::Function<ct::String (double, double)>)
+== src/widgets/Retained.cpp (8)
+  ig::retained::DrawList::addVertex(float, float, ig::Color const&)
+  ig::retained::DrawList::currentClip() const
+  ig::retained::Font::atlasGeneration() const
+  ig::retained::FontAtlas::addFallbackFont(unsigned char const*, int, int)
+  ig::retained::FontAtlas::dynamicGeneration() const
+  ig::retained::SetSolidAlternate(ig::retained::TextureHandle, ig::Vec2)
+  ig::retained::SetWhitePixel(ig::retained::TextureHandle, ig::Vec2)
+  ig::retained::TakeReleasedMeshes(ct::Vector<unsigned long, ct::HeapAlloc>&)
+== src/widgets/ScrollWidgets.cpp (2)
+  ScrollWidgets.cpp:ig::retained::ListWidget::layout()::$_0::operator()(float) const
+  ScrollWidgets.cpp:ig::retained::ScrollView::ScrollView()::$_1::operator()(float) const
+== src/widgets/SideTabBar.cpp (2)
+  ig::retained::SideTabBar::onDragHover(ig::retained::DragPayload const&, float, float)
+  ig::retained::SideTabBar::setPageIcon(int, ig::retained::IconId)
+== src/widgets/StateMachineEditor.cpp (6)
+  StateMachineEditor.cpp:(anonymous namespace)::lightened(ig::Color const&, float)
+  ig::retained::StateMachineEditor::canConnectFrom(int) const
+  ig::retained::StateMachineEditor::isSelected(int) const
+  ig::retained::StateMachineEditor::selectionEmpty() const
+  ig::retained::StateMachineEditor::toggleState(int)
+  ig::retained::StateMachineEditor::transitionAnchor(int, float&, float&) const
+== src/widgets/TextInputWidgets.cpp (7)
+  ig::retained::TextEdit::colToX(ig::retained::PaintContext&, int, int) const
+  ig::retained::TextEdit::computeLineHeight(ig::retained::Font const&) const
+  ig::retained::TextEdit::expandTabsVisible(ct::String const&, int) const
+  ig::retained::TextEdit::hitTest(ig::retained::PaintContext&, float, float) const
+  ig::retained::TextEdit::lineAtVisualRow(int) const
+  ig::retained::TextEdit::xToCol(ig::retained::PaintContext&, int, float) const
+  ig::retained::TextInput::clampCursor()
+== src/widgets/ThumbnailGrid.cpp (4)
+  ig::retained::ThumbnailGrid::acceptsDrop(ig::retained::DragPayload const&)
+  ig::retained::ThumbnailGrid::onDragHover(ig::retained::DragPayload const&, float, float)
+  ig::retained::ThumbnailGrid::onDropReceive(ig::retained::DragPayload const&)
+  ig::retained::ThumbnailGrid::setItemTexture(int, ig::retained::TextureHandle)
+== src/widgets/Timeline.cpp (6)
+  Timeline.cpp:ig::retained::Timeline::paintTracks(ig::retained::PaintContext&, ig::Rect const&)::$_0::operator()(float) const
+  ig::retained::Timeline::LabelInput::onKeyRelease(ig::retained::KeyEvent&)
+  ig::retained::Timeline::acceptsDrop(ig::retained::DragPayload const&)
+  ig::retained::Timeline::clipAtPoint(float, float, int&, int&) const
+  ig::retained::Timeline::onDropReceive(ig::retained::DragPayload const&)
+  ig::retained::Timeline::selectedClip(int&, int&) const
+== src/widgets/ToolBar.cpp (2)
+  ig::retained::ToolBar::setImageGrid(ig::retained::BuImage*, int, int)
+  ig::retained::ToolBar::setItemIcon(int, ig::retained::IconId)
+== src/widgets/TreePropertyColorWidgets.cpp (26)
+  ColorPickerPopup_::ColorPickerPopup_(ig::retained::PropertyGrid*, int)
+  ColorPickerPopup_::ColorPickerPopup_(ig::retained::PropertyGrid*, int)::{lambda(ig::Color const&)#1}::operator()(ig::Color const&) const
+  ColorPickerPopup_::onMouseMove(ig::retained::MouseEvent&)
+  ColorPickerPopup_::onMousePress(ig::retained::MouseEvent&)
+  ColorPickerPopup_::onMouseRelease(ig::retained::MouseEvent&)
+  ColorPickerPopup_::paint(ig::retained::PaintContext&)
+  ColorPickerPopup_::popupContains(float, float) const
+  ColorPickerPopup_::syncPickerRect()
+  ColorPickerPopup_::~ColorPickerPopup_()
+  PropComboPopup_::PropComboPopup_(ig::retained::PropertyGrid*, int)
+  PropComboPopup_::onMouseLeave()
+  PropComboPopup_::onMouseMove(ig::retained::MouseEvent&)
+  PropComboPopup_::onMousePress(ig::retained::MouseEvent&)
+  PropComboPopup_::onMouseScroll(ig::retained::MouseEvent&)
+  PropComboPopup_::paint(ig::retained::PaintContext&)
+  PropComboPopup_::popupContains(float, float) const
+  PropComboPopup_::revealSelected()
+  PropComboPopup_::setScroll(float)
+  ig::retained::PropertyGrid::cancelEdit()
+  ig::retained::PropertyGrid::setComboOptions(int, ct::Vector<ct::String, ct::HeapAlloc> const&, int)
+  ig::retained::PropertyGrid::spinStep(int, int)
+  ig::retained::TreeNode::setDimmed(bool)
+  ig::retained::TreeView::labelPoint(ig::retained::TreeNode const*, float&, float&)
+  ig::retained::TreeView::scrollTo(ig::retained::TreeNode const*)
+  ig::retained::TreeView::setExtraSelection(ct::Vector<ig::retained::TreeNode*, ct::HeapAlloc> const&)
+  ig::retained::TreeView::toggleRect(ig::retained::TreeNode const*, int, ig::Rect&)
+== src/widgets/ViewWidgets.cpp (3)
+  ViewWidgets.cpp:ig::retained::VideoCanvas::boxHit(float, float) const::$_0::operator()(float, float) const
+  ig::retained::ImageView::setTexture(ig::retained::TextureHandle, int, int)
+  ig::retained::PageView::setPage(ig::retained::Widget*, ig::retained::PageView::Transition)
+== src/widgets/Widget.cpp (4)
+  ig::retained::PaintContext::fontClip(float*) const
+  ig::retained::PaintContext::hasClip() const
+  ig::retained::PaintContext::pushClipRoundedRect(ig::Rect const&, float const*)
+  ig::retained::PaintContext::textWidth(char const*) const
+== src/widgets/WidgetApp.cpp (2)
+  WidgetApp.cpp:ig::retained::bounceOut(float)
+  ig::retained::WidgetApp::swapSurface(ig::retained::WidgetApp::Surface&)
+== src/widgets/WidgetSerializer.cpp (7)
+  WidgetSerializer.cpp:alignFromStr(ct::String const&)
+  WidgetSerializer.cpp:alignToStr(ig::retained::Align)
+  WidgetSerializer.cpp:ct::Json jsonArray<float, float>(float const&, float const&)
+  WidgetSerializer.cpp:mainAlignFromStr(ct::String const&)
+  WidgetSerializer.cpp:mainAlignToStr(ig::retained::MainAlign)
+  WidgetSerializer.cpp:textAlignFromStr(ct::String const&)
+  WidgetSerializer.cpp:textAlignToStr(ig::retained::TextAlign)
