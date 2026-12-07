@@ -18,8 +18,13 @@ editor's quad view, not a form grid.
   `maximise(id)`: that pane takes the whole rect; the same gesture, `Esc` or `restore()` goes back to the grid. A
   short animation (about 150 ms) between the two, through the `Animator`, which tests and a theme option switch off.
 - **Swap:** drag a pane's title onto another cell to swap them; the target cell is highlighted while dragging.
-- **Optional splitter lines:** a flag lets the user drag the inner lines of the current layout (uniform rows and
-  columns stay uniform unless dragged); double click on a line resets it.
+- **Draggable separators (an option, `setResizable(bool)` / a flag in the immediate call, off by default):** the
+  inner lines of the current layout can be dragged, with the shared handle code of G1 (`detail/SplitterHandle.hpp`:
+  hit test, cursor, keyboard focus from G2), not a new copy. A line moves every cell it borders (in 1+5 the big cell
+  and its neighbours); dragging the point where two lines cross moves both at once; each cell keeps a minimum size
+  (theme value) and a line stops there. Double click on a line resets it to uniform. The positions are kept per
+  layout as fractions, so a resize of the window keeps the proportions and switching 2x2 -> 4x4 -> 2x2 gets the 2x2
+  lines back. `separatorsChanged` signal.
 - **Focus:** the active pane has a theme border; `Ctrl+1..9` focuses a pane, arrows move between neighbours.
 - **Signals:** `layoutChanged`, `maximisedChanged(id, bool)`, `activeChanged(id)`, `panesSwapped(a, b)`.
 - **Persistent:** `WidgetSerializer` and the window state save the layout, the pane order, the maximised pane and
@@ -29,7 +34,7 @@ editor's quad view, not a form grid.
 ## Tests (`tests/`, both modes)
 Every built-in layout covers the rect exactly for odd sizes (1x1 px up to 4000 px, and sizes not divisible by the
 cell count); switching layouts keeps every pane alive and in place; maximise and restore return the exact rects;
-swap by drag; keyboard focus; save and load; a pane destroyed while maximised returns to the grid; 0 panes and more
+swap by drag; separators: drag, crossing point, minimum size, reset, proportions after a window resize and after a layout round trip, off means not hittable; keyboard focus; save and load; a pane destroyed while maximised returns to the grid; 0 panes and more
 panes than cells; `AllocCounter`: no allocation per frame while idle, dragging or animating; ASan clean; a raster
 test of each layout and of the picker in every theme.
 
