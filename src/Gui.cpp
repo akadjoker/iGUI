@@ -1422,6 +1422,7 @@ void Context::beginFrame(const FrameInfo& frame)
         for (WidgetId id: stale) wheelAreas_.erase(id);
     }
     elapsedSeconds_ += frame.deltaSeconds > 0.0f ? static_cast<double>(frame.deltaSeconds) : 0.0;
+    pointerCursor_ = PointerCursor::Arrow;
     pointer_.wheelX = 0.0f;
     pointer_.wheelY = 0.0f;
     pointer_.wheelControl = false;
@@ -1677,6 +1678,11 @@ const DrawData& Context::endFrame()
 
     currentWindow_ = WindowHandle();
     drawData_ = frameDrawList_.data(frame_.displaySize, frame_.dpiScale);
+    if (pointerCursor_ != appliedPointerCursor_)
+    {
+        appliedPointerCursor_ = pointerCursor_;
+        backend_.setPointerCursor(pointerCursor_);
+    }
     return drawData_;
 }
 
@@ -5499,6 +5505,107 @@ bool Context::splitter(StringView idText, float& value, float minimum, float max
     drawList->addRectFilled(handle,
             hovered || activeWidget_ == id ? theme_.dialogBtnPrimary : theme_.borderColor, clip);
     return changed;
+}
+
+bool Context::splitter(StringView idText, float& value, bool& collapsed, float minimum,
+        float maximum, SplitterAxis axis, const Rect& bounds, float thickness, SplitterSide side)
+{
+    DrawList* drawList = currentDrawList();
+    const Rect area = contentRect(bounds);
+    const bool vertical = axis == SplitterAxis::Vertical;
+    const float extent = vertical ? area.w : area.h;
+    const float length = vertical ? area.h : area.w;
+    if (!currentWindow() || !drawList || !(maximum > minimum && extent > 0.0f &&
+                length > 0.0f && thickness > 0.0f)) return false;
+
+    const Rect clip = contentClip();
+    const WidgetId id = combineIds(makeWidgetId(idText), 0x53504c4954544552ull);
+    const bool first = side == SplitterSide::First;
+    const float edge = first ? 0.0f : extent;
+    const float width = thickness < extent ? thickness : extent;
+    const auto handleAt = [&](float position) {
+        return detail::splitterHandle(area, clamp(position - width * 0.5f, 0.0f, extent - width),
+                width, vertical);
+    };
+
+    SplitterState* state = splitterStates_.find(id);
+    if (!state)
+    {
+        SplitterState initial;
+        initial.openValue = clamp(value, minimum, maximum);
+        initial.collapsed = collapsed;
+        initial.shown = collapsed ? edge : initial.openValue;
+        splitterStates_.put(id, initial);
+        state = splitterStates_.find(id);
+    }
+    if (!state) return false;
+
+    const bool wasCollapsed = state->collapsed;
+    const float wasShown = state->shown;
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    const auto previousHandle = handleAt(wasCollapsed && !state->tween.active ? edge : wasShown);
+    const bool pressed = activeWidget_ == InvalidWidgetId &&
+            itemPressedIn(intersect(previousHandle.rect, clip), left);
+    if (pressed)
+    {
+        activeWidget_ = id;
+        const Vec2 point = pointer_.pressedPosition[left];
+        state->gesture.begin(point, wasShown, previousHandle.hit(point.x, point.y),
+                state->collapsed, doubleClicked_[left]);
+        state->dragRestore = state->openValue;
+    }
+
+    if (activeWidget_ == id)
+    {
+        const Vec2 point = pointer_.released[left] ? pointer_.releasedPosition[left]
+                                                  : pointer_.position;
+        state->gesture.moved = state->gesture.moved || splitterPointerMoved_;
+        const float requested = state->gesture.move(point, vertical);
+        if (state->gesture.moved)
+        {
+            state->tween.active = false;
+            state->collapsed = detail::splitterDragCollapse(requested, extent, minimum,
+                    extent - maximum, first, !first) >= 0;
+            state->openValue = state->collapsed ? state->dragRestore
+                                                : clamp(requested, minimum, maximum);
+        }
+        if (pointer_.released[left])
+        {
+            if (state->gesture.release(point))
+            {
+                state->collapsed = !state->collapsed;
+                state->tween.begin(wasShown, elapsedSeconds_);
+            }
+            activeWidget_ = InvalidWidgetId;
+        }
+    }
+
+    const float duration = theme_.splitAnimationSeconds;
+    const float target = state->collapsed ? edge : clamp(state->openValue, minimum, maximum);
+    state->shown = state->tween.position(target, elapsedSeconds_, duration);
+    state->tween.active = state->tween.running(elapsedSeconds_, duration);
+    const auto handle = handleAt(state->shown);
+    const bool hovered = itemHovered(handle.rect, clip, id);
+    const bool active = activeWidget_ == id;
+    const bool onGrip = hovered &&
+            handle.hit(pointer_.position.x, pointer_.position.y) == detail::SplitterPart::Grip;
+    if (hovered || active)
+    {
+        const auto resize = vertical ? PointerCursor::ResizeHorizontal : PointerCursor::ResizeVertical;
+        pointerCursor_ = onGrip && !(active && state->gesture.moved) ? PointerCursor::Hand : resize;
+    }
+    drawList->addRectFilled(handle.rect,
+            hovered || active ? theme_.dialogBtnPrimary : theme_.borderColor, clip);
+    const Color grip = onGrip ? theme_.splitGripHot : theme_.splitGrip;
+    handle.drawGrip([&](const Vec2& point, float radius) {
+        drawList->addCircleFilled(point, radius, grip, clip, 12);
+    });
+
+    value = state->shown;
+    collapsed = state->collapsed;
+    item_.toggledOpen = collapsed != wasCollapsed;
+    item_.edited = value != wasShown || item_.toggledOpen;
+    return item_.edited;
 }
 
 bool Context::gizmo2D(StringView idText, Transform2D& transform, Gizmo2DMode mode,
@@ -12183,6 +12290,7 @@ WidgetId Context::makeWidgetId(StringView labelText) const
 void Context::consumeEvents()
 {
     pointer_.previousPosition = pointer_.position;
+    const uint32_t left = buttonIndex(PointerButton::Left);
     while (!events_.empty())
     {
         const Event event = events_.front();
@@ -12190,6 +12298,9 @@ void Context::consumeEvents()
         switch (event.type)
         {
             case EventType::PointerMove:
+                if (pointer_.down[left] && (event.position.x != pointer_.position.x ||
+                            event.position.y != pointer_.position.y))
+                    splitterPointerMoved_ = true;
                 pointer_.position = event.position;
                 break;
             case EventType::PointerDown:
@@ -12197,6 +12308,7 @@ void Context::consumeEvents()
                 const uint32_t index = buttonIndex(event.button);
                 pointer_.position = event.position;
                 pointer_.pressedPosition[index] = event.position;
+                if (index == left) splitterPointerMoved_ = false;
                 pointer_.down[index] = true;
                 pointer_.pressed[index] = true;
                 // Os modificadores do clique ficam presos ao clique: é o que a escolha
@@ -12730,6 +12842,7 @@ void Context::clearWidgetState()
     tabBars_.clear();
     tabBarDepth_ = 0;
     tabContentDepth_ = 0;
+    splitterStates_.clear();
     gizmo2DStates_.clear();
     gizmo3DStates_.clear();
     wheelAreas_.clear();

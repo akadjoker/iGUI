@@ -916,14 +916,12 @@ Splitter::Splitter(LayoutDir dir)
 
 void Splitter::setRatio(float r)
 {
-    r = std::max(minRatio_, std::min(maxRatio_, r));
-    if (ratio_ != r)
-    {
-        ratio_ = r;
-        markDirty();
-        WidgetApp::instance().requestLayout();
-        ratioChanged.emit(ratio_);
-    }
+    r = ig::clamp(r, minRatio_, maxRatio_);
+    if (ratio_ == r) return;
+    ratio_ = r;
+    restoreSize_ = -1.0f;
+    invalidateLayout();
+    WidgetApp::instance().emitGone(this, ratioChanged, ratio_);
 }
 
 Widget::Vec2f Splitter::sizeHint() const
@@ -972,221 +970,244 @@ float Splitter::firstSize(float total) const
     return first < 0.0f ? 0.0f : (first > total ? total : first);
 }
 
-void Splitter::layout()
+bool Splitter::isCollapsible(int index) const
 {
-    // We only handle the first two children
-    Widget* first = children_.size() > 0 ? children_[0] : nullptr;
-    Widget* second = children_.size() > 1 ? children_[1] : nullptr;
-    if (!first && !second) return;
+    return index >= 0 && index < 2 && collapsible_[index];
+}
 
-    if (dir_ == LayoutDir::Horizontal)
+void Splitter::setCollapsible(int index, bool enabled)
+{
+    if (index < 0 || index >= 2 || collapsible_[index] == enabled) return;
+    collapsible_[index] = enabled;
+    markDirty();
+    if (!enabled && isCollapsed(index)) changeCollapsed(-1, false);
+}
+
+void Splitter::setCollapsed(int index, bool collapsed)
+{
+    if (!isCollapsible(index) || collapsed == isCollapsed(index)) return;
+    changeCollapsed(collapsed ? index : -1, true);
+}
+
+void Splitter::changeCollapsed(int index, bool animate, bool fromDrag)
+{
+    if (collapsed_ == index) return;
+    const int previous = collapsed_;
+    collapsed_ = index;
+    auto& app = WidgetApp::instance();
+    const float total = (dir_ == LayoutDir::Horizontal ? rect_.w : rect_.h) - handleSize_;
+    const float oldRatio = ratio_;
+    if (index >= 0)
     {
-        float total = rect_.w - handleSize_;
-        float firstW = firstSize(total);
-        float secondW = total > firstW ? total - firstW : 0.0f;
-
-        if (first)
+        const float first = fromDrag ? gesture_.start : first_;
+        restoreSize_ = total > 0.0f ? (index == 0 ? first : total - first) : -1.0f;
+        if (fromDrag)
         {
-            first->setRect({ 0, 0, firstW, rect_.h });
-            first->layout();
-        }
-        if (second)
-        {
-            second->setRect({ firstW + handleSize_, 0, secondW, rect_.h });
-            second->layout();
+            if (previous < 0) ratio_ = dragRatio_;
+            if (restoreSize_ <= 0.0f) restoreSize_ = -1.0f;
         }
     }
     else
     {
-        float total = rect_.h - handleSize_;
-        float firstH = firstSize(total);
-        float secondH = total > firstH ? total - firstH : 0.0f;
-
-        if (first)
+        if (!fromDrag && restoreSize_ >= 0.0f && total > 0.0f)
         {
-            first->setRect({ 0, 0, rect_.w, firstH });
-            first->layout();
+            const float size = restoreSize_ / total;
+            ratio_ = ig::clamp(previous == 0 ? size : 1.0f - size, minRatio_, maxRatio_);
         }
-        if (second)
-        {
-            second->setRect({ 0, firstH + handleSize_, rect_.w, secondH });
-            second->layout();
-        }
+        restoreSize_ = -1.0f;
     }
+
+    tween_.active = false;
+    if (animate && total > 0.0f && Theme::instance().layout.splitAnimationSeconds > 0.0f)
+        tween_.begin(first_ / total, app.clockSeconds());
+    invalidateLayout();
+    if (oldRatio != ratio_ && app.emitGone(this, ratioChanged, ratio_)) return;
+    if (collapsed_ != index) return;
+    if (previous >= 0 && app.emitGone(this, collapsedChanged, previous, false)) return;
+    if (index >= 0 && collapsed_ == index) app.emitGone(this, collapsedChanged, index, true);
+}
+
+bool Splitter::childShown(const Widget* child) const
+{
+    return collapsed_ < 0 || static_cast<size_t>(collapsed_) >= children_.size() ||
+            children_[collapsed_] != child;
+}
+
+void Splitter::layout()
+{
+    const bool vertical = dir_ == LayoutDir::Horizontal;
+    const float available = (vertical ? rect_.w : rect_.h) - handleSize_;
+    const float total = available > 0.0f ? available : 0.0f;
+    first_ = collapsed_ == 0 ? 0.0f : collapsed_ == 1 ? total : firstSize(total);
+    if (total > 0.0f && tween_.active)
+    {
+        const float duration = Theme::instance().layout.splitAnimationSeconds;
+        const double now = WidgetApp::instance().clockSeconds();
+        first_ = total * tween_.position(first_ / total, now, duration);
+        tween_.active = tween_.running(now, duration);
+    }
+
+    for (int i = 0; i < 2 && i < static_cast<int>(children_.size()); ++i)
+    {
+        const float position = i == 0 ? 0.0f : first_ + handleSize_;
+        const float length = i == 0 ? first_ : total - first_;
+        Widget* child = children_[i];
+        child->setRect(vertical ? Rect(position, 0, length, rect_.h)
+                                : Rect(0, position, rect_.w, length));
+        if (length > 0.0f || (!collapsible_[0] && !collapsible_[1])) child->layout();
+    }
+}
+
+ig::detail::SplitterHandle Splitter::handle() const
+{
+    const Rect abs = absoluteRect();
+    return ig::detail::splitterHandle({abs.x, abs.y, abs.w, abs.h}, first_, handleSize_,
+            dir_ == LayoutDir::Horizontal);
 }
 
 void Splitter::paint(PaintContext& ctx)
 {
-    if (!visible_) return;
-    Rect abs = absoluteRect();
-    if (ctx.isClipped(abs)) return;
+    if (!visible_ || ctx.isClipped(absoluteRect())) return;
+    if (tween_.active) WidgetApp::instance().requestRelayout();
 
-    // Paint children
-    for (auto* c: children_) c->paint(ctx);
-
-    // Paint handle (divider bar)
-    const auto& t = Theme::instance();
-    float hx, hy, hw, hh;
-
-    if (dir_ == LayoutDir::Horizontal)
+    const bool enabled = collapsible_[0] || collapsible_[1];
+    for (size_t i = 0; i < children_.size(); ++i)
     {
-        float total = rect_.w - handleSize_;
-        float firstW = firstSize(total);
-        hx = abs.x + firstW;
-        hy = abs.y;
-        hw = handleSize_;
-        hh = abs.h;
+        Widget* child = children_[i];
+        if (enabled && i < 2)
+        {
+            const Rect pane = child->absoluteRect();
+            if (!(pane.w > 0.0f && pane.h > 0.0f)) continue;
+            ctx.pushClip(pane);
+            child->paint(ctx);
+            ctx.popClip();
+        }
+        else
+            child->paint(ctx);
+    }
+
+    const auto h = handle();
+    const auto& colors = Theme::instance().layout;
+    const bool hot = hover_ != ig::detail::SplitterPart::None;
+    ctx.fill.SetColor(dragging_ ? colors.splitHandleDrag : hot ? colors.splitHandleHover
+                                                              : colors.splitHandle);
+
+    if (enabled)
+    {
+        ctx.fillRect(h.rect.x, h.rect.y, h.rect.w, h.rect.h);
+        const Color color = hover_ == ig::detail::SplitterPart::Grip ? colors.splitGripHot
+                                                                    : colors.splitGrip;
+        h.drawGrip([&](const ig::Vec2& point, float radius) {
+            ctx.drawList.addCircleFilled({point.x, point.y}, radius, color, 12);
+        });
     }
     else
     {
-        float total = rect_.h - handleSize_;
-        float firstH = firstSize(total);
-        hx = abs.x;
-        hy = abs.y + firstH;
-        hw = abs.w;
-        hh = handleSize_;
-    }
-
-    // Handle background
-    const LayoutColors& lc = t.layout;
-    Color hc = dragging_ ? lc.splitHandleDrag : handleHovered_ ? lc.splitHandleHover : lc.splitHandle;
-    ctx.fill.SetColor(hc.r, hc.g, hc.b, hc.a);
-    ctx.fill.Rectangle(Math::toInt(hx), Math::toInt(hy), Math::toInt(hw), Math::toInt(hh), true);
-
-    // Center dots/line indicator on the handle
-    Color dc = (dragging_ || handleHovered_) ? lc.splitGripHot : lc.splitGrip;
-    ctx.line.SetColor(dc.r, dc.g, dc.b, dc.a);
-    if (dir_ == LayoutDir::Horizontal)
-    {
-        float cx = hx + hw * 0.5f;
-        float cy = hy + hh * 0.5f;
+        ctx.fill.Rectangle(Math::toInt(h.rect.x), Math::toInt(h.rect.y),
+                Math::toInt(h.rect.w), Math::toInt(h.rect.h), true);
+        const ig::Vec2 center = h.center();
+        ctx.fill.SetColor(dragging_ || hot ? colors.splitGripHot : colors.splitGrip);
         for (int i = -2; i <= 2; ++i)
-        {
-            int dy = Math::toInt(cy + i * 6.0f);
-            ctx.fill.SetColor(dc.r, dc.g, dc.b, dc.a);
-            ctx.fill.Rectangle(Math::toInt(cx - 1), dy, 2, 2, true);
-        }
+            ctx.fillRect(Math::toInt(center.x + (h.vertical ? -1.0f : i * 6.0f)),
+                    Math::toInt(center.y + (h.vertical ? i * 6.0f : -1.0f)), 2, 2);
     }
-    else
-    {
-        float cx = hx + hw * 0.5f;
-        float cy = hy + hh * 0.5f;
-        for (int i = -2; i <= 2; ++i)
-        {
-            int dx = Math::toInt(cx + i * 6.0f);
-            ctx.fill.SetColor(dc.r, dc.g, dc.b, dc.a);
-            ctx.fill.Rectangle(dx, Math::toInt(cy - 1), 2, 2, true);
-        }
-    }
+}
+
+void Splitter::updateHover(float x, float y)
+{
+    const auto part = handle().hit(x, y, collapsible_[0] || collapsible_[1]);
+    if (hover_ != part) markDirty();
+    hover_ = part;
+    const CursorType resize = dir_ == LayoutDir::Horizontal ? CursorType::SizeH : CursorType::SizeV;
+    cursor_ = dragging_ && gesture_.moved ? resize
+            : part == ig::detail::SplitterPart::Grip ? CursorType::Hand
+            : part == ig::detail::SplitterPart::Handle ? resize : CursorType::Arrow;
 }
 
 void Splitter::onMousePress(MouseEvent& e)
 {
-    if (!isEnabledInTree()) return;
-
-    Rect abs = absoluteRect();
-    float localX = e.x - abs.x;
-    float localY = e.y - abs.y;
-
-    // Check if click is on the handle
-    if (dir_ == LayoutDir::Horizontal)
-    {
-        float total = rect_.w - handleSize_;
-        float handleX = firstSize(total);
-        if (localX >= handleX && localX <= handleX + handleSize_)
-        {
-            dragging_ = true;
-            cursor_ = CursorType::SizeH;
-            e.consumed = true;
-        }
-    }
-    else
-    {
-        float total = rect_.h - handleSize_;
-        float handleY = firstSize(total);
-        if (localY >= handleY && localY <= handleY + handleSize_)
-        {
-            dragging_ = true;
-            cursor_ = CursorType::SizeV;
-            e.consumed = true;
-        }
-    }
+    if (e.button != 0 || !isEnabledInTree()) return;
+    const bool enabled = collapsible_[0] || collapsible_[1];
+    const auto part = handle().hit(e.x, e.y, enabled);
+    if (part == ig::detail::SplitterPart::None) return;
+    dragging_ = true;
+    dragRatio_ = ratio_;
+    gesture_.begin({e.x, e.y}, first_, part, collapsed_ >= 0, enabled && e.clickCount == 2);
+    updateHover(e.x, e.y);
+    markDirty();
+    e.consumed = true;
 }
 
 void Splitter::onMouseRelease(MouseEvent& e)
 {
-    if (dragging_)
+    if (e.button != 0 || !dragging_)
     {
-        dragging_ = false;
-        cursor_ = CursorType::Arrow;
-        e.consumed = true;
-        markDirty();
-        return; // don't fire clicked after drag
+        Widget::onMouseRelease(e);
+        return;
     }
-    Widget::onMouseRelease(e);
+    dragging_ = false;
+    updateHover(e.x, e.y);
+    e.consumed = true;
+    markDirty();
+    if (!gesture_.release({e.x, e.y})) return;
+    if (collapsed_ >= 0) changeCollapsed(-1, true);
+    else if (collapsible_[0] || collapsible_[1])
+        changeCollapsed(collapsible_[0] && (!collapsible_[1] || ratio_ <= 0.5f) ? 0 : 1, true);
 }
 
 void Splitter::onMouseMove(MouseEvent& e)
 {
-    Rect abs = absoluteRect();
-
-    // Track whether mouse is specifically over the handle
-    bool onHandle;
-    if (dir_ == LayoutDir::Horizontal)
+    const bool vertical = dir_ == LayoutDir::Horizontal;
+    if (!dragging_)
     {
-        float total = rect_.w - handleSize_;
-        float hx = abs.x + firstSize(total);
-        onHandle = (e.x >= hx && e.x <= hx + handleSize_);
-    }
-    else
-    {
-        float total = rect_.h - handleSize_;
-        float hy = abs.y + firstSize(total);
-        onHandle = (e.y >= hy && e.y <= hy + handleSize_);
-    }
-    if (onHandle != handleHovered_)
-    {
-        handleHovered_ = onHandle;
-        cursor_ = onHandle ? (dir_ == LayoutDir::Horizontal ? CursorType::SizeH : CursorType::SizeV)
-                           : CursorType::Arrow;
-        markDirty();
+        updateHover(e.x, e.y);
+        return;
     }
 
-    if (!dragging_) return;
-
-    // The ratio the pointer asks for, kept where both panes keep their minimum size (when there
-    // is room for both): past that the handle stays at the limit, and so does the ratio.
-    auto dragRatio = [this](float pointer, float total)
-    {
-        float r = pointer / total;
-        if (total >= minSize_ * 2.0f)
-        {
-            const float lo = minSize_ / total, hi = 1.0f - minSize_ / total;
-            r = r < lo ? lo : (r > hi ? hi : r);
-        }
-        return r;
-    };
-    if (dir_ == LayoutDir::Horizontal)
-    {
-        float total = rect_.w - handleSize_;
-        if (total > 0) setRatio(dragRatio(e.x - abs.x, total));
-    }
-    else
-    {
-        float total = rect_.h - handleSize_;
-        if (total > 0) setRatio(dragRatio(e.y - abs.y, total));
-    }
     e.consumed = true;
+    const float total = (vertical ? rect_.w : rect_.h) - handleSize_;
+    const bool enabled = collapsible_[0] || collapsible_[1];
+    float first = gesture_.move({e.x, e.y}, vertical);
+    updateHover(e.x, e.y);
+    if (!(total > 0.0f) || !gesture_.moved) return;
+    if (!enabled)
+    {
+        const Rect abs = absoluteRect();
+        first = vertical ? e.x - abs.x : e.y - abs.y;
+    }
+    const int next = ig::detail::splitterDragCollapse(first, total, minSize_, minSize_,
+            collapsible_[0], collapsible_[1]);
+    if (next >= 0)
+    {
+        changeCollapsed(next, false, true);
+        return;
+    }
+
+    if (total >= 2.0f * minSize_) first = ig::clamp(first, minSize_, total - minSize_);
+    auto& app = WidgetApp::instance();
+    const float ratio = ig::clamp(first / total, minRatio_, maxRatio_);
+    if (collapsed_ >= 0)
+    {
+        const auto seen = app.deletions();
+        changeCollapsed(-1, false, true);
+        if (!app.hasGone(this, seen) && collapsed_ < 0) setRatio(ratio);
+    }
+    else
+    {
+        if (tween_.active)
+        {
+            tween_.active = false;
+            invalidateLayout();
+        }
+        setRatio(ratio);
+    }
 }
 
 void Splitter::onMouseLeave()
 {
-    if (handleHovered_)
-    {
-        handleHovered_ = false;
-        markDirty();
-    }
+    hover_ = ig::detail::SplitterPart::None;
     cursor_ = CursorType::Arrow;
+    markDirty();
     Widget::onMouseLeave();
 }
 

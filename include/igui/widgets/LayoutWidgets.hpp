@@ -5,6 +5,7 @@
 #include "Widget.hpp"
 #include "WidgetApp.hpp"
 #include <ct/function.hpp>
+#include <igui/detail/SplitterHandle.hpp>
 #include <igui/widgets/String.hpp>
 
 
@@ -655,8 +656,9 @@ public:
     /// @brief Set divider thickness in pixels.
     void setHandleSize(float s)
     {
+        if (handleSize_ == s) return;
         handleSize_ = s;
-        markDirty();
+        invalidateLayout();
     }
     /// @brief Get divider thickness.
     float handleSize() const
@@ -664,10 +666,12 @@ public:
         return handleSize_;
     }
 
-    /// @brief Set minimum panel size to prevent collapse.
+    /// @brief Set the open minimum width or height of each pane.
     void setMinSize(float s)
     {
+        if (minSize_ == s) return;
         minSize_ = s;
+        invalidateLayout();
     }
     /// @brief Get minimum panel size.
     float minSize() const
@@ -675,10 +679,19 @@ public:
         return minSize_;
     }
 
+    // The first pane is index 0 and the second is index 1.
+    void setCollapsible(int index, bool enabled);
+    bool isCollapsible(int index) const;
+    void setCollapsed(int index, bool collapsed);
+    bool isCollapsed(int index) const { return index >= 0 && collapsed_ == index; }
+
+    Signal<int, bool> collapsedChanged;
+
     /// @brief Emitted when the ratio changes.
     Signal<float> ratioChanged;
 
     void layout() override;
+    bool childShown(const Widget* child) const override;
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
@@ -687,16 +700,28 @@ public:
     void onMouseLeave() override;
 
 private:
+    friend class WidgetSerializer;
+
     LayoutDir dir_;
     float ratio_ = 0.5f;
     float minRatio_ = 0.0f;
     float maxRatio_ = 1.0f;
     float handleSize_ = 5.0f;
     float minSize_ = 30.0f;
+    bool collapsible_[2] = {};
+    int collapsed_ = -1;
     bool dragging_ = false;
-    bool handleHovered_ = false;
+    ig::detail::SplitterPart hover_ = ig::detail::SplitterPart::None;
+    ig::detail::SplitterGesture gesture_;
+    ig::detail::SplitterTween tween_;
+    float restoreSize_ = -1.0f;
+    float dragRatio_ = 0.5f;
+    float first_ = 0.0f;
 
     float firstSize(float total) const;
+    ig::detail::SplitterHandle handle() const;
+    void updateHover(float x, float y);
+    void changeCollapsed(int index, bool animate, bool fromDrag = false);
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

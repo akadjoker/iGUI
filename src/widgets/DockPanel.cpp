@@ -2,6 +2,7 @@
 #include "WidgetApp.hpp"
 
 #include <cstdlib>
+#include <float.h>
 
 using namespace ig::retained;
 
@@ -57,6 +58,13 @@ DockPanel::~DockPanel()
 void DockPanel::freeNode(DockNode* n)
 {
     if (!n) return;
+    if (splitDrag_.node == n) splitDrag_ = {};
+    if (hoveredSplit_ == n)
+    {
+        hoveredSplit_ = nullptr;
+        hoverSplitPart_ = ig::detail::SplitterPart::None;
+        cursor_ = CursorType::Arrow;
+    }
     freeNode(n->first);
     freeNode(n->second);
     delete n;
@@ -123,6 +131,7 @@ void DockPanel::splitOff(const String& tabName, DockSide side, float ratio)
     bool firstIsNew = (side == DockSide::Left || side == DockSide::Top);
     bool horizontal = (side == DockSide::Left || side == DockSide::Right);
     split->splitDir = horizontal ? LayoutDir::Horizontal : LayoutDir::Vertical;
+    split->outer = firstIsNew ? 0 : 1;
 
     if (firstIsNew)
     {
@@ -147,6 +156,72 @@ void DockPanel::splitOff(const String& tabName, DockSide side, float ratio)
         if (slot) *slot = split;
     }
     markDirty();
+}
+
+DockNode* DockPanel::collapseNode(DockNode* node, const String& name) const
+{
+    if (!node || !node->isSplit) return nullptr;
+    if (DockNode* split = collapseNode(node->first, name)) return split;
+    if (DockNode* split = collapseNode(node->second, name)) return split;
+    DockNode* outer = node->outer == 0 ? node->first : node->second;
+    return outer && outer->findTab(name) ? node : nullptr;
+}
+
+void DockPanel::setCollapsible(const String& name, bool enabled)
+{
+    DockNode* split = collapseNode(root_, name);
+    if (!split || split->collapsible == enabled) return;
+    split->collapsible = enabled;
+    markDirty();
+    if (!enabled && split->collapsed) changeCollapsed(split, false, false);
+}
+
+bool DockPanel::isCollapsible(const String& name) const
+{
+    const DockNode* split = collapseNode(root_, name);
+    return split && split->collapsible;
+}
+
+void DockPanel::setCollapsed(const String& name, bool collapsed)
+{
+    DockNode* split = collapseNode(root_, name);
+    if (split && split->collapsible) changeCollapsed(split, collapsed, true);
+}
+
+bool DockPanel::isCollapsed(const String& name) const
+{
+    const DockNode* split = collapseNode(root_, name);
+    return split && split->collapsed;
+}
+
+void DockPanel::changeCollapsed(DockNode* node, bool collapsed, bool animate, bool fromDrag)
+{
+    if (node->collapsed == collapsed) return;
+    node->collapsed = collapsed;
+    node->tween.active = false;
+    auto& app = WidgetApp::instance();
+    const bool vertical = node->splitDir == LayoutDir::Horizontal;
+    const float total = (vertical ? node->rect.w : node->rect.h) - handleW_;
+    const float first = vertical ? node->first->rect.w : node->first->rect.h;
+    if (collapsed)
+    {
+        const float open = fromDrag ? splitDrag_.gesture.start : first;
+        const float size = node->outer == 0 ? open : total - open;
+        node->restoreSize = total > 0.0f && size > 0.0f ? size : -1.0f;
+    }
+    else
+    {
+        if (!fromDrag && node->restoreSize >= 0.0f && total > 0.0f)
+        {
+            const float size = node->restoreSize / total;
+            node->ratio = ig::clamp(node->outer == 0 ? size : 1.0f - size, 0.0f, 1.0f);
+        }
+        node->restoreSize = -1.0f;
+    }
+    if (animate && total > 0.0f && Theme::instance().layout.splitAnimationSeconds > 0.0f)
+        node->tween.begin(first / total, app.clockSeconds());
+    invalidateLayout();
+    app.emitGone(this, collapsedChanged, node->outer, collapsed);
 }
 
 void DockPanel::closePanel(const String& nameRef)
@@ -285,6 +360,18 @@ void saveNode(const DockNode* n, String& out)
     {
         out.push_back(n->splitDir == LayoutDir::Horizontal ? 'H' : 'V');
         out.append(String::number((long long) (n->ratio * 1000.f + 0.5f)));
+        if (n->collapsible)
+        {
+            out.push_back(n->collapsed ? '-' : '+');
+            out.push_back(n->outer == 0 ? '0' : '1');
+            out.push_back(':');
+            out.append(String::number_shortest(n->ratio));
+            if (n->restoreSize >= 0.0f)
+            {
+                out.push_back(':');
+                out.append(String::number_shortest(n->restoreSize));
+            }
+        }
         out.push_back('[');
         saveNode(n->first, out);
         out.push_back('|');
@@ -310,11 +397,13 @@ void saveNode(const DockNode* n, String& out)
 struct LayoutParser
 {
     const char* p;
+    const char* limit;
     ct::Vector<DockNode::Tab>& pool;
     bool ok = true;
 
-    LayoutParser(const char* text, ct::Vector<DockNode::Tab>& tabs)
-            : p(text),
+    LayoutParser(const String& text, ct::Vector<DockNode::Tab>& tabs)
+            : p(text.c_str()),
+              limit(p + text.size()),
               pool(tabs)
     {
     }
@@ -334,13 +423,54 @@ struct LayoutParser
         n->splitDir = *p++ == 'H' ? LayoutDir::Horizontal : LayoutDir::Vertical;
         char* end = nullptr;
         long permille = std::strtol(p, &end, 10);
-        if (end == p || permille < 0 || permille > 1000 || *end != '[')
+        if (end == p || permille < 0 || permille > 1000)
         {
             ok = false;
             return n;
         }
-        n->ratio = (float) permille / 1000.f;
-        p = end + 1;
+        n->ratio = static_cast<float>(permille) / 1000.0f;
+        n->outer = permille <= 500 ? 0 : 1;
+        p = end;
+        if (*p == '+' || *p == '-')
+        {
+            n->collapsible = true;
+            n->collapsed = *p++ == '-';
+            if ((*p != '0' && *p != '1') || p[1] != ':')
+            {
+                ok = false;
+                return n;
+            }
+            n->outer = *p - '0';
+            p += 2;
+            float ratio = 0.0f;
+            const char* numberEnd = ct::parse_float(p, limit, ratio);
+            if (numberEnd == p || !(ratio >= 0.0f && ratio <= 1.0f))
+            {
+                ok = false;
+                return n;
+            }
+            n->ratio = ratio;
+            p = numberEnd;
+            if (n->collapsed && *p == ':')
+            {
+                float size = 0.0f;
+                ++p;
+                numberEnd = ct::parse_float(p, limit, size);
+                if (numberEnd == p || !(size >= 0.0f && size <= FLT_MAX))
+                {
+                    ok = false;
+                    return n;
+                }
+                n->restoreSize = size;
+                p = numberEnd;
+            }
+        }
+        if (*p != '[')
+        {
+            ok = false;
+            return n;
+        }
+        ++p;
         n->first = parse();
         if (!ok || *p != '|')
         {
@@ -417,19 +547,6 @@ DockNode* firstLeaf(DockNode* n)
     return n;
 }
 
-void showCurrentTabs(DockNode* n)
-{
-    if (!n) return;
-    if (n->isSplit)
-    {
-        showCurrentTabs(n->first);
-        showCurrentTabs(n->second);
-        return;
-    }
-    for (int i = 0; i < (int) n->tabs.size(); ++i)
-        n->tabs[i].content->setVisible(i == n->currentTab);
-}
-
 } // namespace
 
 String DockPanel::saveLayout() const
@@ -446,7 +563,7 @@ bool DockPanel::restoreLayout(const String& text)
     collectTabs(root_, pool);
     for (const auto& t: hidden_) pool.push_back(t);
 
-    LayoutParser parser(text.c_str(), pool);
+    LayoutParser parser(text, pool);
     DockNode* tree = parser.parse();
     if (!parser.ok || !tree || *parser.p != '\0')
     {
@@ -462,8 +579,8 @@ bool DockPanel::restoreLayout(const String& text)
 
     freeNode(root_);
     root_ = tree;
-    showCurrentTabs(root_);
-    markDirty();
+    layout();
+    invalidateLayout();
     return true;
 }
 
@@ -494,25 +611,21 @@ void DockPanel::pruneNode(DockNode*& slot)
 
     if (emptyFirst && emptySecond)
     {
-        freeNode(slot->first);
-        freeNode(slot->second);
-        slot->isSplit = false;
-        slot->first = slot->second = nullptr;
+        freeNode(slot);
+        slot = new DockNode();
     }
     else if (emptyFirst)
     {
         DockNode* keep = slot->second;
         slot->second = nullptr;
-        freeNode(slot->first);
-        delete slot;
+        freeNode(slot);
         slot = keep;
     }
     else if (emptySecond)
     {
         DockNode* keep = slot->first;
         slot->first = nullptr;
-        freeNode(slot->second);
-        delete slot;
+        freeNode(slot);
         slot = keep;
     }
 }
@@ -536,21 +649,17 @@ void DockPanel::layoutNode(DockNode* node, const Rect& r)
 
     if (node->isSplit)
     {
-        Rect rFirst = r, rSecond = r;
-        if (node->splitDir == LayoutDir::Horizontal)
-        {
-            float w1 = (r.w - handleW_) * node->ratio;
-            rFirst.w = w1;
-            rSecond.x = r.x + w1 + handleW_;
-            rSecond.w = r.w - w1 - handleW_;
-        }
-        else
-        {
-            float h1 = (r.h - handleW_) * node->ratio;
-            rFirst.h = h1;
-            rSecond.y = r.y + h1 + handleW_;
-            rSecond.h = r.h - h1 - handleW_;
-        }
+        const bool vertical = node->splitDir == LayoutDir::Horizontal;
+        const float available = (vertical ? r.w : r.h) - handleW_;
+        const float total = available > 0.0f ? available : 0.0f;
+        const float target = node->collapsed ? static_cast<float>(node->outer) : node->ratio;
+        const float seconds = Theme::instance().layout.splitAnimationSeconds;
+        const double now = WidgetApp::instance().clockSeconds();
+        const float first = total * node->tween.position(target, now, seconds);
+        node->tween.active = node->tween.running(now, seconds);
+        const Rect rFirst = vertical ? Rect(r.x, r.y, first, r.h) : Rect(r.x, r.y, r.w, first);
+        const Rect rSecond = vertical ? Rect(r.x + first + handleW_, r.y, total - first, r.h)
+                                      : Rect(r.x, r.y + first + handleW_, r.w, total - first);
         layoutNode(node->first, rFirst);
         layoutNode(node->second, rSecond);
         return;
@@ -560,16 +669,12 @@ void DockPanel::layoutNode(DockNode* node, const Rect& r)
     for (int i = 0; i < (int) node->tabs.size(); ++i)
     {
         Widget* w = node->tabs[i].content;
-        bool active = (i == node->currentTab);
-        w->setVisible(active);
-        if (active)
-        {
-            Rect contentR = r;
-            contentR.y += tabBarH_;
-            contentR.h -= tabBarH_;
-            w->setRect(contentR);
-            w->layout();
-        }
+        const bool active = i == node->currentTab;
+        const float contentHeight = r.h > tabBarH_ ? r.h - tabBarH_ : 0.0f;
+        const bool shown = active && r.w > 0.0f && contentHeight > 0.0f;
+        w->setVisible(shown);
+        if (active) w->setRect({r.x, r.y + tabBarH_, r.w, contentHeight});
+        if (shown) w->layout();
     }
 }
 
@@ -605,28 +710,41 @@ void DockPanel::paint(PaintContext& ctx)
 
 void DockPanel::paintNode(DockNode* node, PaintContext& ctx)
 {
-    if (!node) return;
+    if (!node || !(node->rect.w > 0.0f && node->rect.h > 0.0f)) return;
     Rect sr = toScreen(node->rect);
-    const DockColors& dc = Theme::instance().dock;
+    const auto& theme = Theme::instance();
+    const DockColors& dc = theme.dock;
 
     if (node->isSplit)
     {
-        // Splitter handle
-        bool hovered = (hoveredSplit_ == node || (splitDrag_.active && splitDrag_.node == node));
-        Color hc = hovered ? dc.handleHover : dc.handle;
-        ctx.fill.SetColor(hc);
-        if (node->splitDir == LayoutDir::Horizontal)
+        if (node->tween.active) WidgetApp::instance().requestRelayout();
+
+        const bool hot = hoveredSplit_ == node || (splitDrag_.active && splitDrag_.node == node);
+        const auto h = splitHandle(node, sr.x - node->rect.x, sr.y - node->rect.y);
+        ctx.fill.SetColor(hot ? dc.handleHover : dc.handle);
+        ctx.fillRect(h.rect.x, h.rect.y, h.rect.w, h.rect.h);
+
+        if (node->collapsible)
         {
-            Rect f = toScreen(node->first->rect);
-            ctx.fillRect(f.x + f.w, sr.y, handleW_, sr.h);
+            const Color color = hoveredSplit_ == node && hoverSplitPart_ == ig::detail::SplitterPart::Grip
+                    ? theme.layout.splitGripHot : theme.layout.splitGrip;
+            h.drawGrip([&](const ig::Vec2& point, float radius) {
+                ctx.drawList.addCircleFilled({point.x, point.y}, radius, color, 12);
+            });
         }
-        else
+        DockNode* children[] = {node->first, node->second};
+        for (DockNode* child: children)
         {
-            Rect f = toScreen(node->first->rect);
-            ctx.fillRect(sr.x, f.y + f.h, sr.w, handleW_);
+            if (!node->collapsible)
+            {
+                paintNode(child, ctx);
+                continue;
+            }
+            if (!(child->rect.w > 0.0f && child->rect.h > 0.0f)) continue;
+            ctx.pushClip(toScreen(child->rect));
+            paintNode(child, ctx);
+            ctx.popClip();
         }
-        paintNode(node->first, ctx);
-        paintNode(node->second, ctx);
         return;
     }
 
@@ -853,25 +971,37 @@ DockNode* DockPanel::hitSplitter(float sx, float sy) const
     return hitSplitterImpl(root_, abs.x, abs.y, sx, sy);
 }
 
+ig::detail::SplitterHandle DockPanel::splitHandle(const DockNode* node, float ox, float oy) const
+{
+    const bool vertical = node->splitDir == LayoutDir::Horizontal;
+    const Rect& r = node->rect;
+    const float first = vertical ? node->first->rect.w : node->first->rect.h;
+    return ig::detail::splitterHandle({ox + r.x, oy + r.y, r.w, r.h}, first, handleW_, vertical);
+}
+
 DockNode* DockPanel::hitSplitterImpl(DockNode* n, float ox, float oy, float sx, float sy) const
 {
-    if (!n || !n->isSplit) return nullptr;
-    if (n->splitDir == LayoutDir::Horizontal)
-    {
-        Rect f = { ox + n->first->rect.x, oy + n->first->rect.y, n->first->rect.w,
-            n->first->rect.h };
-        Rect handle = { f.x + f.w, oy + n->rect.y, handleW_, n->rect.h };
-        if (handle.contains(sx, sy)) return n;
-    }
-    else
-    {
-        Rect f = { ox + n->first->rect.x, oy + n->first->rect.y, n->first->rect.w,
-            n->first->rect.h };
-        Rect handle = { ox + n->rect.x, f.y + f.h, n->rect.w, handleW_ };
-        if (handle.contains(sx, sy)) return n;
-    }
+    if (!n || !n->isSplit || !n->rect.contains(sx - ox, sy - oy)) return nullptr;
+    if (splitHandle(n, ox, oy).hit(sx, sy, n->collapsible) != ig::detail::SplitterPart::None)
+        return n;
     DockNode* r = hitSplitterImpl(n->first, ox, oy, sx, sy);
     return r ? r : hitSplitterImpl(n->second, ox, oy, sx, sy);
+}
+
+void DockPanel::updateSplitHover(float x, float y)
+{
+    DockNode* node = hitSplitter(x, y);
+    const Rect abs = absoluteRect();
+    const auto part = node ? splitHandle(node, abs.x, abs.y).hit(x, y, node->collapsible)
+                           : ig::detail::SplitterPart::None;
+    if (node != hoveredSplit_ || part != hoverSplitPart_) markDirty();
+    hoveredSplit_ = node;
+    hoverSplitPart_ = part;
+    if (splitDrag_.active && splitDrag_.gesture.moved) node = splitDrag_.node;
+    const bool resizing = splitDrag_.active && splitDrag_.gesture.moved;
+    cursor_ = !node ? CursorType::Arrow
+            : part == ig::detail::SplitterPart::Grip && !resizing ? CursorType::Hand
+            : node->splitDir == LayoutDir::Horizontal ? CursorType::SizeH : CursorType::SizeV;
 }
 
 DockSide DockPanel::computeDropZone(DockNode* leaf, float ox, float oy, float sx, float sy) const
@@ -918,10 +1048,17 @@ void DockPanel::onMousePress(MouseEvent& e)
     DockNode* spl = hitSplitter(e.x, e.y);
     if (spl)
     {
+        if (!isEnabledInTree()) return;
+        if (splitDrag_.node != spl) splitDrag_ = {};
         splitDrag_.active = true;
         splitDrag_.node = spl;
-        splitDrag_.startRatio = spl->ratio;
-        splitDrag_.startMouse = (spl->splitDir == LayoutDir::Horizontal) ? e.x : e.y;
+        splitDrag_.restoreRatio = spl->ratio;
+        const auto h = splitHandle(spl, ox, oy);
+        const float first = h.vertical ? spl->first->rect.w : spl->first->rect.h;
+        splitDrag_.gesture.begin({e.x, e.y}, first, h.hit(e.x, e.y, spl->collapsible),
+                spl->collapsed, spl->collapsible && e.clickCount == 2);
+        updateSplitHover(e.x, e.y);
+        markDirty();
         e.consumed = true;
         return;
     }
@@ -971,8 +1108,15 @@ void DockPanel::onMouseRelease(MouseEvent& e)
 {
     if (splitDrag_.active)
     {
+        if (e.button != 0) return;
+        DockNode* node = splitDrag_.node;
         splitDrag_.active = false;
+        updateSplitHover(e.x, e.y);
         markDirty();
+        e.consumed = true;
+        if (splitDrag_.gesture.release({e.x, e.y}) && node->collapsible)
+            changeCollapsed(node, !node->collapsed, true);
+        return;
     }
 
     if (drag_.active)
@@ -993,18 +1137,24 @@ void DockPanel::onMouseMove(MouseEvent& e)
     if (splitDrag_.active)
     {
         DockNode* n = splitDrag_.node;
-        float total = (n->splitDir == LayoutDir::Horizontal) ? n->rect.w - handleW_
-                                                             : n->rect.h - handleW_;
-        if (total <= 0) return;
-        float delta = ((n->splitDir == LayoutDir::Horizontal) ? e.x : e.y) - splitDrag_.startMouse;
-        float newRatio = splitDrag_.startRatio + delta / total;
-        n->ratio = std::max(0.05f, std::min(0.95f, newRatio));
-        markDirty();
-        layout();
+        const bool vertical = n->splitDir == LayoutDir::Horizontal;
+        const float total = (vertical ? n->rect.w : n->rect.h) - handleW_;
+        const float first = splitDrag_.gesture.move({e.x, e.y}, vertical);
+        updateSplitHover(e.x, e.y);
+        e.consumed = true;
+        if (!(total > 0.0f) || !splitDrag_.gesture.moved) return;
+
+        const float minimum = total * 0.05f;
+        const bool collapse = ig::detail::splitterDragCollapse(first, total, minimum, minimum,
+                n->collapsible && n->outer == 0, n->collapsible && n->outer == 1) >= 0;
+        n->ratio = collapse ? splitDrag_.restoreRatio : ig::clamp(first / total, 0.05f, 0.95f);
+        n->tween.active = false;
+        invalidateLayout();
+        changeCollapsed(n, collapse, false, true);
         return;
     }
 
-    hoveredSplit_ = hitSplitter(e.x, e.y);
+    updateSplitHover(e.x, e.y);
 
     {
         DockNode* leaf = drag_.active ? nullptr : hitLeaf(e.x, e.y);
@@ -1051,6 +1201,8 @@ void DockPanel::onMouseMove(MouseEvent& e)
 void DockPanel::onMouseLeave()
 {
     hoveredSplit_ = nullptr;
+    hoverSplitPart_ = ig::detail::SplitterPart::None;
+    cursor_ = CursorType::Arrow;
     hoverCloseNode_ = nullptr;
     hoverCloseIdx_ = -1;
     dropValid_ = false;
@@ -1127,6 +1279,7 @@ void DockPanel::performDrop()
         DockNode* split = new DockNode();
         split->isSplit = true;
         split->splitDir = horiz ? LayoutDir::Horizontal : LayoutDir::Vertical;
+        split->outer = firstIsNew ? 0 : 1;
 
         if (firstIsNew)
         {

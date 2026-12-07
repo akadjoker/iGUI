@@ -380,6 +380,18 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
     return true;
 }
 
+void Backend::setPointerCursor(PointerCursor cursor)
+{
+    if (!::IsWindowReady()) return;
+    switch (cursor)
+    {
+        case PointerCursor::Hand: ::SetMouseCursor(MOUSE_CURSOR_POINTING_HAND); break;
+        case PointerCursor::ResizeHorizontal: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_EW); break;
+        case PointerCursor::ResizeVertical: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_NS); break;
+        case PointerCursor::Arrow: ::SetMouseCursor(MOUSE_CURSOR_ARROW); break;
+    }
+}
+
 bool Backend::render(const DrawData& data)
 {
     if (!::IsWindowReady()) return false;

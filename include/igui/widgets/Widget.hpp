@@ -688,6 +688,12 @@ public:
         return true;
     }
 
+    /// @brief Whether this child participates in pointer and keyboard input.
+    virtual bool childShown(const Widget*) const
+    {
+        return true;
+    }
+
     // ── Visibility / Enabled ──────────────────────────────────────────────
     /// @brief Set widget visibility.
     void setVisible(bool v)

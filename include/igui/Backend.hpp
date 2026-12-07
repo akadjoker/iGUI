@@ -5,6 +5,14 @@
 namespace ig
 {
 
+enum class PointerCursor : uint8_t
+{
+    Arrow,
+    Hand,
+    ResizeHorizontal,
+    ResizeVertical
+};
+
 struct TextMetrics
 {
     float width;
@@ -32,6 +40,7 @@ public:
             float dpiScale) = 0;
     // Each command clip is in logical display coordinates and must be honoured.
     virtual bool render(const DrawData& data) = 0;
+    virtual void setPointerCursor(PointerCursor) {}
 
     // Platform clipboard hooks. Backends that cannot access a native clipboard
     // can keep the defaults; text input will simply ignore those requests.

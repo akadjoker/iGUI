@@ -499,6 +499,13 @@ json WidgetSerializer::save(const Widget* root)
         j["ratio"] = w->ratio();
         j["handleSize"] = w->handleSize();
         j["minSize"] = w->minSize();
+        if (w->isCollapsible(0)) j["firstCollapsible"] = true;
+        if (w->isCollapsible(1)) j["secondCollapsible"] = true;
+        if (w->isCollapsed(0) || w->isCollapsed(1))
+        {
+            j["collapsed"] = w->isCollapsed(0) ? 0 : 1;
+            if (w->restoreSize_ >= 0.0f) j["restoreSize"] = w->restoreSize_;
+        }
     }
     else if (type == "BorderLayout")
     {
@@ -970,6 +977,15 @@ void WidgetSerializer::registerBuiltinTypes()
                 if (j.contains("ratio")) w->setRatio(jsonValue<float>(j["ratio"]));
                 if (j.contains("handleSize")) w->setHandleSize(jsonValue<float>(j["handleSize"]));
                 if (j.contains("minSize")) w->setMinSize(jsonValue<float>(j["minSize"]));
+                if (j.contains("firstCollapsible"))
+                    w->setCollapsible(0, jsonValue<bool>(j["firstCollapsible"]));
+                if (j.contains("secondCollapsible"))
+                    w->setCollapsible(1, jsonValue<bool>(j["secondCollapsible"]));
+                if (j.contains("collapsed"))
+                {
+                    w->setCollapsed(jsonValue<int>(j["collapsed"]), true);
+                    if (j.contains("restoreSize")) w->restoreSize_ = jsonValue<float>(j["restoreSize"]);
+                }
                 return w;
             });
 
