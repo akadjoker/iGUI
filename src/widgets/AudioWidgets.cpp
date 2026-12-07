@@ -59,8 +59,8 @@ inline void strokeArcBand(ig::retained::DrawList& list, float cx, float cy, floa
         float startAngle, float sweepAngle, float fromTurn, float toTurn, const Color& color,
         float thickness)
 {
-    if (toTurn <= fromTurn) return;
-    const float span = toTurn - fromTurn;
+    if (!(toTurn > fromTurn) || !std::isfinite(toTurn) || !std::isfinite(fromTurn)) return;
+    const float span = std::min(toTurn - fromTurn, 64.0f);
     const int steps = std::max(2, static_cast<int>(std::ceil(span * 48.0f)));
     for (int i = 0; i <= steps; ++i)
     {
@@ -1371,6 +1371,7 @@ void PianoRoll::addNote(int pitch, float start, float length)
 {
     // a note with a start or a length that is not a number would be a rectangle that is not a number
     if (Math::isNaN(start) || Math::isNaN(length)) return;
+    pitch = std::clamp(pitch, -65536, 65536); // (far beyond any keyboard, and the row arithmetic below stays in the int)
     notes_.push_back({ pitch, Math::sane(start, 0.0f, -kMaxBeat, kMaxBeat), Math::sane(length, 0.01f, 0.01f, kMaxBeat) });
     markDirty();
 }
@@ -1467,7 +1468,7 @@ float PianoRoll::pitchToY(int pitch) const
 // (absoluteRect) every time it is asked, which is once for each row, line and note if each of them calls the one-argument form.
 float PianoRoll::pitchToY(int pitch, const Rect& ga) const
 {
-    return ga.y + (pitchHi_ - 1 - pitch) * rowH_;
+    return ga.y + static_cast<float>(pitchHi_ - 1 - std::clamp(pitch, -65536, 65536)) * rowH_;
 }
 
 int PianoRoll::yToPitch(float y) const

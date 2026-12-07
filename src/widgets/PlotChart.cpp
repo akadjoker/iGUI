@@ -1286,6 +1286,9 @@ bool PlotChart::Impl::setX(double a, double b, bool byUser)
         a = b;
         b = t;
     }
+    // far beyond any time or value, and where a double still tells two neighbours apart
+    a = a < -1.0e15 ? -1.0e15 : (a > 1.0e15 ? 1.0e15 : a);
+    b = b < -1.0e15 ? -1.0e15 : (b > 1.0e15 ? 1.0e15 : b);
     // the shortest and the longest view: a nanosecond, and twenty times what the data covers
     double lo, hi;
     extentOrData(lo, hi);
@@ -1303,6 +1306,7 @@ bool PlotChart::Impl::setX(double a, double b, bool byUser)
         a = mid - maxWidth * 0.5;
         b = mid + maxWidth * 0.5;
     }
+    if (!(b > a)) return false; // (at this distance from zero a double cannot hold a view that short: it stays where it was)
     viewTouched = true;
     if (a == x0 && b == x1) return false;
     x0 = a;

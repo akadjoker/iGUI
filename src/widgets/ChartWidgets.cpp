@@ -333,11 +333,13 @@ HistogramWidget::HistogramWidget()
 
 void HistogramWidget::setData(const ct::Vector<float>& values)
 {
-    rawData_ = values;
-    if (autoRange_ && !values.empty())
+    rawData_.clear(); // (a value that is not a number or not finite is not a sample)
+    for (float v: values)
+        if (std::isfinite(v)) rawData_.push_back(v);
+    if (autoRange_ && !rawData_.empty())
     {
-        rangeMin_ = *std::min_element(values.begin(), values.end());
-        rangeMax_ = *std::max_element(values.begin(), values.end());
+        rangeMin_ = *std::min_element(rawData_.begin(), rawData_.end());
+        rangeMax_ = *std::max_element(rawData_.begin(), rawData_.end());
         if (rangeMax_ <= rangeMin_) rangeMax_ = rangeMin_ + 1.0f;
     }
     computeStats();
@@ -348,8 +350,11 @@ void HistogramWidget::setData(const ct::Vector<float>& values)
 void HistogramWidget::setBins(const ct::Vector<float>& bins, float rangeMin, float rangeMax)
 {
     bins_ = bins;
-    rangeMin_ = rangeMin;
-    rangeMax_ = rangeMax;
+    if (std::isfinite(rangeMin) && std::isfinite(rangeMax))
+    {
+        rangeMin_ = rangeMin;
+        rangeMax_ = rangeMax;
+    }
     rawData_.clear();
     markDirty();
 }
@@ -363,7 +368,7 @@ void HistogramWidget::clearData()
 
 void HistogramWidget::setBinCount(int n)
 {
-    binCount_ = std::max(1, n);
+    binCount_ = std::clamp(n, 1, 65536);
     recomputeBins();
     markDirty();
 }
@@ -387,12 +392,12 @@ void HistogramWidget::recomputeBins()
 {
     bins_.assign(binCount_, 0.0f);
     if (rawData_.empty() || binCount_ <= 0) return;
-    float span = rangeMax_ - rangeMin_;
-    if (span < 1e-9f) return;
+    const double span = static_cast<double>(rangeMax_) - static_cast<double>(rangeMin_);
+    if (!(span >= 1e-9)) return;
     for (float v: rawData_)
     {
-        int idx = static_cast<int>((v - rangeMin_) / span * binCount_);
-        idx = std::clamp(idx, 0, binCount_ - 1);
+        const double t = (static_cast<double>(v) - static_cast<double>(rangeMin_)) / span * binCount_;
+        const int idx = !(t >= 0.0) ? 0 : (t >= binCount_ - 1 ? binCount_ - 1 : static_cast<int>(t));
         bins_[idx] += 1.0f;
     }
 }

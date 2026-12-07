@@ -594,6 +594,49 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_options(igui_g3_lifetimes_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
         add_test(NAME igui_g3_lifetimes COMMAND igui_g3_lifetimes_tests 300)
         set_tests_properties(igui_g3_lifetimes PROPERTIES TIMEOUT 900)
+        add_executable(igui_g3_edges_tests tests/test_g3_edges.cpp)
+        target_compile_features(igui_g3_edges_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_g3_edges_tests PRIVATE igui_widgets)
+        target_link_options(igui_g3_edges_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+        add_test(NAME igui_g3_edges COMMAND igui_g3_edges_tests)
+        set_tests_properties(igui_g3_edges PROPERTIES TIMEOUT 1800)
+        add_executable(igui_g3_clip_tests tests/test_g3_clip.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_g3_clip_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_g3_clip_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_g3_clip_tests PRIVATE igui_widgets)
+        add_test(NAME igui_g3_clip COMMAND igui_g3_clip_tests)
+        set_tests_properties(igui_g3_clip PROPERTIES TIMEOUT 1800)
+        # The monkey: the stages of the SDL2 gallery driven with seeded random input, each seed in a process of its own, a failing seed reduced to
+        # the shortest list of events that still fails (tests/monkey_seeds/*.events are the ones that were kept). A few seeds here; the full run
+        # (20 seeds of 100000 frames) is igui_g3_monkey_full, with -DIGUI_G3_MONKEY_FULL=ON.
+        add_executable(igui_g3_monkey_tests tests/test_g3_monkey.cpp
+            examples/sdl2_original_widgets/stage_advanced.cpp
+            examples/sdl2_original_widgets/stages/stage_demo.cpp
+            examples/sdl2_original_widgets/stages/stage_menu.cpp
+            examples/sdl2_original_widgets/stages/stage_basic.cpp
+            examples/sdl2_original_widgets/stages/stage_controls.cpp
+            examples/sdl2_original_widgets/stages/stage_scroll.cpp
+            examples/sdl2_original_widgets/stages/stage_inputs.cpp
+            examples/sdl2_original_widgets/stages/stage_menus.cpp
+            examples/sdl2_original_widgets/stages/stage_dialogs.cpp
+            examples/sdl2_original_widgets/stages/stage_dock.cpp
+            examples/sdl2_original_widgets/stages/stage_properties.cpp
+            examples/sdl2_original_widgets/stages/stage_video.cpp
+            examples/sdl2_original_widgets/stages/stage_sidetabs.cpp)
+        target_compile_features(igui_g3_monkey_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_g3_monkey_tests PRIVATE examples/sdl2_original_widgets)
+        target_compile_definitions(igui_g3_monkey_tests PRIVATE IGUI_MONKEY_SEEDS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/monkey_seeds")
+        target_link_libraries(igui_g3_monkey_tests PRIVATE igui_widgets)
+        target_link_options(igui_g3_monkey_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+        add_test(NAME igui_g3_monkey COMMAND igui_g3_monkey_tests)
+        set_tests_properties(igui_g3_monkey PROPERTIES TIMEOUT 1800)
+        add_test(NAME igui_g3_monkey_reduce COMMAND igui_g3_monkey_tests --selftest)
+        set_tests_properties(igui_g3_monkey_reduce PROPERTIES TIMEOUT 1800)
+        option(IGUI_G3_MONKEY_FULL "Add the full monkey run to ctest: 20 seeds of 100000 frames" OFF)
+        if(IGUI_G3_MONKEY_FULL)
+            add_test(NAME igui_g3_monkey_full COMMAND igui_g3_monkey_tests --seeds 20 --frames 100000)
+            set_tests_properties(igui_g3_monkey_full PROPERTIES TIMEOUT 36000)
+        endif()
         # Round 10, part 1 (docs/DRAW-CALLBACK.md): native draw callbacks without a GL context: availability, the fallback of a
         # NativeView, the place in the draw order, nothing merged across one, the software rasteriser skipping it, idle.
         add_executable(igui_native_callback_tests tests/test_native_callback.cpp adapters/zen/SoftRaster.cpp)
