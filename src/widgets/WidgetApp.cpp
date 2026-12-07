@@ -29,7 +29,16 @@ static void collectFocusable(Widget* w, ct::Vector<Widget*>& out, const Widget* 
     if (!w || !w->isVisible() || !w->isEnabled()) return;
     if ((w->acceptsFocus() && w->isTabStop()) || w == from) out.push_back(w);
     if (!w->childrenShown()) return;
-    for (auto* c: w->children()) collectFocusable(c, out, from);
+    for (auto* c: w->children())
+        if (w->childShown(c)) collectFocusable(c, out, from);
+}
+
+static bool shownForKeyboard(const Widget* w)
+{
+    if (!w) return false;
+    for (const Widget* child = w; child->parent(); child = child->parent())
+        if (!child->parent()->childShown(child)) return false;
+    return true;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -577,11 +586,12 @@ void WidgetApp::dispatchMouseMove(float x, float y)
                 s_.dragPending_ = false;
             }
         }
-        applyCursor(s_.dragPayload_ ? CursorType::SizeAll : s_.pressed_->cursor());
         MouseEvent me = makeMouseEvent(x, y);
         me.relX = relX;
         me.relY = relY;
         bubble(s_.pressed_, me, &Widget::onMouseMove);
+        applyCursor(s_.dragPayload_ ? CursorType::SizeAll
+                : s_.pressed_ ? s_.pressed_->cursor() : CursorType::Arrow);
         if (s_.dragPayload_)
             for (Widget* w = topWidgetAt(x, y); w; w = w->parent())
                 w->onDragHover(*s_.dragPayload_, x, y);
@@ -907,11 +917,12 @@ void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
 
 void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
 {
+    const bool focusedShown = shownForKeyboard(s_.focused_);
     // ── Tab / Shift+Tab focus cycling ────────────────────────────────────
     if (ke.down && ke.key == ig::retained::Key::Tab && !ke.ctrl && !ke.alt)
     {
         // First give the focused widget a chance to consume Tab
-        if (s_.focused_)
+        if (focusedShown)
         {
             KeyEvent we;
             we.key = ke.key;
@@ -923,7 +934,7 @@ void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
             s_.focused_->onKeyPress(we);
             if (we.consumed) return;
         }
-        focusNeighbor(s_.focused_, ke.shift);
+        focusNeighbor(focusedShown ? s_.focused_ : nullptr, ke.shift);
         return;
     }
 
@@ -936,7 +947,7 @@ void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
     we.super = ke.super;
     // A key that made a widget go away was handled, consumed or not.
     const uint32_t deletionsBefore = deletions_;
-    if (s_.focused_) bubbleKey(we, ke.down ? &Widget::onKeyPress : &Widget::onKeyRelease);
+    if (focusedShown) bubbleKey(we, ke.down ? &Widget::onKeyPress : &Widget::onKeyRelease);
     if (ke.down && ke.key == ig::retained::Key::Escape && !we.consumed && s_.popup_ && !ke.shift && !ke.ctrl &&
         !ke.alt && deletions_ == deletionsBefore)
     {
@@ -981,7 +992,7 @@ void WidgetApp::bubbleKey(KeyEvent& e, void (Widget::*handler)(KeyEvent&))
 
 void WidgetApp::dispatchTextInput(const ct::Vector<uint32_t>& chars)
 {
-    if (!s_.focused_) return;
+    if (!shownForKeyboard(s_.focused_)) return;
     // A text event carries 28 bytes. More than that in one frame (a slow frame, an input method
     // committing a phrase) goes in several events, in order: the characters past the first 28
     // bytes used to be dropped.
@@ -1020,8 +1031,11 @@ void WidgetApp::dispatchTextInput(const ct::Vector<uint32_t>& chars)
             utf8[n++] = static_cast<char>(0x80 | (cp & 0x3F));
         }
         if (n == 0) continue; // not a character
-        if (off + n > 28) flush();
-        if (!s_.focused_) return; // a handler took the focus away or deleted the widget
+        if (off + n > 28)
+        {
+            flush();
+            if (!shownForKeyboard(s_.focused_)) return;
+        }
         for (int i = 0; i < n; ++i) ke.text[off++] = utf8[i];
     }
     flush();
@@ -1639,7 +1653,7 @@ Widget* WidgetApp::hitTest(Widget* w, float x, float y)
                 continue;
         }
         Widget* hit = hitTest(ch[i], x, y);
-        if (hit) return hit;
+        if (hit && w->childShown(ch[i])) return hit;
     }
 
     return w;

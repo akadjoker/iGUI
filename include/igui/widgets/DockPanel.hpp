@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Widget.hpp"
+#include <igui/detail/SplitterHandle.hpp>
 
 
 namespace ig
@@ -34,6 +35,12 @@ struct DockNode
     float ratio = 0.5f; // fraction for first child
     DockNode* first = nullptr;
     DockNode* second = nullptr;
+
+    int outer = -1;
+    bool collapsible = false;
+    bool collapsed = false;
+    float restoreSize = -1.0f;
+    ig::detail::SplitterTween tween;
 
     // ── Leaf ──────────────────────────────────────────────────────────────
     struct Tab
@@ -97,6 +104,15 @@ public:
 
     /// @brief Split a panel off to a given side with ratio.
     void splitOff(const String& tabName, DockSide side, float ratio = 0.5f);
+    // A named tab identifies the nearest split whose outer pane contains it.
+    void setCollapsible(const String& name, bool enabled);
+    bool isCollapsible(const String& name) const;
+    void setCollapsed(const String& name, bool collapsed);
+    bool isCollapsed(const String& name) const;
+
+    // The index is 0 for the split's left or top pane and 1 for its right or bottom pane.
+    Signal<int, bool> collapsedChanged;
+
     /// @brief Close and remove a panel by name.
     void closePanel(const String& name);
     /// @brief Bring a panel to front in its tab group. A hidden panel comes back first, into the
@@ -168,8 +184,9 @@ public:
     /// @brief Set the splitter handle thickness.
     void setHandleSize(float s)
     {
+        if (handleW_ == s) return;
         handleW_ = s;
-        markDirty();
+        invalidateLayout();
     }
     /// @brief Get the splitter handle thickness.
     float handleSize() const
@@ -194,6 +211,7 @@ public:
 
     // ── Widget overrides ──────────────────────────────────────────────────
     void layout() override;
+    bool childShown(const Widget* child) const override { return child->isVisible(); }
     Vec2f sizeHint() const override
     {
         return { 200, 200 };
@@ -233,11 +251,12 @@ private:
     {
         bool active = false;
         DockNode* node = nullptr;
-        float startRatio = 0;
-        float startMouse = 0;
+        float restoreRatio = 0.0f;
+        ig::detail::SplitterGesture gesture;
     } splitDrag_;
 
     DockNode* hoveredSplit_ = nullptr;
+    ig::detail::SplitterPart hoverSplitPart_ = ig::detail::SplitterPart::None;
     DockNode* hoverCloseNode_ = nullptr; // tab whose close button is under the mouse
     int hoverCloseIdx_ = -1;
     float menuX_ = 0, menuY_ = 0;
@@ -247,6 +266,10 @@ private:
     void freeNode(DockNode* n);
 
     void layoutNode(DockNode* node, const Rect& r);
+    DockNode* collapseNode(DockNode* node, const String& name) const;
+    void changeCollapsed(DockNode* node, bool collapsed, bool animate, bool fromDrag = false);
+    ig::detail::SplitterHandle splitHandle(const DockNode* node, float ox, float oy) const;
+    void updateSplitHover(float x, float y);
 
     void paintNode(DockNode* node, PaintContext& ctx);
     void paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx);

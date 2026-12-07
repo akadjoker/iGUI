@@ -15,6 +15,7 @@
 #include <ct/vector.hpp>
 
 #include "Backend.hpp"
+#include "detail/SplitterHandle.hpp"
 #include "CodeEditor.hpp"
 #include "Events.hpp"
 #include "FileDialog.hpp"
@@ -282,6 +283,12 @@ enum class SplitterAxis : uint8_t
 {
     Vertical,
     Horizontal
+};
+
+enum class SplitterSide : uint8_t
+{
+    First,
+    Second
 };
 
 // A dockspace divides one editor surface into persistent tab regions.
@@ -1013,6 +1020,13 @@ public:
     // Draggable divider. value is the local x/y coordinate inside bounds.
     bool splitter(StringView id, float& value, float minimum, float maximum, SplitterAxis axis,
             const Rect& bounds, float thickness = 5.0f);
+    // On first submission, value and collapsed initialize the state for this ID.
+    // Each submission writes the current divider position and collapse target.
+    bool splitter(StringView id, float& value, bool& collapsed, float minimum, float maximum,
+            SplitterAxis axis, const Rect& bounds, float thickness = 5.0f,
+            SplitterSide side = SplitterSide::First);
+    // The cursor requested by the widgets submitted for the current frame.
+    PointerCursor pointerCursor() const { return pointerCursor_; }
     // Transparent editor overlay for a 2D transform inside bounds.
     bool gizmo2D(StringView id, Transform2D& transform, Gizmo2DMode mode, const Rect& bounds,
             const Gizmo2DOptions& options = Gizmo2DOptions());
@@ -2693,6 +2707,19 @@ private:
     float faderGrabOffset_;
     // Where the splitter being dragged was grabbed, from its line.
     float splitterGrabOffset_ = 0.0f;
+    struct SplitterState
+    {
+        detail::SplitterGesture gesture;
+        detail::SplitterTween tween;
+        float openValue = 0.0f;
+        float shown = 0.0f;
+        float dragRestore = 0.0f;
+        bool collapsed = false;
+    };
+    ct::HashMap<WidgetId, SplitterState> splitterStates_;
+    PointerCursor pointerCursor_ = PointerCursor::Arrow;
+    PointerCursor appliedPointerCursor_ = PointerCursor::Arrow;
+    bool splitterPointerMoved_ = false;
     WidgetId lastItemId_;
     ItemStatus item_;
     // Cache do topWindowAt(pointer_.position) para o frame corrente. mutável

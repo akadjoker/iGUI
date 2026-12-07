@@ -230,6 +230,9 @@ Backend::Backend(SDL_Renderer* renderer, Span<const FontRange> ranges, uint32_t 
 Backend::~Backend()
 {
     if (fontTexture_) SDL_DestroyTexture(fontTexture_);
+    if (SDL_WasInit(SDL_INIT_VIDEO))
+        for (auto* cursor: cursors_)
+            if (cursor) SDL_FreeCursor(cursor);
     fontAtlas_.setTexture(TextureId());
 }
 
@@ -398,6 +401,21 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
         penX += glyphInfo->advance * scale;
     }
     return true;
+}
+
+void Backend::setPointerCursor(PointerCursor cursor)
+{
+    if (cursor == PointerCursor::Arrow)
+    {
+        SDL_SetCursor(SDL_GetDefaultCursor());
+        return;
+    }
+    const int index = static_cast<int>(cursor) - 1;
+    const SDL_SystemCursor shapes[] = {SDL_SYSTEM_CURSOR_HAND, SDL_SYSTEM_CURSOR_SIZEWE,
+        SDL_SYSTEM_CURSOR_SIZENS};
+    if (index < 0 || index >= 3) return;
+    if (!cursors_[index]) cursors_[index] = SDL_CreateSystemCursor(shapes[index]);
+    if (cursors_[index]) SDL_SetCursor(cursors_[index]);
 }
 
 bool Backend::render(const DrawData& data)

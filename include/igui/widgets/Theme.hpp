@@ -141,6 +141,8 @@ struct LayoutColors
     Color splitGrip = Color(130, 130, 138, 200);    // the dots in the middle of the handle
     Color splitGripHot = Color(180, 180, 190, 230);
 
+    float splitAnimationSeconds = 0.12f;
+
     static LayoutColors light()
     {
         LayoutColors c;

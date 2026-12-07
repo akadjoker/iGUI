@@ -141,6 +141,10 @@ struct Theme
     Color menuShortcutText;
     Color menuShortcutHover;
 
+    Color splitGrip = Color(162, 162, 170, 255);
+    Color splitGripHot = Color(255, 255, 255, 255);
+    float splitAnimationSeconds = 0.12f;
+
     Theme()
             : font(1),
               fontSize(16.0f),
@@ -283,6 +287,8 @@ inline Theme makeTheme(ThemePreset preset)
 
     if (preset == ThemePreset::Light)
     {
+        theme.splitGrip = Color(78, 82, 91, 255);
+        theme.splitGripHot = Color(255, 255, 255, 255);
         theme.windowBackground = Color(245, 246, 248, 255);
         theme.panelColor = Color(235, 237, 241, 255);
         theme.borderColor = Color(186, 190, 198, 255);
