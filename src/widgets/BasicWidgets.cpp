@@ -1,3 +1,4 @@
+#include "MenuWidgets.hpp"
 #include "BasicWidgets.hpp"
 #include "pch.hpp"
 
@@ -282,6 +283,54 @@ Button::Button(const String& text)
     cursor_ = CursorType::Hand;
 }
 
+Button::~Button()
+{
+    setAction(nullptr);
+}
+
+void Button::setAction(Action* action)
+{
+    if (action_ == action) return;
+    if (action_)
+    {
+        action_->changed.disconnect(actionChanged_);
+        action_->destroyed.disconnect(actionDestroyed_);
+        clicked.disconnect(actionClicked_);
+    }
+    action_ = action;
+    if (action_)
+    {
+        actionChanged_ = action_->changed.connect([this] { syncAction(); });
+        actionDestroyed_ = action_->destroyed.connect([this] { setAction(nullptr); });
+        actionClicked_ = clicked.connect([this] { action_->trigger(); });
+        syncAction();
+    }
+    markDirty();
+}
+
+void Button::syncAction()
+{
+    const bool iconChanged = iconId_ != action_->icon();
+    iconId_ = action_->icon();
+    setText(action_->text());
+    if (iconChanged) invalidateLayoutIfHintChanged(hint_);
+    setEnabled(action_->isEnabled());
+    markDirty();
+}
+
+bool Button::isChecked() const
+{
+    return action_ && action_->isCheckable() && action_->isChecked();
+}
+
+void Button::onKeyPress(KeyEvent& e)
+{
+    if (!action_ || !focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
+    if (e.key != Key::Return && e.key != Key::KPEnter && e.key != Key::Space) return;
+    e.consumed = true;
+    clicked.emit();
+}
+
 void Button::setText(const String& t)
 {
     if (text_ == t) return;
@@ -320,7 +369,7 @@ void Button::paint(PaintContext& ctx)
         if (bgColor_.a > 0)
         {
             bg = bgColor_;
-            if (pressed_)
+            if (pressed_ || isChecked())
             {
                 bg.r = bg.r * 3 / 4;
                 bg.g = bg.g * 3 / 4;
@@ -335,7 +384,7 @@ void Button::paint(PaintContext& ctx)
         }
         else
         {
-            bg = pressed_ ? t.buttonPressed : (hovered_ ? t.buttonHover : t.buttonNormal);
+            bg = (pressed_ || isChecked()) ? t.buttonPressed : (hovered_ ? t.buttonHover : t.buttonNormal);
         }
         if (!isEnabledInTree()) bg = t.panelColor;
 

@@ -19,6 +19,7 @@ namespace retained
 {
 
 class Menu;
+class Action;
 
 /// How many times something that is drawn changed (Widget::markDirty, and what a widget does that asks for a layout), counted for
 /// the whole library: WidgetApp::needsFrame compares it with the count at the last frame it painted, which is how a frame knows

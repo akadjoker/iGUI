@@ -79,6 +79,8 @@ public:
 
     /// @brief Add a push button using an IconAtlas icon.
     int addButton(IconId icon, const String& tooltip = "");
+    int addAction(Action* action);
+    Action* itemAction(int id) const;
 
     /// @brief Add a toggle button by grid cell index.
     int addToggle(int iconIndex, const String& tooltip = "", bool checked = false);
@@ -260,8 +262,13 @@ private:
         bool hovered = false;
         bool pressed = false;
         Rect rect; // computed layout rect (local coords)
+        Action* action = nullptr;
+        Signal<>::SlotId actionChanged = 0;
+        Signal<>::SlotId actionDestroyed = 0;
     };
 
+    void syncAction(int id);
+    static void disconnectAction(Item& item);
     Item* findItem(int id);
     const Item* findItem(int id) const;
 

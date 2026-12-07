@@ -123,6 +123,14 @@ public:
             Widget* holder;
             Widget* previous;
         };
+        struct ShortcutConflict
+        {
+            uint64_t first;
+            uint64_t second;
+            int key;
+            unsigned modifiers;
+        };
+        ct::Vector<ShortcutConflict> shortcutConflicts_;
         ct::Vector<FocusLoan> focusLoans_;
         Widget* hovered_ = nullptr;
         Widget* pressed_ = nullptr;
@@ -883,6 +891,7 @@ public:
     /// @brief Key presses that no widget consumed, or that came while nothing had
     ///        the focus: where an application puts its shortcuts (Ctrl+S, Delete...).
     Signal<KeyEvent&> unhandledKey;
+    Signal<const String&> shortcutConflict;
 
 private:
     WidgetApp() = default;
@@ -901,6 +910,7 @@ private:
     void dispatchMousePress(float x, float y, int btn);
     void dispatchMouseRelease(float x, float y, int btn);
     void dispatchMouseScroll(float x, float y, float sx, float sy);
+    bool dispatchShortcut(const KeyEvent& e);
     void dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke);
     void dispatchTextInput(const ct::Vector<uint32_t>& chars);
 
