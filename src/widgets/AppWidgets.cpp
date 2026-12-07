@@ -1344,6 +1344,12 @@ static size_t richUtf8Len(const char* s)
     return 1;
 }
 
+static size_t richNext(const String& tx, size_t i)
+{
+    const size_t n = i + richUtf8Len(tx.c_str() + i);
+    return n < tx.size() ? n : tx.size();
+}
+
 float RichText::scaleOf(const Block& b) const
 {
     switch (b.type)
@@ -1483,7 +1489,7 @@ void RichText::ensureLayout(float width) const
             {
                 // a word and the spaces after it
                 size_t j = i;
-                while (j < tx.size() && tx[j] != ' ') j += richUtf8Len(tx.c_str() + j);
+                while (j < tx.size() && tx[j] != ' ') j = richNext(tx, j);
                 const size_t wordEnd = j;
                 while (j < tx.size() && tx[j] == ' ') ++j;
                 const float wordW = textW(tx, i, wordEnd, scale);
@@ -1499,7 +1505,7 @@ void RichText::ensureLayout(float width) const
                         float used = 0;
                         for (;;)
                         {
-                            const size_t n = m + richUtf8Len(tx.c_str() + m);
+                            const size_t n = richNext(tx, m);
                             const float cw = textW(tx, m, n, scale);
                             if (m > k && x + used + cw > room) break;
                             used += cw;
@@ -1647,7 +1653,7 @@ RichText::Pos RichText::posAt(float lx, float ly) const
         float prev = pc.x;
         while (c < static_cast<size_t>(pc.c1))
         {
-            const size_t n = c + richUtf8Len(tx.c_str() + c);
+            const size_t n = richNext(tx, c);
             const float nx = pc.x + textW(tx, pc.c0, n, scale);
             if (px < (prev + nx) * 0.5f) break;
             prev = nx;

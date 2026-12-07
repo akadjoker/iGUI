@@ -71,6 +71,14 @@ bool sanitizedBuild()
 #endif
 }
 
+// The CPU time of the process: a frame that waited for the machine (the monkey runs niced beside other work) is not a slow frame.
+double cpuNow()
+{
+    timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
+}
+
 double now()
 {
     timespec t;
@@ -178,9 +186,9 @@ public:
     // Runs one event, then one frame, then the checks. Returns false (and says why) at the first failure.
     bool step(const Ev& e, int index)
     {
-        const double t0 = now();
+        const double t0 = cpuNow();
         execute(e);
-        times_.push_back(static_cast<float>(now() - t0));
+        times_.push_back(static_cast<float>(cpuNow() - t0));
         static const char* slowEnv = getenv("IGUI_MONKEY_SLOW_MS");
         if (slowEnv && checks_ && static_cast<double>(times_.back()) * 1000.0 > atof(slowEnv))
             fprintf(stderr, "slow step %d: %.0f ms, event kind %d n %d at %.0f,%.0f, stage %s, popup %s\n", index,
