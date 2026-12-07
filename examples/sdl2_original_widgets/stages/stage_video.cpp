@@ -140,4 +140,16 @@ void registerVideoStage(WidgetApp& app)
             });
     Animator::instance().add(clock);
     clock->start();
+
+    root->destroyed.connect(
+            [s, clock]()
+            {
+                if (Animator* animator = Animator::existing())
+                {
+                    animator->remove(clock);
+                    delete clock;
+                }
+                free(s->rgba);
+                delete s;
+            });
 }

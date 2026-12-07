@@ -221,6 +221,7 @@ Animator* Animator::existing()
 Animator::~Animator()
 {
     gAnimator = nullptr;
+    cancelAll(String());
 }
 
 static bool insideWidget(Widget* candidate, Widget* root)
