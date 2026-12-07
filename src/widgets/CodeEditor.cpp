@@ -72,6 +72,7 @@ CodeEditor::CodeEditor()
     textChanged.connect([this] { symbolsDirty_ = true; });
     setShowLineNumbers(true);
     acceptsFocus_ = true;
+    recordsHistory_ = false;
 
     // Install line filter so TextEdit skips folded (hidden) lines
     lineFilterCb_ = [this](int line) -> bool { return !isLineHidden(line); };

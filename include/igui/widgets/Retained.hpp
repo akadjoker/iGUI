@@ -128,6 +128,18 @@ struct IO
 
     ct::Vector<uint32_t> inputChars;
 
+    // The text an input method is composing (not final yet), as UTF-8, and the caret in it as a byte offset. An empty text ends the composition.
+    // setPreEdit() sets what update() hands to the focused widget (once).
+    String preEditText;
+    int preEditCursor = 0;
+    bool preEditChanged = false;
+    void setPreEdit(const char* utf8, int cursorByte)
+    {
+        preEditText = String(utf8 ? utf8 : "");
+        preEditCursor = cursorByte;
+        preEditChanged = true;
+    }
+
     // Per-frame key press / release events (taken out by WidgetApp::update, cleared by Render)
     struct KeyEvent
     {

@@ -4,6 +4,7 @@
 #include "Theme.hpp"
 #include "Utf8.hpp"
 #include "Widget.hpp"
+#include <igui/detail/TextHistory.hpp>
 #include <ct/function.hpp>
 #include <ct/vector.hpp>
 #include <igui/widgets/String.hpp>
@@ -85,6 +86,26 @@ public:
     /// @brief Set the cursor position.
     void setCursorPos(int pos);
 
+    /// @brief Undo the last typing step (Ctrl+Z).
+    bool undo();
+    /// @brief Redo what was undone (Ctrl+Shift+Z, Ctrl+Y).
+    bool redo();
+    bool canUndo() const
+    {
+        return history_.canUndo();
+    }
+    bool canRedo() const
+    {
+        return history_.canRedo();
+    }
+    void clearHistory()
+    {
+        history_.clear();
+    }
+
+    /// @brief The text an input method is composing, shown underlined at the cursor. cursor is a byte offset in text.
+    void onPreEdit(const String& text, int cursor) override;
+
     /// @brief Emitted when the text content changes.
     Signal<const String&> textChanged;
     /// @brief Emitted when Enter is pressed.
@@ -97,6 +118,7 @@ public:
     void onMouseMove(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    void onFocusLost() override;
 
     // The clipboard and the right click menu are TextClip.hpp's: Ctrl+C / Ctrl+Insert, Ctrl+X / Shift+Delete, Ctrl+V / Shift+Insert, the menu (Cut, Copy,
     // Paste, Delete, Select All), the paste of the middle button and the PRIMARY selection. A password is not copied or cut; a read only field only copies.
@@ -148,14 +170,22 @@ private:
     float blinkTimer_ = 0;
     double blinkClock_ = -1.0; // the application clock at the last paint (WidgetApp::clockSince), so that a caret blinks on time however far apart the paints are
     bool dragging_ = false;
+    ig::detail::TextHistory history_;
+    String preEdit_;
+    int preEditCursor_ = 0;
 
+    ig::detail::TextHistory::State snapshot() const;
+    void restore(const ig::detail::TextHistory::State& state);
+    void recordEdit(ig::detail::TextHistory::Kind kind);
+    void clearPreEdit();
     String displayText() const;
     const String& shownText(String& scratch) const;
     mutable String measureScratch_; // cursorXOffset's text before the cursor, kept between frames
     int hitTestChar(const ig::retained::Font* font, float localX) const;
     float cursorXOffset(const ig::retained::Font* font, int pos) const;
+    float preEditCaretWidth(const ig::retained::Font* font) const;
     void deleteSelection();
-    void insertText(const String& t);
+    void insertText(const String& t, ig::detail::TextHistory::Kind kind = ig::detail::TextHistory::Kind::Other);
     void ensureCursorVisible(const ig::retained::Font* font);
     void clampCursor();
     bool isNumberChar(char c) const;
@@ -255,6 +285,18 @@ public:
     }
     /// @brief Get the selected text.
     String selectedText() const;
+    /// @brief Undo the last typing step (Ctrl+Z).
+    bool undo();
+    /// @brief Redo what was undone (Ctrl+Shift+Z, Ctrl+Y).
+    bool redo();
+    bool canUndo() const
+    {
+        return history_.canUndo();
+    }
+    bool canRedo() const
+    {
+        return history_.canRedo();
+    }
     /// @brief Get the start of the selection.
     TextPos selectionStart() const
     {
@@ -475,7 +517,19 @@ protected:
     int lineColCount(int line) const;
     void clampPos(TextPos& p) const;
     void deleteSelection();
-    void insertTextAtCursor(const String& t);
+    void insertTextAtCursor(const String& t, ig::detail::TextHistory::Kind kind = ig::detail::TextHistory::Kind::Other);
+    // History of the typing (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y). A subclass that keeps its own turns it off.
+    bool recordsHistory_ = true;
+    bool restoring_ = false;
+    ig::detail::TextHistory history_;
+    int64_t flatPos(TextPos pos) const
+    {
+        return (static_cast<int64_t>(pos.line) << 32) | static_cast<uint32_t>(pos.col);
+    }
+    ig::detail::TextHistory::State snapshot() const;
+    void restore(const ig::detail::TextHistory::State& state);
+    void recordEdit(ig::detail::TextHistory::Kind kind);
+    void committedEdit(ig::detail::TextHistory::Kind kind);
     // textChanged, then cursorMoved; true (and no cursorMoved) when a handler of the first took the editor out of the tree
     // (WidgetApp::hasGone): the caller touches nothing of the editor after it
     bool notifyEdited();

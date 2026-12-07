@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <igui/detail/Grapheme.hpp>
 #include <igui/widgets/String.hpp>
 
 namespace ig
@@ -69,17 +70,32 @@ inline size_t utf8ByteOffset(const String& s, int cpIndex)
     return static_cast<size_t>(p - s.c_str());
 }
 
+// The offsets step by grapheme cluster: a letter with its combining marks, an emoji with its
+// modifiers or joined parts, and a flag are one step.
 inline size_t utf8PrevOffset(const String& s, size_t byte)
 {
-    size_t prev = 0;
-    for (size_t b = 0; b < byte && b < s.size(); b += utf8CharLen(s.c_str() + b)) prev = b;
-    return prev;
+    return ig::detail::graphemePrevious(s, byte);
 }
 
 inline size_t utf8NextOffset(const String& s, size_t byte)
 {
-    if (byte >= s.size()) return s.size();
-    return byte + static_cast<size_t>(utf8CharLen(s.c_str() + byte));
+    return ig::detail::graphemeNext(s, byte);
+}
+
+// The same steps for a cursor counted in code points.
+inline int utf8GraphemeStep(const String& s, int cpIndex, bool forward)
+{
+    const size_t byte = utf8ByteOffset(s, cpIndex);
+    const size_t target = forward ? utf8NextOffset(s, byte) : utf8PrevOffset(s, byte);
+    int count = 0;
+    const char* p = s.c_str();
+    const char* end = p + target;
+    while (p < end)
+    {
+        p += utf8CharLen(p);
+        ++count;
+    }
+    return count;
 }
 
 inline String utf8Substr(const String& s, int cpStart, int cpEnd)

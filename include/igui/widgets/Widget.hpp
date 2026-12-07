@@ -847,6 +847,11 @@ public:
     {
         (void) e;
     }
+    virtual void onPreEdit(const String& text, int cursor)
+    {
+        (void) text;
+        (void) cursor;
+    }
     virtual void onFocusGained()
     {
     }

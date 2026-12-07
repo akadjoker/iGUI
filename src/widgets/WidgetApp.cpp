@@ -255,8 +255,13 @@ void WidgetApp::update(ig::retained::IO& io)
     // wheel, a request from another thread. A frame with none draws what the last one drew, unless time or a widget says otherwise
     // (needsFrame).
     if (!io.mouseEvents.empty() || !io.keyEvents.empty() || !io.inputChars.empty() || !io.dropEvents.empty() || io.mouseX != s_.prevMouseX_ ||
-            io.mouseY != s_.prevMouseY_ || io.mouseWheelX != 0.0f || io.mouseWheelY != 0.0f)
+            io.mouseY != s_.prevMouseY_ || io.mouseWheelX != 0.0f || io.mouseWheelY != 0.0f || io.preEditChanged)
         s_.inputSeen_ = true;
+    if (io.preEditChanged)
+    {
+        io.preEditChanged = false;
+        if (s_.focused_) s_.focused_->onPreEdit(io.preEditText, io.preEditCursor);
+    }
     for (int i = 0; i < 5; ++i)
         if (io.mouseDown[i] != s_.prevMouseDown_[i]) s_.inputSeen_ = true;
     if (__atomic_exchange_n(&wakeFromThread_, 0, __ATOMIC_ACQ_REL) != 0) s_.forcePaint_ = true;
@@ -549,6 +554,15 @@ void WidgetApp::feedKey(int key, bool down, bool shift, bool ctrl, bool alt)
     ig::retained::IO io;
     makeSyntheticIO(io, shift, ctrl, alt);
     io.addKeyEvent(key, key, shift, ctrl, alt, down);
+    update(io);
+    syncPointerToGlobalIO();
+}
+
+void WidgetApp::feedPreEdit(const char* utf8, int cursorByte)
+{
+    ig::retained::IO io;
+    makeSyntheticIO(io, ioKeyShift_, ioKeyCtrl_, ioKeyAlt_);
+    io.setPreEdit(utf8, cursorByte);
     update(io);
     syncPointerToGlobalIO();
 }

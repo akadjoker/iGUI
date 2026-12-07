@@ -279,6 +279,8 @@ public:
     void feedKey(int key, bool down = true, bool shift = false, bool ctrl = false, bool alt = false);
     /// @brief Text was typed (UTF-8, any length: each character goes in as one typed character).
     void feedText(const char* utf8);
+    /// @brief An input method is composing utf8 (empty ends it), the caret at cursorByte: the focused widget shows it underlined.
+    void feedPreEdit(const char* utf8, int cursorByte);
 
     /// @brief Layout and paint the widget tree into draw data.
     void paint(ig::retained::DrawData& data, const ig::retained::Font* font = nullptr,
