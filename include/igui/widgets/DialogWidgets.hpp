@@ -89,6 +89,7 @@ public:
     String title_;
     String message_;
     String wrapped_;
+    ct::Vector<String> lines_; // wrapped_ cut at its line breaks, once, so a paint does not allocate
     ct::Vector<ButtonDef> buttons_;
     ct::Function<void()> onClose_;
 

@@ -267,6 +267,7 @@ private:
     float nodeStartX_ = 0, nodeStartY_ = 0;
     int connSrcNode_ = -1, connSrcPin_ = -1;
     float connEndX_ = 0, connEndY_ = 0;
+    ct::Vector<Vec2> linkPoints_; // the points of one link curve, kept between paints so a frame does not allocate
 
     // Layout constants
     static constexpr float kNodeHeaderH = 24;

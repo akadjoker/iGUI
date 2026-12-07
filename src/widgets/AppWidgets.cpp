@@ -295,18 +295,20 @@ void SearchBar::clipPlaceCursor(const MouseEvent& e)
 {
     float taX = textAreaX();
     float clickX = e.localX - taX + scrollX_;
-    int best = 0;
-    float bestDist = 99999;
+    ct::Vector<int> marks;
     for (int i = 0; i <= static_cast<int>(text_.size()); ++i)
+        if (i == static_cast<int>(text_.size()) || (static_cast<unsigned char>(text_[i]) & 0xC0) != 0x80) marks.push_back(i);
+    auto widthTo = [&](int mark) { return WidgetApp::instance().textWidth(text_.substr(0, marks[mark]).c_str()); };
+    int lo = 0, hi = static_cast<int>(marks.size()) - 1;
+    while (lo < hi)
     {
-        float tw = WidgetApp::instance().textWidth(text_.substr(0, i).c_str());
-        float d = std::abs(tw - clickX);
-        if (d < bestDist)
-        {
-            bestDist = d;
-            best = i;
-        }
+        const int mid = lo + (hi - lo) / 2;
+        if (widthTo(mid) < clickX) lo = mid + 1;
+        else hi = mid;
     }
+    int best = lo;
+    if (best > 0 && std::abs(widthTo(best - 1) - clickX) <= std::abs(widthTo(best) - clickX)) best = best - 1;
+    best = marks[best];
     cursorPos_ = best;
     blinkTimer_ = 0;
     markDirty();
@@ -1342,6 +1344,12 @@ static size_t richUtf8Len(const char* s)
     return 1;
 }
 
+static size_t richNext(const String& tx, size_t i)
+{
+    const size_t n = i + richUtf8Len(tx.c_str() + i);
+    return n < tx.size() ? n : tx.size();
+}
+
 float RichText::scaleOf(const Block& b) const
 {
     switch (b.type)
@@ -1370,9 +1378,12 @@ float RichText::lineHeightOf(const Block& b) const
 float RichText::textW(const String& s, size_t c0, size_t c1, float scale) const
 {
     if (c1 <= c0) return 0.0f;
-    const String part = s.substr(c0, c1 - c0);
-    const float w = WidgetApp::instance().textWidth(part.c_str(), nullptr, scale);
-    return w > 0.0f ? w : static_cast<float>(part.size()) * Theme::instance().fontSize * 0.6f * scale;
+    const size_t from = c0 < s.size() ? c0 : s.size();
+    const size_t to = c1 < s.size() ? c1 : s.size();
+    if (to <= from) return 0.0f;
+    measure_.assign(s.data() + from, to - from);
+    const float w = WidgetApp::instance().textWidth(measure_.c_str(), nullptr, scale);
+    return w > 0.0f ? w : static_cast<float>(measure_.size()) * Theme::instance().fontSize * 0.6f * scale;
 }
 
 float RichText::viewWidth() const
@@ -1478,7 +1489,7 @@ void RichText::ensureLayout(float width) const
             {
                 // a word and the spaces after it
                 size_t j = i;
-                while (j < tx.size() && tx[j] != ' ') j += richUtf8Len(tx.c_str() + j);
+                while (j < tx.size() && tx[j] != ' ') j = richNext(tx, j);
                 const size_t wordEnd = j;
                 while (j < tx.size() && tx[j] == ' ') ++j;
                 const float wordW = textW(tx, i, wordEnd, scale);
@@ -1494,7 +1505,7 @@ void RichText::ensureLayout(float width) const
                         float used = 0;
                         for (;;)
                         {
-                            const size_t n = m + richUtf8Len(tx.c_str() + m);
+                            const size_t n = richNext(tx, m);
                             const float cw = textW(tx, m, n, scale);
                             if (m > k && x + used + cw > room) break;
                             used += cw;
@@ -1642,7 +1653,7 @@ RichText::Pos RichText::posAt(float lx, float ly) const
         float prev = pc.x;
         while (c < static_cast<size_t>(pc.c1))
         {
-            const size_t n = c + richUtf8Len(tx.c_str() + c);
+            const size_t n = richNext(tx, c);
             const float nx = pc.x + textW(tx, pc.c0, n, scale);
             if (px < (prev + nx) * 0.5f) break;
             prev = nx;
@@ -1806,7 +1817,7 @@ void RichText::paint(PaintContext& ctx)
                 const Piece& pc = ln.pieces[pi];
                 const Span& sp = b.spans[pc.span];
                 const float px = ox + ln.indent + pc.x - hx;
-                const String part = sp.text.substr(pc.c0, pc.c1 - pc.c0);
+                part_.assign(sp.text.data() + pc.c0, static_cast<size_t>(pc.c1 - pc.c0));
                 if (sel)
                 {
                     // the part of the piece inside the selection
@@ -1840,7 +1851,7 @@ void RichText::paint(PaintContext& ctx)
                         break;
                     case SpanStyle::Link:
                         col = t.app.richLink;
-                        linkRects_.push_back({ px, ly, pc.w, ln.h, sp.url });
+                        linkRects_.push_back({ px, ly, pc.w, ln.h, bi, pc.span });
                         ctx.line.SetColor(col);
                         ctx.line.Line2D(px, ly + asc + 2, px + pc.w, ly + asc + 2);
                         break;
@@ -1848,7 +1859,7 @@ void RichText::paint(PaintContext& ctx)
                 }
                 ctx.font.SetColor(col);
                 ctx.font.scale = scale;
-                ctx.font.Print(part.c_str(), px, ly + asc);
+                ctx.font.Print(part_.c_str(), px, ly + asc);
                 ctx.font.scale = 1.0f;
             }
         }
@@ -1867,8 +1878,12 @@ void RichText::onMousePress(MouseEvent& e)
     {
         if (e.x >= lr.x && e.x < lr.x + lr.w && e.y >= lr.y && e.y < lr.y + lr.h)
         {
-            linkClicked.emit(lr.url);
             e.consumed = true;
+            if (lr.block < 0 || lr.block >= static_cast<int>(blocks_.size()) || lr.span < 0 ||
+                    lr.span >= static_cast<int>(blocks_[lr.block].spans.size()))
+                return;
+            const String url = blocks_[lr.block].spans[lr.span].url;
+            linkClicked.emit(url);
             return;
         }
     }

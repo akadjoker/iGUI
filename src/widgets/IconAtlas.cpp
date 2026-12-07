@@ -12,6 +12,9 @@ IconAtlas::~IconAtlas()
 
 ig::retained::BuImage* IconAtlas::buildImage(int cellSize)
 {
+    // the shapes divide by what is left of the cell after their margins: under 8 px there is nothing to draw, over 512 nobody asked
+    if (cellSize < 8) cellSize = 8;
+    if (cellSize > 512) cellSize = 512;
     cellSize_ = cellSize;
     cols_ = 8;
     int iconCount = static_cast<int>(IconId::COUNT) - 1;
@@ -27,7 +30,7 @@ FloatRect IconAtlas::srcRect(IconId id) const
     int idx = static_cast<int>(id) - 1;
     // cols_ is only set by buildImage(): an atlas that came in with setTexture()
     // alone would divide by zero here.
-    if (idx < 0 || !tex_ || cols_ <= 0) return {};
+    if (idx < 0 || idx >= static_cast<int>(IconId::COUNT) - 1 || !tex_ || cols_ <= 0) return {};
     int col = idx % cols_;
     int row = idx / cols_;
     return FloatRect(static_cast<float>(col * cellSize_), static_cast<float>(row * cellSize_),
@@ -449,7 +452,7 @@ void IconAtlas::drawEye(BuImage& pm, int ox, int oy, int sz)
     // Eye shape (two arcs approximated by lines)
     for (int i = -rx; i <= rx; ++i)
     {
-        float t = static_cast<float>(i) / rx;
+        float t = rx > 0 ? static_cast<float>(i) / rx : 0.0f;
         int dy = static_cast<int>(ry * (1.0f - t * t));
         pm.SetPixel(cx + i, cy - dy, IC.r, IC.g, IC.b, IC.a);
         pm.SetPixel(cx + i, cy + dy, IC.r, IC.g, IC.b, IC.a);

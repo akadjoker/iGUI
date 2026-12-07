@@ -14,6 +14,59 @@ namespace retained
 namespace
 {
 
+constexpr long long kMaxPixels = 1LL << 28;
+
+bool validImageSize(long long w, long long h, int components)
+{
+    return w > 0 && h > 0 && w * h <= kMaxPixels && components >= 1 && components <= 4;
+}
+
+// What of a source rectangle lands inside a destination of dw x dh when it is put at (x, y): the source origin, the destination origin
+// and the size of that part, false when nothing does. All 64-bit, so rectangles made of huge numbers are only empty or clipped.
+bool clipBlit(const BuImage& source, const IntRect& rect, int x, int y, int dw, int dh, long long& sx, long long& sy, long long& dx, long long& dy,
+        long long& w, long long& h)
+{
+    long long srcX = rect.x, srcY = rect.y, srcW = rect.width, srcH = rect.height;
+    long long dstX = x, dstY = y;
+    if (srcX < 0)
+    {
+        srcW += srcX;
+        dstX -= srcX;
+        srcX = 0;
+    }
+    if (srcY < 0)
+    {
+        srcH += srcY;
+        dstY -= srcY;
+        srcY = 0;
+    }
+    if (srcX + srcW > source.width) srcW = source.width - srcX;
+    if (srcY + srcH > source.height) srcH = source.height - srcY;
+    if (srcW <= 0 || srcH <= 0) return false;
+    if (dstX < 0)
+    {
+        srcX -= dstX;
+        srcW += dstX;
+        dstX = 0;
+    }
+    if (dstY < 0)
+    {
+        srcY -= dstY;
+        srcH += dstY;
+        dstY = 0;
+    }
+    if (dstX + srcW > dw) srcW = dw - dstX;
+    if (dstY + srcH > dh) srcH = dh - dstY;
+    if (srcW <= 0 || srcH <= 0) return false;
+    sx = srcX;
+    sy = srcY;
+    dx = dstX;
+    dy = dstY;
+    w = srcW;
+    h = srcH;
+    return true;
+}
+
 bool HasExtension(const char* fileName, const char* extension)
 {
     if (!fileName || !extension) return false;
@@ -82,7 +135,7 @@ int SelectPixmapComponents(int sourceComponents)
 bool AssignLoadedPixelsToPixmap(BuImage& pixmap, const unsigned char* sourcePixels, int width,
         int height, int sourceComponents)
 {
-    if (!sourcePixels || width <= 0 || height <= 0 || sourceComponents < 1 || sourceComponents > 4)
+    if (!sourcePixels || !validImageSize(width, height, sourceComponents))
     {
         return false;
     }
@@ -284,39 +337,51 @@ BuImage::~BuImage()
 
 BuImage::BuImage(const BuImage& image, const IntRect& crop)
 {
+    width = 0;
+    height = 0;
+    components = image.components;
+    pixels = nullptr;
+    if (!image.pixels || !validImageSize(crop.width, crop.height, components)) return;
+    pixels = (unsigned char*) calloc(static_cast<size_t>(crop.width) * static_cast<size_t>(crop.height), 4);
+    if (!pixels) return;
     width = crop.width;
     height = crop.height;
-    components = image.components;
-    pixels = (unsigned char*) malloc(width * height * 4);
-    memset(pixels, 0, width * height * 4);
-    for (int y = (int) crop.y, offsetSize = 0; y < (int) (crop.y + crop.height); y++)
-    {
-        memcpy(pixels + offsetSize,
-                ((unsigned char*) image.pixels) + (y * image.width + (int) crop.x) * components,
-                (int) crop.width * components);
-        offsetSize += ((int) crop.width * components);
-    }
+    const long long x0 = crop.x < 0 ? 0 : crop.x;
+    const long long y0 = crop.y < 0 ? 0 : crop.y;
+    const long long x1 = static_cast<long long>(crop.x) + crop.width < image.width ? static_cast<long long>(crop.x) + crop.width : image.width;
+    const long long y1 = static_cast<long long>(crop.y) + crop.height < image.height ? static_cast<long long>(crop.y) + crop.height : image.height;
+    if (x0 >= x1 || y0 >= y1) return;
+    const size_t bytes = static_cast<size_t>(x1 - x0) * static_cast<size_t>(components);
+    for (long long y = y0; y < y1; ++y)
+        memcpy(pixels + (static_cast<size_t>(y - crop.y) * static_cast<size_t>(width) + static_cast<size_t>(x0 - crop.x)) * static_cast<size_t>(components),
+                image.pixels + (static_cast<size_t>(y) * static_cast<size_t>(image.width) + static_cast<size_t>(x0)) * static_cast<size_t>(components), bytes);
 }
 
 BuImage::BuImage(int w, int h, int components)
 {
-
+    width = 0;
+    height = 0;
+    this->components = components;
+    pixels = nullptr;
+    if (!validImageSize(w, h, components)) return;
+    pixels = (unsigned char*) calloc(static_cast<size_t>(w) * static_cast<size_t>(h), 4);
+    if (!pixels) return;
     width = w;
     height = h;
-    this->components = components;
-    pixels = (unsigned char*) malloc(w * h * 4);
-    memset(pixels, 0, w * h * 4);
 }
 
 BuImage::BuImage(int w, int h, int components, unsigned char* data)
 {
-
-    pixels = (unsigned char*) malloc(w * h * 4);
-    memset(pixels, 0, w * h * 4);
+    width = 0;
+    height = 0;
+    this->components = components;
+    pixels = nullptr;
+    if (!validImageSize(w, h, components)) return;
+    pixels = (unsigned char*) calloc(static_cast<size_t>(w) * static_cast<size_t>(h), 4);
+    if (!pixels) return;
     width = w;
     height = h;
-    this->components = components;
-    memcpy(pixels, data, w * h * components);
+    if (data) memcpy(pixels, data, static_cast<size_t>(w) * static_cast<size_t>(h) * static_cast<size_t>(components));
 }
 
 void BuImage::Clear()
@@ -466,6 +531,7 @@ void BuImage::Fill(u32 rgba)
 
 bool BuImage::Load(const char* file_name)
 {
+    if (!file_name) return false;
     int width = 0;
     int height = 0;
     int sourceComponents = 0;
@@ -624,28 +690,65 @@ void BuImage::FlipHorizontal()
 
 void BuImage::DrawLine(int x1, int y1, int x2, int y2, const Color& color)
 {
-    int dx = abs(x2 - x1);
-    int dy = abs(y2 - y1);
-    int sx = (x1 < x2) ? 1 : -1;
-    int sy = (y1 < y2) ? 1 : -1;
-    int err = dx - dy;
+    if (!pixels) return;
+    // the part of the line that is inside the image (Liang-Barsky), so a line from far away costs what it draws
+    long long ax = x1, ay = y1, bx = x2, by = y2;
+    const long long maxX = width - 1, maxY = height - 1;
+    const bool inside = ax >= 0 && ax <= maxX && bx >= 0 && bx <= maxX && ay >= 0 && ay <= maxY && by >= 0 && by <= maxY;
+    if (!inside)
+    {
+        double t0 = 0.0, t1 = 1.0;
+        const double dx = static_cast<double>(bx - ax), dy = static_cast<double>(by - ay);
+        const double p[4] = {-dx, dx, -dy, dy};
+        const double q[4] = {static_cast<double>(ax), static_cast<double>(maxX - ax), static_cast<double>(ay), static_cast<double>(maxY - ay)};
+        for (int k = 0; k < 4; ++k)
+        {
+            if (p[k] == 0.0)
+            {
+                if (q[k] < 0.0) return;
+                continue;
+            }
+            const double r = q[k] / p[k];
+            if (p[k] < 0.0)
+            {
+                if (r > t1) return;
+                if (r > t0) t0 = r;
+            }
+            else
+            {
+                if (r < t0) return;
+                if (r < t1) t1 = r;
+            }
+        }
+        const long long cx1 = ax + static_cast<long long>(std::floor(t0 * dx + 0.5)), cy1 = ay + static_cast<long long>(std::floor(t0 * dy + 0.5));
+        const long long cx2 = ax + static_cast<long long>(std::floor(t1 * dx + 0.5)), cy2 = ay + static_cast<long long>(std::floor(t1 * dy + 0.5));
+        ax = cx1;
+        ay = cy1;
+        bx = cx2;
+        by = cy2;
+    }
+    long long dx = ax < bx ? bx - ax : ax - bx;
+    long long dy = ay < by ? by - ay : ay - by;
+    const long long sx = (ax < bx) ? 1 : -1;
+    const long long sy = (ay < by) ? 1 : -1;
+    long long err = dx - dy;
 
     while (true)
     {
-        SetPixel(x1, y1, color.r, color.g, color.b, color.a);
+        SetPixel(static_cast<u32>(ax), static_cast<u32>(ay), color.r, color.g, color.b, color.a);
 
-        if (x1 == x2 && y1 == y2) break;
+        if (ax == bx && ay == by) break;
 
-        int e2 = 2 * err;
+        const long long e2 = 2 * err;
         if (e2 > -dy)
         {
             err -= dy;
-            x1 += sx;
+            ax += sx;
         }
         if (e2 < dx)
         {
             err += dx;
-            y1 += sy;
+            ay += sy;
         }
     }
 }
@@ -735,13 +838,14 @@ BuImage* BuImage::ConvertToRGBA() const
 BuImage* BuImage::Resize(int newWidth, int newHeight) const
 {
     BuImage* result = new BuImage(newWidth, newHeight, components);
+    if (!result->pixels || !pixels) return result;
 
     for (int y = 0; y < newHeight; y++)
     {
         for (int x = 0; x < newWidth; x++)
         {
-            int srcX = (x * width) / newWidth;
-            int srcY = (y * height) / newHeight;
+            const int srcX = static_cast<int>((static_cast<long long>(x) * width) / newWidth);
+            const int srcY = static_cast<int>((static_cast<long long>(y) * height) / newHeight);
 
             u32 pixel = GetPixel(srcX, srcY);
             result->SetPixel(x, y, pixel);
@@ -756,45 +860,15 @@ void BuImage::CopyRegion(const BuImage& source, const IntRect& srcRect, int dstX
     if (!source.pixels || !pixels) return;
     if (source.components != components) return;
 
-    int srcX = srcRect.x;
-    int srcY = srcRect.y;
-    int srcW = srcRect.width;
-    int srcH = srcRect.height;
+    long long srcX, srcY, dx0, dy0, w, h;
+    if (!clipBlit(source, srcRect, dstX, dstY, width, height, srcX, srcY, dx0, dy0, w, h)) return;
 
-    // Clamp source rect
-    if (srcX < 0)
-    {
-        srcW += srcX;
-        dstX -= srcX;
-        srcX = 0;
-    }
-    if (srcY < 0)
-    {
-        srcH += srcY;
-        dstY -= srcY;
-        srcY = 0;
-    }
-    if (srcX + srcW > source.width) srcW = source.width - srcX;
-    if (srcY + srcH > source.height) srcH = source.height - srcY;
-
-    // Copy pixel by pixel
-    for (int y = 0; y < srcH; y++)
-    {
-        for (int x = 0; x < srcW; x++)
+    for (long long y = 0; y < h; y++)
+        for (long long x = 0; x < w; x++)
         {
-            int sx = srcX + x;
-            int sy = srcY + y;
-            int dx = dstX + x;
-            int dy = dstY + y;
-
-            // Check destination bounds
-            if (dx >= 0 && dx < width && dy >= 0 && dy < height)
-            {
-                Color c = source.GetPixelColor(sx, sy);
-                SetPixel(dx, dy, c.r, c.g, c.b, c.a);
-            }
+            Color c = source.GetPixelColor(static_cast<u32>(srcX + x), static_cast<u32>(srcY + y));
+            SetPixel(static_cast<u32>(dx0 + x), static_cast<u32>(dy0 + y), c.r, c.g, c.b, c.a);
         }
-    }
 }
 
 void BuImage::DrawPixmapBlended(const BuImage& source, int x, int y, float opacity, BlendMode mode)
@@ -807,39 +881,15 @@ void BuImage::DrawPixmapBlended(const BuImage& source, int x, int y, const IntRe
 {
     if (!source.pixels || !pixels) return;
 
-    int srcX = srcRect.x;
-    int srcY = srcRect.y;
-    int srcW = srcRect.width;
-    int srcH = srcRect.height;
+    long long srcX, srcY, dx0, dy0, w, h;
+    if (!clipBlit(source, srcRect, x, y, width, height, srcX, srcY, dx0, dy0, w, h)) return;
 
-    if (srcX < 0)
-    {
-        srcW += srcX;
-        x -= srcX;
-        srcX = 0;
-    }
-    if (srcY < 0)
-    {
-        srcH += srcY;
-        y -= srcY;
-        srcY = 0;
-    }
-    if (srcX + srcW > source.width) srcW = source.width - srcX;
-    if (srcY + srcH > source.height) srcH = source.height - srcY;
-
-    for (int iy = 0; iy < srcH; ++iy)
-    {
-        for (int ix = 0; ix < srcW; ++ix)
+    for (long long iy = 0; iy < h; ++iy)
+        for (long long ix = 0; ix < w; ++ix)
         {
-            const int dstX = x + ix;
-            const int dstY = y + iy;
-            if (dstX < 0 || dstX >= width || dstY < 0 || dstY >= height) continue;
-
-            const Color srcColor =
-                    source.GetPixelColor(static_cast<u32>(srcX + ix), static_cast<u32>(srcY + iy));
-            BlendPixel(static_cast<u32>(dstX), static_cast<u32>(dstY), srcColor, opacity, mode);
+            const Color srcColor = source.GetPixelColor(static_cast<u32>(srcX + ix), static_cast<u32>(srcY + iy));
+            BlendPixel(static_cast<u32>(dx0 + ix), static_cast<u32>(dy0 + iy), srcColor, opacity, mode);
         }
-    }
 }
 
 void BuImage::ReplaceColor(const Color& from, const Color& to, float threshold)
@@ -903,95 +953,71 @@ void BuImage::SetColorKey(const Color& key, float threshold)
 
 void BuImage::DrawRect(int x, int y, int w, int h, const Color& color, bool fill)
 {
-    if (!pixels) return;
+    if (!pixels || w <= 0 || h <= 0) return;
+
+    const long long x0 = x, y0 = y, x1 = static_cast<long long>(x) + w - 1, y1 = static_cast<long long>(y) + h - 1;
+    const long long cx0 = x0 < 0 ? 0 : x0, cy0 = y0 < 0 ? 0 : y0;
+    const long long cx1 = x1 >= width ? width - 1 : x1, cy1 = y1 >= height ? height - 1 : y1;
+    if (cx0 > cx1 || cy0 > cy1) return;
+    auto put = [&](long long px, long long py) { SetPixel(static_cast<u32>(px), static_cast<u32>(py), color.r, color.g, color.b, color.a); };
 
     if (fill)
     {
-        // Preencher retângulo
-        for (int dy = 0; dy < h; dy++)
-        {
-            for (int dx = 0; dx < w; dx++)
-            {
-                int px = x + dx;
-                int py = y + dy;
-
-                if (px >= 0 && px < width && py >= 0 && py < height)
-                {
-                    SetPixel(px, py, color.r, color.g, color.b, color.a);
-                }
-            }
-        }
+        for (long long py = cy0; py <= cy1; py++)
+            for (long long px = cx0; px <= cx1; px++) put(px, py);
     }
     else
     {
-        // Desenhar apenas bordas
-        // Linha superior
-        for (int dx = 0; dx < w; dx++)
-        {
-            if (x + dx >= 0 && x + dx < width && y >= 0 && y < height)
-                SetPixel(x + dx, y, color.r, color.g, color.b, color.a);
-        }
-
-        // Linha inferior
-        for (int dx = 0; dx < w; dx++)
-        {
-            if (x + dx >= 0 && x + dx < width && y + h - 1 >= 0 && y + h - 1 < height)
-                SetPixel(x + dx, y + h - 1, color.r, color.g, color.b, color.a);
-        }
-
-        // Linha esquerda
-        for (int dy = 0; dy < h; dy++)
-        {
-            if (x >= 0 && x < width && y + dy >= 0 && y + dy < height)
-                SetPixel(x, y + dy, color.r, color.g, color.b, color.a);
-        }
-
-        // Linha direita
-        for (int dy = 0; dy < h; dy++)
-        {
-            if (x + w - 1 >= 0 && x + w - 1 < width && y + dy >= 0 && y + dy < height)
-                SetPixel(x + w - 1, y + dy, color.r, color.g, color.b, color.a);
-        }
+        if (y0 >= 0 && y0 < height)
+            for (long long px = cx0; px <= cx1; px++) put(px, y0);
+        if (y1 >= 0 && y1 < height)
+            for (long long px = cx0; px <= cx1; px++) put(px, y1);
+        if (x0 >= 0 && x0 < width)
+            for (long long py = cy0; py <= cy1; py++) put(x0, py);
+        if (x1 >= 0 && x1 < width)
+            for (long long py = cy0; py <= cy1; py++) put(x1, py);
     }
 }
 
 void BuImage::DrawCircle(int cx, int cy, int radius, const Color& color, bool fill)
 {
-    if (!pixels) return;
+    if (!pixels || radius < 0) return;
+
+    // farthest and nearest point of the image from the centre: a circle that holds the whole image or misses it draws nothing
+    const double fx = static_cast<double>(cx) < width * 0.5 ? static_cast<double>(width - 1) - cx : static_cast<double>(cx);
+    const double fy = static_cast<double>(cy) < height * 0.5 ? static_cast<double>(height - 1) - cy : static_cast<double>(cy);
+    const double nx = cx < 0 ? -static_cast<double>(cx) : (cx > width - 1 ? static_cast<double>(cx) - (width - 1) : 0.0);
+    const double ny = cy < 0 ? -static_cast<double>(cy) : (cy > height - 1 ? static_cast<double>(cy) - (height - 1) : 0.0);
+    const double farSq = fx * fx + fy * fy, nearSq = nx * nx + ny * ny;
+    const double r = static_cast<double>(radius);
+    if (nearSq > (r + 1.5) * (r + 1.5)) return;
+    if (!fill && farSq < (r - 1.5) * (r - 1.5)) return;
 
     if (fill)
     {
         // Círculo preenchido
-        int radiusSq = radius * radius;
+        const long long radiusSq = static_cast<long long>(radius) * radius;
+        const long long yFrom = std::max<long long>(-static_cast<long long>(radius), -static_cast<long long>(cy));
+        const long long yTo = std::min<long long>(radius, static_cast<long long>(height) - 1 - cy);
+        const long long xFrom = std::max<long long>(-static_cast<long long>(radius), -static_cast<long long>(cx));
+        const long long xTo = std::min<long long>(radius, static_cast<long long>(width) - 1 - cx);
 
-        for (int y = -radius; y <= radius; y++)
-        {
-            for (int x = -radius; x <= radius; x++)
-            {
+        for (long long y = yFrom; y <= yTo; y++)
+            for (long long x = xFrom; x <= xTo; x++)
                 if (x * x + y * y <= radiusSq)
-                {
-                    int px = cx + x;
-                    int py = cy + y;
-
-                    if (px >= 0 && px < width && py >= 0 && py < height)
-                    {
-                        SetPixel(px, py, color.r, color.g, color.b, color.a);
-                    }
-                }
-            }
-        }
+                    SetPixel(static_cast<u32>(cx + x), static_cast<u32>(cy + y), color.r, color.g, color.b, color.a);
     }
     else
     {
         // Círculo outline (Bresenham)
-        int x = 0;
-        int y = radius;
-        int d = 3 - 2 * radius;
+        long long x = 0;
+        long long y = radius;
+        long long d = 3 - 2 * static_cast<long long>(radius);
 
-        auto drawCirclePoints = [&](int px, int py)
+        auto drawCirclePoints = [&](long long px, long long py)
         {
             if (px >= 0 && px < width && py >= 0 && py < height)
-                SetPixel(px, py, color.r, color.g, color.b, color.a);
+                SetPixel(static_cast<u32>(px), static_cast<u32>(py), color.r, color.g, color.b, color.a);
         };
 
         while (x <= y)
@@ -1023,46 +1049,7 @@ void BuImage::DrawCircle(int cx, int cy, int radius, const Color& color, bool fi
 
 void BuImage::DrawPixmap(const BuImage& source, int x, int y)
 {
-    if (!pixels || !source.pixels) return;
-
-    for (int sy = 0; sy < source.height; sy++)
-    {
-        for (int sx = 0; sx < source.width; sx++)
-        {
-            int dx = x + sx;
-            int dy = y + sy;
-
-            if (dx >= 0 && dx < width && dy >= 0 && dy < height)
-            {
-                Color c = source.GetPixelColor(sx, sy);
-
-                // Se source tem alpha, fazer blend
-                if (source.components == 4 || source.components == 2)
-                {
-                    if (c.a == 255)
-                    {
-                        SetPixel(dx, dy, c.r, c.g, c.b, c.a);
-                    }
-                    else if (c.a > 0)
-                    {
-                        // Alpha blend
-                        Color dst = GetPixelColor(dx, dy);
-                        float alpha = c.a / 255.0f;
-
-                        u8 r = (u8) (c.r * alpha + dst.r * (1.0f - alpha));
-                        u8 g = (u8) (c.g * alpha + dst.g * (1.0f - alpha));
-                        u8 b = (u8) (c.b * alpha + dst.b * (1.0f - alpha));
-
-                        SetPixel(dx, dy, r, g, b, dst.a);
-                    }
-                }
-                else
-                {
-                    SetPixel(dx, dy, c.r, c.g, c.b, 255);
-                }
-            }
-        }
-    }
+    DrawPixmap(source, x, y, IntRect(0, 0, source.width, source.height));
 }
 
 // Versão com source rect
@@ -1070,61 +1057,38 @@ void BuImage::DrawPixmap(const BuImage& source, int x, int y, const IntRect& src
 {
     if (!pixels || !source.pixels) return;
 
-    int srcX = srcRect.x;
-    int srcY = srcRect.y;
-    int srcW = srcRect.width;
-    int srcH = srcRect.height;
+    long long srcX, srcY, dx0, dy0, w, h;
+    if (!clipBlit(source, srcRect, x, y, width, height, srcX, srcY, dx0, dy0, w, h)) return;
 
-    // Clamp source rect
-    if (srcX < 0)
+    for (long long sy = 0; sy < h; sy++)
     {
-        srcW += srcX;
-        x -= srcX;
-        srcX = 0;
-    }
-    if (srcY < 0)
-    {
-        srcH += srcY;
-        y -= srcY;
-        srcY = 0;
-    }
-    if (srcX + srcW > source.width) srcW = source.width - srcX;
-    if (srcY + srcH > source.height) srcH = source.height - srcY;
-
-    for (int sy = 0; sy < srcH; sy++)
-    {
-        for (int sx = 0; sx < srcW; sx++)
+        for (long long sx = 0; sx < w; sx++)
         {
-            int dx = x + sx;
-            int dy = y + sy;
+            const u32 dx = static_cast<u32>(dx0 + sx), dy = static_cast<u32>(dy0 + sy);
+            Color c = source.GetPixelColor(static_cast<u32>(srcX + sx), static_cast<u32>(srcY + sy));
 
-            if (dx >= 0 && dx < width && dy >= 0 && dy < height)
+            // Alpha blend se necessário
+            if (source.components == 4 || source.components == 2)
             {
-                Color c = source.GetPixelColor(srcX + sx, srcY + sy);
-
-                // Alpha blend se necessário
-                if (source.components == 4 || source.components == 2)
+                if (c.a == 255)
                 {
-                    if (c.a == 255)
-                    {
-                        SetPixel(dx, dy, c.r, c.g, c.b, c.a);
-                    }
-                    else if (c.a > 0)
-                    {
-                        Color dst = GetPixelColor(dx, dy);
-                        float alpha = c.a / 255.0f;
-
-                        u8 r = (u8) (c.r * alpha + dst.r * (1.0f - alpha));
-                        u8 g = (u8) (c.g * alpha + dst.g * (1.0f - alpha));
-                        u8 b = (u8) (c.b * alpha + dst.b * (1.0f - alpha));
-
-                        SetPixel(dx, dy, r, g, b, dst.a);
-                    }
+                    SetPixel(dx, dy, c.r, c.g, c.b, c.a);
                 }
-                else
+                else if (c.a > 0)
                 {
-                    SetPixel(dx, dy, c.r, c.g, c.b, 255);
+                    Color dst = GetPixelColor(dx, dy);
+                    float alpha = c.a / 255.0f;
+
+                    u8 r = (u8) (c.r * alpha + dst.r * (1.0f - alpha));
+                    u8 g = (u8) (c.g * alpha + dst.g * (1.0f - alpha));
+                    u8 b = (u8) (c.b * alpha + dst.b * (1.0f - alpha));
+
+                    SetPixel(dx, dy, r, g, b, dst.a);
                 }
+            }
+            else
+            {
+                SetPixel(dx, dy, c.r, c.g, c.b, 255);
             }
         }
     }
@@ -1134,6 +1098,7 @@ void BuImage::DrawPixmap(const BuImage& source, int x, int y, const IntRect& src
 BuImage* BuImage::ApplyBlur(int radius) const
 {
     if (!pixels || radius < 1) return nullptr;
+    if (radius > 256) radius = 256;
 
     BuImage* result = new BuImage(width, height, components);
 
@@ -1373,10 +1338,10 @@ BuImage* BuImage::Crop(const IntRect& rect) const
     }
 
     // Validar e ajustar rect aos limites da imagem
-    int x = rect.x;
-    int y = rect.y;
-    int w = rect.width;
-    int h = rect.height;
+    long long x = rect.x;
+    long long y = rect.y;
+    long long w = rect.width;
+    long long h = rect.height;
 
     // Clamp aos limites
     if (x < 0)
@@ -1400,12 +1365,12 @@ BuImage* BuImage::Crop(const IntRect& rect) const
     // Verificar se o rect resultante é válido
     if (w <= 0 || h <= 0)
     {
-        fprintf(stderr, "[PIXMAP] Invalid crop rect: width=%d, height=%d", w, h);
+        fprintf(stderr, "[PIXMAP] Invalid crop rect: width=%lld, height=%lld", w, h);
         return nullptr;
     }
 
     // Criar nova pixmap
-    BuImage* result = new BuImage(w, h, components);
+    BuImage* result = new BuImage(static_cast<int>(w), static_cast<int>(h), components);
     if (!result || !result->pixels)
     {
         fprintf(stderr, "[PIXMAP] Failed to create cropped pixmap");
@@ -1414,12 +1379,12 @@ BuImage* BuImage::Crop(const IntRect& rect) const
     }
 
     // Copiar dados linha por linha (otimizado)
-    int bytesPerRow = w * components;
+    const size_t bytesPerRow = static_cast<size_t>(w) * static_cast<size_t>(components);
 
-    for (int row = 0; row < h; row++)
+    for (long long row = 0; row < h; row++)
     {
-        unsigned char* srcRow = pixels + ((y + row) * width + x) * components;
-        unsigned char* dstRow = result->pixels + row * bytesPerRow;
+        unsigned char* srcRow = pixels + (static_cast<size_t>(y + row) * static_cast<size_t>(width) + static_cast<size_t>(x)) * static_cast<size_t>(components);
+        unsigned char* dstRow = result->pixels + static_cast<size_t>(row) * bytesPerRow;
         memcpy(dstRow, srcRow, bytesPerRow);
     }
 
@@ -1477,10 +1442,10 @@ BuImage* BuImage::CropExtended(const IntRect& rect, bool fillTransparent) const
     }
 
     // Calcular região de overlap (área que realmente existe na imagem fonte)
-    int srcStartX = std::max(0, x);
-    int srcStartY = std::max(0, y);
-    int srcEndX = std::min(width, x + w);
-    int srcEndY = std::min(height, y + h);
+    const long long srcStartX = std::max<long long>(0, x);
+    const long long srcStartY = std::max<long long>(0, y);
+    const long long srcEndX = std::min<long long>(width, static_cast<long long>(x) + w);
+    const long long srcEndY = std::min<long long>(height, static_cast<long long>(y) + h);
 
     // Se não há overlap, retornar imagem vazia preenchida
     if (srcStartX >= srcEndX || srcStartY >= srcEndY)
@@ -1489,20 +1454,20 @@ BuImage* BuImage::CropExtended(const IntRect& rect, bool fillTransparent) const
     }
 
     // Calcular offset no destino
-    int dstOffsetX = srcStartX - x;
-    int dstOffsetY = srcStartY - y;
+    const long long dstOffsetX = srcStartX - x;
+    const long long dstOffsetY = srcStartY - y;
 
     // Dimensões da área a copiar
-    int copyWidth = srcEndX - srcStartX;
-    int copyHeight = srcEndY - srcStartY;
+    const long long copyWidth = srcEndX - srcStartX;
+    const long long copyHeight = srcEndY - srcStartY;
 
     // Copiar linha por linha (otimizado)
-    int bytesPerRow = copyWidth * components;
+    const size_t bytesPerRow = static_cast<size_t>(copyWidth) * static_cast<size_t>(components);
 
-    for (int row = 0; row < copyHeight; row++)
+    for (long long row = 0; row < copyHeight; row++)
     {
-        unsigned char* srcRow = pixels + ((srcStartY + row) * width + srcStartX) * components;
-        unsigned char* dstRow = result->pixels + ((dstOffsetY + row) * w + dstOffsetX) * components;
+        unsigned char* srcRow = pixels + (static_cast<size_t>(srcStartY + row) * static_cast<size_t>(width) + static_cast<size_t>(srcStartX)) * static_cast<size_t>(components);
+        unsigned char* dstRow = result->pixels + (static_cast<size_t>(dstOffsetY + row) * static_cast<size_t>(w) + static_cast<size_t>(dstOffsetX)) * static_cast<size_t>(components);
         memcpy(dstRow, srcRow, bytesPerRow);
     }
 

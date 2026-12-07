@@ -246,9 +246,9 @@ public:
     }
 
     // ── Structure ─────────────────────────────────────────────────────────
-    int rowCount(const ModelIndex& = {}) const override
+    int rowCount(const ModelIndex& parent = {}) const override
     {
-        return static_cast<int>(rows_.size());
+        return parent.isValid() ? 0 : static_cast<int>(rows_.size());
     }
     int columnCount(const ModelIndex& = {}) const override
     {

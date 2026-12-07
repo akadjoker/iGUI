@@ -59,8 +59,8 @@ inline void strokeArcBand(ig::retained::DrawList& list, float cx, float cy, floa
         float startAngle, float sweepAngle, float fromTurn, float toTurn, const Color& color,
         float thickness)
 {
-    if (toTurn <= fromTurn) return;
-    const float span = toTurn - fromTurn;
+    if (!(toTurn > fromTurn) || !std::isfinite(toTurn) || !std::isfinite(fromTurn)) return;
+    const float span = std::min(toTurn - fromTurn, 64.0f);
     const int steps = std::max(2, static_cast<int>(std::ceil(span * 48.0f)));
     for (int i = 0; i <= steps; ++i)
     {
@@ -1142,11 +1142,12 @@ void WaveformView::setViewRange(float start, float end)
     markDirty();
 }
 
-ct::Vector<WaveformView::EnvPair> WaveformView::buildEnvelope(int ch, float vs, float ve,
-        int pw) const
+void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const
 {
-    ct::Vector<EnvPair> env(pw, { 0.f, 0.f });
-    if (sampleCount_ <= 0 || pw <= 0) return env;
+    env.clear();
+    if (pw <= 0 || pw > 65536) return;
+    env.resize(static_cast<size_t>(pw), EnvPair{ 0.f, 0.f });
+    if (sampleCount_ <= 0) return;
     for (int px = 0; px < pw; ++px)
     {
         float t0 = vs + (ve - vs) * (float(px) / pw);
@@ -1173,7 +1174,6 @@ ct::Vector<WaveformView::EnvPair> WaveformView::buildEnvelope(int ch, float vs, 
         }
         env[px] = { mn, mx };
     }
-    return env;
 }
 
 void WaveformView::paint(PaintContext& ctx)
@@ -1212,14 +1212,14 @@ void WaveformView::paint(PaintContext& ctx)
 
             // Waveform envelope via vertical lines
             const int maxCols = 512;
-            int pw = std::min(maxCols, static_cast<int>(b.w));
-            float colW = b.w / pw;
-            auto env = buildEnvelope(ch, viewStart_, viewEnd_, pw);
+            const int pw = (b.w >= 1.f) ? static_cast<int>(std::min(static_cast<float>(maxCols), b.w)) : 0;
+            const float colW = pw > 0 ? b.w / pw : 0.f;
+            buildEnvelope(env_, ch, viewStart_, viewEnd_, pw);
             ctx.line.SetColor(waveColor_.r, waveColor_.g, waveColor_.b, 220);
             for (int px = 0; px < pw; ++px)
             {
-                float top = mid - env[px].mx * chH * 0.5f;
-                float bottom = mid - env[px].mn * chH * 0.5f;
+                float top = mid - env_[px].mx * chH * 0.5f;
+                float bottom = mid - env_[px].mn * chH * 0.5f;
                 if (bottom <= top) bottom = top + 1.f;
                 ctx.drawLine(b.x + (px + 0.5f) * colW, top, b.x + (px + 0.5f) * colW, bottom);
             }
@@ -1371,6 +1371,7 @@ void PianoRoll::addNote(int pitch, float start, float length)
 {
     // a note with a start or a length that is not a number would be a rectangle that is not a number
     if (Math::isNaN(start) || Math::isNaN(length)) return;
+    pitch = std::clamp(pitch, -65536, 65536); // (far beyond any keyboard, and the row arithmetic below stays in the int)
     notes_.push_back({ pitch, Math::sane(start, 0.0f, -kMaxBeat, kMaxBeat), Math::sane(length, 0.01f, 0.01f, kMaxBeat) });
     markDirty();
 }
@@ -1467,7 +1468,7 @@ float PianoRoll::pitchToY(int pitch) const
 // (absoluteRect) every time it is asked, which is once for each row, line and note if each of them calls the one-argument form.
 float PianoRoll::pitchToY(int pitch, const Rect& ga) const
 {
-    return ga.y + (pitchHi_ - 1 - pitch) * rowH_;
+    return ga.y + static_cast<float>(pitchHi_ - 1 - std::clamp(pitch, -65536, 65536)) * rowH_;
 }
 
 int PianoRoll::yToPitch(float y) const

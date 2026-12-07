@@ -1,0 +1,531 @@
+GUI::AddControl                                              igui_core
+GUI::AlignCenter                                             igui_g3_api
+GUI::AlignLeft                                               igui_g3_api
+GUI::AlignRight                                              igui_g3_api
+GUI::AnyControlActive                                        igui_core, igui_g3_api
+GUI::BeginFrame                                              igui_core, igui_g3_api
+GUI::BeginWindow                                             igui_core, igui_g3_api
+GUI::BlueTheme                                               igui_g3_api
+GUI::Button                                                  igui_core
+GUI::Checkbox                                                igui_core
+GUI::ColorPicker                                             igui_core
+GUI::Control&& ct::detail::forward<GUI::Control>             igui_core
+GUI::Control::Control                                        igui_core
+GUI::DarkTheme                                               igui_g3_api
+GUI::DisplayClip                                             igui_core, igui_g3_api
+GUI::DragFloat                                               igui_core
+GUI::DrawCircle                                              igui_core
+GUI::DrawLine                                                igui_core, igui_g3_api
+GUI::DrawRectFilled                                          igui_core, igui_g3_api
+GUI::DrawRectOutline                                         igui_core, igui_g3_api
+GUI::DrawRoundedRect                                         igui_core
+GUI::DrawText                                                igui_core, igui_g3_api
+GUI::Dropdown                                                igui_core
+GUI::EndFrame                                                igui_core, igui_g3_api
+GUI::EndWindow                                               igui_core, igui_g3_api
+GUI::GUI                                                     igui_core, igui_g3_api
+GUI::GetCurrentWindow                                        igui_core, igui_g3_api
+GUI::GetNextControlID                                        igui_core
+GUI::GetOrCreateWindow                                       igui_core, igui_g3_api
+GUI::GetTextHeight                                           igui_core, igui_g3_api
+GUI::GetTextWidth                                            igui_core, igui_g3_api
+GUI::GetTheme                                                igui_g3_api
+GUI::GetWindowCenterX                                        igui_g3_api
+GUI::GetWindowCenterY                                        igui_g3_api
+GUI::GetWindowContentHeight                                  igui_g3_api
+GUI::GetWindowContentWidth                                   igui_g3_api
+GUI::Init                                                    igui_core, igui_g3_api
+GUI::IsFocused                                               igui_g3_api
+GUI::IsMouseDown                                             igui_core
+GUI::IsMousePressed                                          igui_core, igui_g3_api
+GUI::IsMouseReleased                                         igui_core, igui_g3_api
+GUI::IsPointInRect                                           igui_core, igui_g3_api
+GUI::IsWindowFocused                                         igui_g3_api
+GUI::IsWindowHovered                                         igui_g3_api
+GUI::Label                                                   igui_core, igui_g3_api
+GUI::LabelColored                                            igui_core
+GUI::LightTheme                                              igui_g3_api
+GUI::ListBox                                                 igui_core
+GUI::MakeContentPos                                          igui_core, igui_g3_api
+GUI::MakeContentRect                                         igui_core, igui_g3_api
+GUI::ProgressBar                                             igui_core
+GUI::PushEvent                                               igui_core, igui_g3_api
+GUI::RadioButton                                             igui_core
+GUI::Release                                                 igui_core, igui_g3_api
+GUI::RenderWindow                                            igui_core, igui_g3_api
+GUI::Separator                                               igui_g3_api
+GUI::SeparatorText                                           igui_core, igui_g3_api
+GUI::SetNextWindowPos                                        igui_g3_api
+GUI::SetNextWindowSize                                       igui_g3_api
+GUI::SetTheme                                                igui_g3_api
+GUI::SetWindowFlags                                          igui_g3_api
+GUI::SliderFloat                                             igui_core
+GUI::SliderFloatVertical                                     igui_core
+GUI::SliderInt                                               igui_core
+GUI::SliderIntVertical                                       igui_core
+GUI::SortWindowsByZOrder                                     igui_core, igui_g3_api
+GUI::Spinner                                                 igui_core
+GUI::Text                                                    igui_core
+GUI::TextInput                                               igui_core
+GUI::ToggleSwitch                                            igui_core
+GUI::UpdateWindowInteraction                                 igui_core, igui_g3_api
+GUI::~GUI                                                    igui_core, igui_g3_api
+ig::Context::ChildScrollState& ct::HashMap<unsigned long, ig::Context::ChildScrollState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::ChildScrollState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::ChildScrollState& ct::HashMap<unsigned long, ig::Context::ChildScrollState, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long const&, ig::Context::ChildScrollState> igui_item_status
+ig::Context::ChildScrollState&& ct::detail::forward<ig::Context::ChildScrollState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::ChildScrollState::ChildScrollState              igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::ChildState::ChildState                          igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::ColorPickerState& ct::HashMap<unsigned long, ig::Context::ColorPickerState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::ColorPickerState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::ColorPickerState&& ct::detail::forward<ig::Context::ColorPickerState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::ColorPickerState::ColorPickerState              igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::Context                                         igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::DockPanelState::DockPanelState                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DockSpaceState& ct::HashMap<unsigned long, ig::Context::DockSpaceState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::DockSpaceState&> igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DockSpaceState& ct::detail::forward<ig::Context::DockSpaceState&> igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DockSpaceState* ct::detail::BlockSlab<ig::Context::DockSpaceState>::take<ct::HeapAlloc> igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DockSpaceState::DockSpaceState                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DockTabState::DockTabState                      igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::DragDropState::DragDropState                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::FontPush::FontPush                              igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::Gizmo2DState& ct::HashMap<unsigned long, ig::Context::Gizmo2DState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::Gizmo2DState> igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::Gizmo2DState&& ct::detail::forward<ig::Context::Gizmo2DState> igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::Gizmo2DState::Gizmo2DState                      igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::Gizmo3DState& ct::HashMap<unsigned long, ig::Context::Gizmo3DState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::Gizmo3DState> igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::Gizmo3DState&& ct::detail::forward<ig::Context::Gizmo3DState> igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::Gizmo3DState::Gizmo3DState                      igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::GroupState::GroupState                          igui_item_status
+ig::Context::ItemStatus::ItemStatus                          igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::LayoutState::LayoutState                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::MultiSelectState::MultiSelectState              igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::NumericEditState& ct::HashMap<unsigned long, ig::Context::NumericEditState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::NumericEditState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::NumericEditState& ct::HashMap<unsigned long, ig::Context::NumericEditState, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long const&, ig::Context::NumericEditState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::NumericEditState&& ct::detail::forward<ig::Context::NumericEditState> igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::PointerState::PointerState                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::PopupContentState::PopupContentState            igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::PopupEntry::PopupEntry                          igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::PropertyRowState::PropertyRowState              igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::SequenceDrag& ct::HashMap<unsigned long, ig::Context::SequenceDrag, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::SequenceDrag> igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::SequenceDrag& ct::HashMap<unsigned long, ig::Context::SequenceDrag, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long const&, ig::Context::SequenceDrag> igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::SequenceDrag&& ct::detail::forward<ig::Context::SequenceDrag> igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::SplitterState& ct::HashMap<unsigned long, ig::Context::SplitterState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::SplitterState&> igui_splitters
+ig::Context::SplitterState& ct::HashMap<unsigned long, ig::Context::SplitterState, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long const&, ig::Context::SplitterState&> igui_splitters
+ig::Context::SplitterState& ct::detail::forward<ig::Context::SplitterState&> igui_splitters
+ig::Context::SplitterState&& ct::detail::forward<ig::Context::SplitterState> igui_splitters
+ig::Context::StyleColorPush::StyleColorPush                  igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::StyleVarPush::StyleVarPush                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::TabBarState& ct::HashMap<unsigned long, ig::Context::TabBarState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::TabBarState> igui_item_status
+ig::Context::TabBarState&& ct::detail::forward<ig::Context::TabBarState> igui_item_status
+ig::Context::TabBarState* ct::detail::BlockSlab<ig::Context::TabBarState>::take<ct::HeapAlloc> igui_item_status
+ig::Context::TabBarState::TabBarState                        igui_item_status
+ig::Context::TabBarSubmitState::TabBarSubmitState            igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::TabContentState::TabContentState                igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::TableOrderState& ct::HashMap<unsigned long, ig::Context::TableOrderState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long&, ig::Context::TableOrderState> igui_item_status
+ig::Context::TableOrderState& ct::HashMap<unsigned long, ig::Context::TableOrderState, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long&, ig::Context::TableOrderState> igui_item_status
+ig::Context::TableOrderState&& ct::detail::forward<ig::Context::TableOrderState> igui_item_status
+ig::Context::TableOrderState* ct::detail::BlockSlab<ig::Context::TableOrderState>::take<ct::HeapAlloc> igui_item_status
+ig::Context::TableOrderState::TableOrderState                igui_item_status
+ig::Context::TableResizeState::TableResizeState              igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::TableScrollState& ct::HashMap<unsigned long, ig::Context::TableScrollState, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long&, ig::Context::TableScrollState> igui_item_status
+ig::Context::TableScrollState& ct::HashMap<unsigned long, ig::Context::TableScrollState, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long&, ig::Context::TableScrollState> igui_item_status
+ig::Context::TableScrollState&& ct::detail::forward<ig::Context::TableScrollState> igui_item_status
+ig::Context::TableScrollState::TableScrollState              igui_item_status
+ig::Context::TableState::TableState                          igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::TimeView& ct::HashMap<unsigned long, ig::Context::TimeView, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long const&, ig::Context::TimeView> igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::TimeView& ct::HashMap<unsigned long, ig::Context::TimeView, ct::Hash<unsigned long>, ct::HeapAlloc>::put_slow<unsigned long const&, ig::Context::TimeView> igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::TimeView&& ct::detail::forward<ig::Context::TimeView> igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::ToastState::ToastState                          igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::VirtualListState::VirtualListState              igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::VirtualTableState::VirtualTableState            igui_widget_gallery, igui_fuzz
+ig::Context::VirtualTreeState::VirtualTreeState              igui_widget_gallery, igui_fuzz
+ig::Context::WheelArea& ct::HashMap<unsigned long, ig::Context::WheelArea, ct::Hash<unsigned long>, ct::HeapAlloc>::put<unsigned long&, ig::Context::WheelArea&> igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows, igui_g3_api
+ig::Context::WheelArea& ct::detail::forward<ig::Context::WheelArea&> igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows, igui_g3_api
+ig::Context::acceptDragDropTarget                            igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::advanceFocus                                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::advanceLayout                                   igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api
+ig::Context::alignTextToFramePadding                         igui_widget_gallery
+ig::Context::anyPopupOpen                                    igui_item_status
+ig::Context::applyDisabledFade                               igui_widget_gallery, igui_item_status
+ig::Context::applyMultiSelectClick                           igui_item_status
+ig::Context::applySolidStyle                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::applyWindowGeometry                             igui_windows
+ig::Context::arrowButton                                     igui_widget_gallery
+ig::Context::autoButtonWidth                                 igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_g3_api
+ig::Context::availableHeight                                 igui_item_status, igui_windows
+ig::Context::availableWidth                                  igui_core, igui_widget_gallery, igui_item_status, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api
+ig::Context::beginChild                                      igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::beginCombo                                      igui_item_status, igui_g3_api
+ig::Context::beginComboImpl                                  igui_item_status, igui_g3_api
+ig::Context::beginContextMenu                                igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::beginDialog                                     igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz
+ig::Context::beginDisabled                                   igui_widget_gallery, igui_item_status
+ig::Context::beginDockPanel                                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::beginDockSpace                                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::beginDockSpaceInternal                          igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::beginDragSource                                 igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::beginFrame                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::beginGroup                                      igui_item_status
+ig::Context::beginLayout                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::beginMainMenuBar                                igui_item_status
+ig::Context::beginMainWindow                                 igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_numeric_input, igui_text_editing, igui_code_editor
+ig::Context::beginMenu                                       igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::beginMenuBar                                    igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::beginMultiSelect                                igui_item_status
+ig::Context::beginPopup                                      igui_item_status, igui_g3_api
+ig::Context::beginPopupBody                                  igui_item_status
+ig::Context::beginPopupContent                               igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::beginPopupModal                                 igui_item_status
+ig::Context::beginPropertyRow                                igui_widget_gallery, igui_fuzz
+ig::Context::beginSubMenu                                    igui_widget_gallery, igui_item_status
+ig::Context::beginTabBar                                     igui_item_status
+ig::Context::beginTabItem                                    igui_item_status
+ig::Context::beginTable                                      igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::beginTableScroll                                igui_widget_gallery, igui_item_status, igui_g3_api
+ig::Context::beginTooltip                                    igui_widget_gallery, igui_item_status
+ig::Context::beginVirtualList                                igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::beginVirtualTable                               igui_widget_gallery, igui_fuzz
+ig::Context::beginVirtualTree                                igui_widget_gallery, igui_fuzz
+ig::Context::beginWindow                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::bulletText                                      igui_widget_gallery, igui_item_status
+ig::Context::button                                          igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_g3_api
+ig::Context::buttonImpl                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_g3_api
+ig::Context::buttonIndex                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::calcItemWidth                                   igui_widget_gallery, igui_item_status, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api
+ig::Context::canRedo                                         igui_widget_gallery, igui_windows
+ig::Context::canUndo                                         igui_widget_gallery, igui_windows
+ig::Context::captureDockArrangement                          igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::cascadeWindows                                  igui_fuzz
+ig::Context::checkbox                                        igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::checkboxFlags                                   igui_widget_gallery, igui_item_status
+ig::Context::checkboxImpl                                    igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::clampWindowToViewport                           igui_core, igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows, igui_g3_api
+ig::Context::clearStyleStacks                                igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::clearUndoHistory                                igui_fuzz
+ig::Context::clearWidgetState                                igui_windows
+ig::Context::closeCurrentPopup                               igui_item_status
+ig::Context::closePopupAt                                    igui_item_status
+ig::Context::codeEditor                                      igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor
+ig::Context::codeEditorColumnAt                              igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor
+ig::Context::codeEditorColumnX                               igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor
+ig::Context::codeEditorCut                                   igui_code_editor
+ig::Context::codeEditorPaste                                 igui_code_editor
+ig::Context::collapsingHeader                                igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::collapsingHeaderImpl                            igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::colorButton                                     igui_widget_gallery, igui_g3_api
+ig::Context::colorButtonImpl                                 igui_widget_gallery, igui_g3_api
+ig::Context::colorEdit                                       igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::combineIds                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::comboBox                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::comboPopupMaxHeight                             igui_item_status
+ig::Context::configureTable                                  igui_widget_gallery, igui_item_status, igui_g3_api
+ig::Context::consumeEvents                                   igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::contentClip                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::contentRect                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::currentDrawList                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::currentWindow                                   igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::currentWindowReceivesPointer                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::cursor                                          igui_widget_gallery, igui_item_status
+ig::Context::curveEditor                                     igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::displaySize                                     igui_widget_gallery, igui_item_status
+ig::Context::dockSlotBounds                                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::dockSlotIndex                                   igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::doubleClickInterval                             igui_widget_gallery
+ig::Context::dragCore                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::dragFloat                                       igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::dragFloat2                                      igui_g3_api
+ig::Context::dragFloat3                                      igui_g3_api
+ig::Context::dragFloat4                                      igui_widget_gallery
+ig::Context::dragFloatRange2                                 igui_numeric_input
+ig::Context::dragInt                                         igui_widget_gallery, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::dragInt2                                        igui_widget_gallery
+ig::Context::dragInt3                                        igui_g3_api
+ig::Context::dragInt4                                        igui_g3_api
+ig::Context::dragIntRange2                                   igui_g3_api
+ig::Context::dragScalar                                      igui_numeric_input
+ig::Context::drawArc                                         igui_widget_gallery
+ig::Context::drawArrowGlyph                                  igui_widget_gallery
+ig::Context::drawCircleFilled                                igui_widget_gallery, igui_item_status
+ig::Context::drawClickEffect                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::drawCodeRun                                     igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor
+ig::Context::drawComboHeader                                 igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows, igui_g3_api
+ig::Context::drawDragDropPreview                             igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::drawHighlightedLine                             igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor
+ig::Context::drawLine                                        igui_widget_gallery
+ig::Context::drawPolygonFilled                               igui_widget_gallery
+ig::Context::drawRect                                        igui_g3_api
+ig::Context::drawRectFilled                                  igui_widget_gallery, igui_windows
+ig::Context::drawRectFilledRounded                           igui_interaction_harness
+ig::Context::drawRectRounded                                 igui_g3_api
+ig::Context::drawTableRowStyle                               igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::drawText                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_sdl2
+ig::Context::drawTimeRuler                                   igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::drawTimeView                                    igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::drawToasts                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::drawWindow                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::dummy                                           igui_item_status, igui_fuzz, igui_windows
+ig::Context::editNumericText                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::editTextBuffer                                  igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_numeric_input, igui_text_editing, igui_g3_api
+ig::Context::enabled                                         igui_widget_gallery
+ig::Context::endChild                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_windows
+ig::Context::endCombo                                        igui_item_status
+ig::Context::endContextMenu                                  igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::endDialog                                       igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz
+ig::Context::endDisabled                                     igui_widget_gallery, igui_item_status
+ig::Context::endDockPanel                                    igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::endDockSpace                                    igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::endFrame                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::endGroup                                        igui_item_status
+ig::Context::endMainMenuBar                                  igui_item_status
+ig::Context::endMenu                                         igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::endMenuBar                                      igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::endMultiSelect                                  igui_item_status
+ig::Context::endPopup                                        igui_item_status
+ig::Context::endPopupContent                                 igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::endPropertyRow                                  igui_widget_gallery, igui_fuzz
+ig::Context::endSubMenu                                      igui_widget_gallery, igui_item_status
+ig::Context::endTabBar                                       igui_item_status
+ig::Context::endTabItem                                      igui_item_status
+ig::Context::endTable                                        igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::endTooltip                                      igui_widget_gallery, igui_item_status
+ig::Context::endVirtualList                                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::endVirtualTable                                 igui_widget_gallery, igui_fuzz
+ig::Context::endVirtualTree                                  igui_widget_gallery, igui_fuzz
+ig::Context::endWindow                                       igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::fader                                           igui_widget_gallery
+ig::Context::fileDialog                                      igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::findPopup                                       igui_item_status, igui_g3_api
+ig::Context::fitDockSizes                                    igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::focusWindow                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::foregroundDrawList                              igui_g3_api
+ig::Context::getOrCreateWindow                               igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::gizmo2D                                         igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::gizmo3D                                         igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::gradientEditor                                  igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::hasKeyboardFocus                                igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters
+ig::Context::hashText                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::hoverDelay                                      igui_g3_api
+ig::Context::image                                           igui_widget_gallery, igui_fuzz
+ig::Context::imageButton                                     igui_widget_gallery, igui_modal_input, igui_fuzz
+ig::Context::indent                                          igui_item_status
+ig::Context::inputBlockedByModal                             igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::inputDouble                                     igui_widget_gallery
+ig::Context::inputFloat                                      igui_widget_gallery, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::inputFloat2                                     igui_numeric_input
+ig::Context::inputFloat3                                     igui_widget_gallery
+ig::Context::inputFloat4                                     igui_g3_api
+ig::Context::inputInt                                        igui_widget_gallery, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::inputInt2                                       igui_g3_api
+ig::Context::inputInt3                                       igui_g3_api
+ig::Context::inputInt4                                       igui_widget_gallery
+ig::Context::inputScalar                                     igui_numeric_input
+ig::Context::inputText                                       igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_text_editing, igui_g3_api
+ig::Context::inputTextMultiline                              igui_widget_gallery, igui_modal_input, igui_fuzz, igui_text_editing, igui_g3_api
+ig::Context::inputTextWithHint                               igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_text_editing, igui_g3_api
+ig::Context::intKind                                         igui_widget_gallery, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::invalidatePointerWindow                         igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::invisibleButton                                 igui_widget_gallery, igui_modal_input
+ig::Context::isClicked                                       igui_widget_gallery, igui_modal_input
+ig::Context::isDisabled                                      igui_widget_gallery
+ig::Context::isHovered                                       igui_widget_gallery
+ig::Context::isItemActivated                                 igui_item_status
+ig::Context::isItemActive                                    igui_item_status
+ig::Context::isItemClicked                                   igui_item_status
+ig::Context::isItemDeactivated                               igui_item_status
+ig::Context::isItemDeactivatedAfterEdit                      igui_item_status
+ig::Context::isItemDisabled                                  igui_item_status
+ig::Context::isItemDoubleClicked                             igui_widget_gallery
+ig::Context::isItemEdited                                    igui_item_status, igui_numeric_input
+ig::Context::isItemFocused                                   igui_item_status
+ig::Context::isItemHovered                                   igui_item_status, igui_windows
+ig::Context::isItemSelected                                  igui_item_status
+ig::Context::isItemToggledOpen                               igui_item_status, igui_splitters
+ig::Context::isItemToggledSelection                          igui_item_status
+ig::Context::isItemVisible                                   igui_item_status
+ig::Context::isKeyPressed                                    igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_text_editing, igui_code_editor, igui_splitters
+ig::Context::isMenuOpen                                      igui_modal_input
+ig::Context::isPointerButtonDown                             igui_widget_gallery
+ig::Context::isPointerDoubleClicked                          igui_widget_gallery, igui_item_status
+ig::Context::isPopupOpen                                     igui_item_status
+ig::Context::isWindowAppearing                               igui_widget_gallery
+ig::Context::isWindowFocused                                 igui_widget_gallery, igui_item_status
+ig::Context::isWindowHovered                                 igui_widget_gallery
+ig::Context::itemClicked                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_sdl2
+ig::Context::itemHovered                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::itemId                                          igui_item_status
+ig::Context::itemPressedIn                                   igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api, igui_splitters
+ig::Context::itemRect                                        igui_widget_gallery, igui_item_status, igui_numeric_input, igui_windows, igui_g3_api
+ig::Context::keepItemStatus                                  igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::label                                           igui_core, igui_widget_gallery, igui_item_status, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api, igui_sdl2
+ig::Context::layoutNesting                                   igui_item_status
+ig::Context::listBox                                         igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::loadTableOrder                                  igui_widget_gallery, igui_item_status, igui_g3_api
+ig::Context::loadWindowState                                 igui_windows
+ig::Context::mainMenuBarHeight                               igui_item_status
+ig::Context::mainMenuBarTitle                                igui_item_status
+ig::Context::makeWidgetId                                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters
+ig::Context::maximizeAllWindows                              igui_g3_api
+ig::Context::maximizeWindow                                  igui_item_status, igui_fuzz, igui_windows, igui_g3_api
+ig::Context::measurePopup                                    igui_item_status
+ig::Context::measureTableCellWidth                           igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::measureText                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_sdl2
+ig::Context::menuCheckbox                                    igui_widget_gallery, igui_item_status
+ig::Context::menuItem                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::menuItemInternal                                igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::menuSeparator                                   igui_widget_gallery, igui_item_status
+ig::Context::messageBox                                      igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_text_editing
+ig::Context::minimizeAllWindows                              igui_fuzz
+ig::Context::movingTowardSubMenu                             igui_item_status
+ig::Context::newLine                                         igui_item_status
+ig::Context::numericField                                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::openPopup                                       igui_item_status
+ig::Context::openPopupSized                                  igui_item_status
+ig::Context::outsideModalPopup                               igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters
+ig::Context::ownWheelArea                                    igui_widget_gallery, igui_item_status, igui_modal_input, igui_culling, igui_fuzz, igui_text_editing, igui_windows, igui_g3_api
+ig::Context::plotHistogram                                   igui_widget_gallery
+ig::Context::plotImpl                                        igui_widget_gallery, igui_item_status, igui_g3_api
+ig::Context::plotLines                                       igui_widget_gallery, igui_item_status, igui_g3_api
+ig::Context::pointerBlockedByOpenPopup                       igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::pointerContentPosition                          igui_g3_api
+ig::Context::pointerInsideOwnPopup                           igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api, igui_sdl2
+ig::Context::pointerOver                                     igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api
+ig::Context::pointerPosition                                 igui_g3_api
+ig::Context::pointerPressedContentPosition                   igui_widget_gallery, igui_g3_api
+ig::Context::pointerPressedIn                                igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::pointerPressedPosition                          igui_g3_api
+ig::Context::popFont                                         igui_item_status
+ig::Context::popId                                           igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::popItemWidth                                    igui_item_status
+ig::Context::popStyleColor                                   igui_widget_gallery
+ig::Context::popStyleVar                                     igui_widget_gallery
+ig::Context::popupClipRect                                   igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::popupContentClip                                igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::popupContentWidth                               igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::popupOwnerAt                                    igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::progressBar                                     igui_core, igui_widget_gallery, igui_item_status, igui_numeric_input
+ig::Context::pushEvent                                       igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters
+ig::Context::pushFont                                        igui_item_status
+ig::Context::pushId                                          igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::pushItemWidth                                   igui_item_status
+ig::Context::pushStyleColor                                  igui_widget_gallery
+ig::Context::pushStyleVar                                    igui_widget_gallery
+ig::Context::pushUndo                                        igui_widget_gallery, igui_text_editing, igui_windows
+ig::Context::radioButton                                     igui_core, igui_widget_gallery, igui_modal_input, igui_fuzz
+ig::Context::radioButtonImpl                                 igui_core, igui_widget_gallery, igui_modal_input, igui_fuzz
+ig::Context::raiseWindow                                     igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::realKind                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::redo                                            igui_widget_gallery, igui_fuzz
+ig::Context::registerFocusable                               igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters
+ig::Context::releaseUnsubmittedBlockers                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::removeWindow                                    igui_item_status, igui_windows
+ig::Context::restoreAllWindows                               igui_fuzz
+ig::Context::restoreWindow                                   igui_item_status, igui_fuzz, igui_windows
+ig::Context::sameLine                                        igui_core, igui_widget_gallery, igui_item_status, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::saveWindowState                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::scalarKind                                      igui_numeric_input
+ig::Context::selectable                                      igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::separator                                       igui_core, igui_item_status
+ig::Context::separatorText                                   igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::sequencer                                       igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::setClickEffect                                  igui_g3_api
+ig::Context::setCursor                                       igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::setDockSizes                                    igui_widget_gallery, igui_windows
+ig::Context::setDoubleClickDistance                          igui_widget_gallery
+ig::Context::setDoubleClickInterval                          igui_widget_gallery
+ig::Context::setEnabled                                      igui_widget_gallery
+ig::Context::setHoverDelay                                   igui_g3_api
+ig::Context::setItemDefaultFocus                             igui_item_status
+ig::Context::setItemHoverRect                                igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::setModalWindow                                  igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz
+ig::Context::setNextItemWidth                                igui_item_status
+ig::Context::setPopupContentBounds                           igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::setScalarValue                                  igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::setTheme                                        igui_item_status, igui_splitters
+ig::Context::setTooltipDelay                                 igui_widget_gallery, igui_g3_api
+ig::Context::setWindowButtons                                igui_item_status
+ig::Context::setWindowStatePath                              igui_windows
+ig::Context::shortcut                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::showToast                                       igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::sliderAngle                                     igui_numeric_input, igui_g3_api
+ig::Context::sliderCore                                      igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::sliderFloat                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::sliderFloat2                                    igui_widget_gallery
+ig::Context::sliderFloat3                                    igui_g3_api
+ig::Context::sliderFloat4                                    igui_widget_gallery
+ig::Context::sliderInt                                       igui_widget_gallery, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::sliderInt2                                      igui_g3_api
+ig::Context::sliderInt3                                      igui_widget_gallery
+ig::Context::sliderInt4                                      igui_g3_api
+ig::Context::sliderScalar                                    igui_numeric_input
+ig::Context::sliderValue                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_fuzz, igui_numeric_input, igui_g3_api
+ig::Context::smallButton                                     igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::smallButtonImpl                                 igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::smallImageButton                                igui_widget_gallery, igui_g3_api
+ig::Context::spacing                                         igui_g3_api
+ig::Context::splitter                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_splitters
+ig::Context::stepperInt                                      igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::storedDockSlot                                  igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::storedDockTabOnTop                              igui_widget_gallery, igui_item_status, igui_fuzz, igui_windows
+ig::Context::subItemHovered                                  igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::syncMenuLayoutItem                              igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_windows
+ig::Context::tabBar                                          igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::tabItemButton                                   igui_item_status
+ig::Context::tabItemOpenInCurrentBar                         igui_item_status
+ig::Context::tabListPopupButton                              igui_item_status
+ig::Context::tabPlacePosition                                igui_item_status
+ig::Context::tableColumnAtX                                  igui_item_status
+ig::Context::tableColumnIndex                                igui_item_status
+ig::Context::tableColumnWidth                                igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableColumnX                                    igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableFrameClip                                  igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::tableHeader                                     igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableHeaderCell                                 igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableHoveredColumn                              igui_item_status
+ig::Context::tableMaximumOffsetX                             igui_item_status
+ig::Context::tableMinimumRowHeight                           igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableModelColumn                                igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableNaturalColumnX                             igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableNextColumn                                 igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableRowClip                                    igui_item_status
+ig::Context::tableRowSpacing                                 igui_widget_gallery, igui_item_status, igui_fuzz, igui_g3_api
+ig::Context::tableTreeCell                                   igui_widget_gallery, igui_item_status
+ig::Context::tableVisibleColumnCount                         igui_item_status
+ig::Context::textColored                                     igui_widget_gallery
+ig::Context::textDisabled                                    igui_widget_gallery
+ig::Context::textFrameOffset                                 igui_core, igui_widget_gallery, igui_item_status, igui_fuzz, igui_numeric_input, igui_windows, igui_g3_api
+ig::Context::textItem                                        igui_widget_gallery, igui_item_status
+ig::Context::textMetrics                                     igui_g3_api
+ig::Context::textWidth                                       igui_widget_gallery
+ig::Context::textWrapped                                     igui_widget_gallery, igui_item_status
+ig::Context::theme                                           igui_core, igui_widget_gallery, igui_item_status, igui_modal_input, igui_windows, igui_splitters
+ig::Context::tileAllWindows                                  igui_item_status, igui_fuzz, igui_windows
+ig::Context::timeline                                        igui_item_status, igui_modal_input, igui_fuzz
+ig::Context::toContentSpace                                  igui_widget_gallery, igui_g3_api
+ig::Context::toggleSwitch                                    igui_widget_gallery, igui_modal_input, igui_fuzz
+ig::Context::toggleSwitchImpl                                igui_widget_gallery, igui_modal_input, igui_fuzz
+ig::Context::tooltip                                         igui_widget_gallery, igui_fuzz, igui_g3_api
+ig::Context::tooltipDelay                                    igui_g3_api
+ig::Context::topWindowAt                                     igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::treeItem                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::treeNode                                        igui_widget_gallery, igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::undo                                            igui_widget_gallery, igui_fuzz, igui_text_editing, igui_windows
+ig::Context::updateCodeCompletion                            igui_modal_input, igui_text_editing, igui_code_editor
+ig::Context::updateTimeView                                  igui_item_status, igui_modal_input, igui_fuzz, igui_g3_api
+ig::Context::vSliderFloat                                    igui_item_status, igui_numeric_input
+ig::Context::vSliderImpl                                     igui_item_status, igui_numeric_input
+ig::Context::vSliderInt                                      igui_item_status
+ig::Context::virtualListItemRect                             igui_widget_gallery, igui_item_status, igui_fuzz
+ig::Context::virtualTableCellRect                            igui_widget_gallery, igui_fuzz
+ig::Context::virtualTreeItemRect                             igui_widget_gallery, igui_fuzz
+ig::Context::wantsKeyboard                                   igui_core, igui_widget_gallery
+ig::Context::wantsPointer                                    igui_widget_gallery, igui_item_status
+ig::Context::wantsTextInput                                  igui_core, igui_widget_gallery
+ig::Context::wheelAreaCount                                  igui_item_status
+ig::Context::windowAtPointer                                 igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::windowBlockedByModal                            igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::windowBounds                                    igui_widget_gallery, igui_item_status, igui_windows
+ig::Context::windowGeometryOf                                igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_sdl2
+ig::Context::windowStatePath                                 igui_windows
+ig::Context::windowSubmittedRecently                         igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2
+ig::Context::workArea                                        igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api
+ig::Context::wrapLongWord                                    igui_widget_gallery
+ig::Context::wrapText                                        igui_widget_gallery, igui_item_status
+ig::Context::~Context                                        igui_core, igui_widget_gallery, igui_item_status, igui_interaction_harness, igui_modal_input, igui_culling, igui_fuzz, igui_numeric_input, igui_text_editing, igui_windows, igui_code_editor, igui_g3_api, igui_splitters, igui_sdl2

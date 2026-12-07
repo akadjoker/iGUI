@@ -300,14 +300,21 @@ float NodeEditor::requiredWidth(PaintContext& ctx, const Node& n) const
     float w = std::max(n.minW, ctx.font.GetTextWidth(n.title.c_str()) + 2.0f * kTextMargin + 8.0f);
     if (!n.detail.empty())
         w = std::max(w, ctx.font.GetTextWidth(n.detail.c_str()) + 2.0f * kTextMargin);
-    ct::Vector<float> in, out;
-    for (const auto& p: n.pins)
-        (p.dir == PinDir::Input ? in : out).push_back(ctx.font.GetTextWidth(p.name.c_str()));
-    const size_t rows = std::max(in.size(), out.size());
+    size_t inputs = 0, outputs = 0;
+    for (const auto& p: n.pins) (p.dir == PinDir::Input ? inputs : outputs)++;
+    const size_t rows = std::max(inputs, outputs);
+    // the i-th pin of a side: the widths are read as they are needed, nothing is collected (this runs in every paint)
+    auto nthWidth = [&](PinDir dir, size_t index)
+    {
+        size_t seen = 0;
+        for (const auto& p: n.pins)
+            if (p.dir == dir && seen++ == index) return ctx.font.GetTextWidth(p.name.c_str());
+        return 0.0f;
+    };
     for (size_t i = 0; i < rows; ++i)
     {
-        const float a = i < in.size() ? in[i] : 0.0f;
-        const float b = i < out.size() ? out[i] : 0.0f;
+        const float a = i < inputs ? nthWidth(PinDir::Input, i) : 0.0f;
+        const float b = i < outputs ? nthWidth(PinDir::Output, i) : 0.0f;
         const float gap = (a > 0.0f && b > 0.0f) ? kLabelGap : 0.0f;
         w = std::max(w, a + b + gap + 2.0f * kPinInset);
     }
@@ -784,7 +791,7 @@ float ig::retained::linkThickness(float zoom)
 
 void NodeEditor::paintLinks(PaintContext& ctx)
 {
-    ct::Vector<Vec2> points;
+    ct::Vector<Vec2>& points = linkPoints_;
     for (const auto& link: links_)
     {
         float x0, y0, x1, y1;
@@ -938,7 +945,7 @@ void NodeEditor::paintDragLink(PaintContext& ctx)
     const Color col = pinColor(nodes_[connSrcNode_].pins[connSrcPin_].type);
     ctx.line.SetColor(col.r, col.g, col.b, 180);
     const bool isOutput = (nodes_[connSrcNode_].pins[connSrcPin_].dir == PinDir::Output);
-    ct::Vector<Vec2> points;
+    ct::Vector<Vec2>& points = linkPoints_;
     if (isOutput) buildLinkCurve(x0, y0, connEndX_, connEndY_, zoom_, points);
     else
         buildLinkCurve(connEndX_, connEndY_, x0, y0, zoom_, points);

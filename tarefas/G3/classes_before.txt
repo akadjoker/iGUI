@@ -1,0 +1,101 @@
+ADSRWidget             igui_retained_round7
+AlertDialog            igui_original_widgets
+AnchorLayout           igui_original_widgets
+AssetBrowser           igui_original_widgets, igui_retained_hostile, igui_retained_textbounds, igui_retained_round6, igui_retained_round7, igui_retained_round9, igui_retained_frames
+BatteryGauge           igui_retained_hostile, igui_retained_round7
+BorderLayout           igui_original_widgets
+BoxLayout              igui_original_widgets, igui_retained_lifetime, igui_retained_timeline, igui_retained_text, igui_retained_layout, igui_retained_fuzz, igui_retained_input, igui_retained_hostile, igui_retained_g2_text, igui_retained_idle, igui_retained_grid, igui_retained_textbounds, igui_retained_basic, igui_rich_text, igui_retained_link, igui_retained_round4b, igui_retained_round5, igui_retained_round6, igui_retained_round8
+Breadcrumbs            igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames
+Button                 igui_original_widgets, igui_retained_lifetime, igui_retained_text, igui_retained_layout, igui_retained_fuzz, igui_retained_input, igui_retained_g2_actions, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_link, igui_retained_menus4b, igui_retained_round4b, igui_retained_round6, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10, igui_splitters
+Canvas                 igui_original_widgets
+Carousel               igui_original_widgets, igui_retained_hostile, igui_retained_round7
+Chart                  igui_chart, igui_retained_hostile, igui_retained_round4b, igui_retained_round6, igui_retained_round7
+CheckBox               igui_original_widgets, igui_retained_text, igui_retained_fuzz, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_menus4b, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames
+ChoiceDialog           igui_original_widgets, igui_retained_fuzz, igui_retained_round8
+CodeEditor             igui_code_outline, igui_code_hover, igui_code_editor_keys, igui_original_widgets, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_textclip, igui_retained_round11
+Collapsible            igui_original_widgets, igui_retained_hostile, igui_retained_textbounds, igui_retained_basic, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames
+ColorButton            igui_original_widgets, igui_retained_basic, igui_retained_round9
+ColorPicker            igui_original_widgets, igui_retained_round7, igui_retained_round9
+ComboBox               igui_original_widgets, igui_retained_lifetime, igui_retained_text, igui_retained_fuzz, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10
+ConfirmDialog          NONE
+ConsoleWidget          igui_code_outline, igui_original_widgets, igui_retained_textbounds, igui_retained_round5, igui_retained_round6, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_textclip
+CurveEditor            igui_retained_round8
+DataGrid               igui_original_widgets, igui_retained_hostile, igui_retained_g2_models, igui_retained_grid, igui_retained_round5, igui_retained_round7, igui_retained_round9, igui_retained_frames, igui_retained_textclip
+DatePicker             igui_original_widgets, igui_retained_round7, igui_retained_round9
+Dialog                 igui_original_widgets
+DigitalSpeed           igui_retained_hostile, igui_retained_round6, igui_retained_round7
+DockPanel              igui_original_widgets, igui_retained_hostile, igui_retained_g2_layout, igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames, igui_splitters
+DriveMode              igui_retained_round7
+Fader                  igui_original_widgets, igui_retained_hostile, igui_retained_round7
+FileDialog             igui_original_widgets, igui_retained_round10
+FloatWindow            igui_original_widgets, igui_retained_lifetime, igui_retained_fuzz, igui_retained_idle, igui_retained_basic, igui_retained_round7, igui_retained_round8, igui_retained_round10
+FlowLayout             igui_original_widgets, igui_retained_hostile, igui_retained_round8
+FormLayout             igui_original_widgets, igui_retained_hostile
+Gizmo2D                igui_retained_round7
+Gizmo3D                igui_original_widgets
+GradientEditor         igui_retained_round8
+GridLayout             igui_original_widgets, igui_retained_hostile, igui_retained_round8
+HistogramWidget        NONE
+IconButton             igui_retained_basic, igui_retained_round9, igui_retained_frames
+ImageButton            igui_original_widgets, igui_retained_basic
+ImageView              igui_original_widgets, igui_retained_hostile
+InfoTile               NONE
+InputBox               igui_original_widgets, igui_retained_round8
+Knob                   igui_original_widgets, igui_retained_hostile, igui_retained_round7
+Label                  igui_original_widgets, igui_retained_lifetime, igui_retained_text, igui_retained_layout, igui_retained_fuzz, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round4b, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10
+Line                   igui_original_widgets
+LinearKnob             igui_retained_round7
+LinkLabel              igui_retained_link
+ListBox                igui_original_widgets, igui_retained_fuzz, igui_retained_idle, igui_retained_textbounds, igui_retained_round5, igui_retained_round6, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10
+ListWidget             igui_original_widgets, igui_retained_basic, igui_retained_round5, igui_retained_round6, igui_retained_round10
+Menu                   igui_original_widgets, igui_retained_lifetime, igui_retained_fuzz, igui_retained_g2_actions, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_menus, igui_retained_menus4b, igui_retained_round6, igui_retained_round7, igui_retained_round9, igui_retained_textclip
+MenuBar                igui_original_widgets, igui_retained_lifetime, igui_retained_fuzz, igui_retained_g2_actions, igui_retained_idle, igui_retained_menus, igui_retained_menus4b
+MessageBox             igui_original_widgets, igui_retained_lifetime, igui_retained_fuzz, igui_retained_round8
+NativeView             igui_native_callback
+NodeEditor             igui_node_editor_requests, igui_node_editor_layout, igui_retained_hostile, igui_retained_round7, igui_retained_round9, igui_retained_frames
+Outliner               igui_retained_textbounds, igui_retained_round7
+Overlay                igui_original_widgets
+PageView               igui_original_widgets, igui_retained_hostile, igui_retained_round7
+Panel                  igui_original_widgets, igui_retained_lifetime, igui_retained_layout, igui_retained_fuzz, igui_retained_hostile, igui_retained_g2_layout, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_native_callback, igui_splitters
+PianoRoll              igui_retained_hostile, igui_retained_basic, igui_retained_round4b, igui_retained_round5, igui_retained_round6
+PlotChart              igui_plot_chart
+PlotWidget             NONE
+PopupPanel             igui_retained_menus4b
+PowerBar               igui_retained_hostile, igui_retained_round6, igui_retained_round7
+ProgressBar            igui_original_widgets, igui_retained_layout, igui_retained_hostile, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames
+PropertyGrid           igui_original_widgets, igui_retained_textbounds, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames
+RadialGauge            igui_retained_hostile, igui_retained_round7
+RadioButton            igui_original_widgets, igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames
+Range                  NONE
+RichText               igui_rich_text, igui_retained_round7
+ScrollBar              igui_original_widgets, igui_retained_timeline, igui_retained_layout, igui_retained_fuzz, igui_retained_hostile, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_rich_text, igui_retained_round4b, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10
+ScrollView             igui_original_widgets, igui_retained_layout, igui_retained_fuzz, igui_retained_hostile, igui_retained_basic, igui_rich_text, igui_retained_round5, igui_retained_round6, igui_retained_round8, igui_retained_round10
+SearchBar              igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames, igui_retained_textclip
+SideTabBar             igui_original_widgets, igui_retained_round4b, igui_retained_round7, igui_retained_round9, igui_retained_frames
+SlidePanel             igui_retained_hostile, igui_retained_round7
+Slider                 igui_original_widgets, igui_retained_lifetime, igui_retained_layout, igui_retained_fuzz, igui_retained_hostile, igui_retained_idle, igui_retained_basic, igui_retained_round4b, igui_retained_round6, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round11
+Spacer                 igui_original_widgets
+SpectrumAnalyzer       igui_retained_hostile
+SpinBox                igui_original_widgets, igui_retained_hostile, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round7, igui_retained_round9, igui_retained_frames
+SpinSlider             igui_original_widgets, igui_retained_layout, igui_retained_fuzz, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round11
+SplitButton            igui_original_widgets, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_round7
+Splitter               igui_original_widgets, igui_retained_lifetime, igui_retained_layout, igui_retained_fuzz, igui_retained_hostile, igui_retained_round6, igui_retained_round7, igui_retained_round9, igui_retained_frames, igui_splitters
+StackLayout            igui_original_widgets, igui_retained_hostile, igui_retained_round7
+StateMachineEditor     NONE
+StatusBar              igui_original_widgets, igui_retained_hostile, igui_retained_textbounds, igui_retained_round9, igui_retained_frames
+Switch                 igui_original_widgets, igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames
+SymbolOutline          igui_code_outline, igui_retained_round8
+TabLayout              igui_original_widgets, igui_retained_textbounds, igui_retained_round7, igui_retained_round9, igui_retained_frames
+TextEdit               igui_code_outline, igui_code_hover, igui_code_editor_keys, igui_original_widgets, igui_retained_lifetime, igui_retained_text, igui_retained_fuzz, igui_retained_input, igui_retained_g2_text, igui_retained_idle, igui_retained_textbounds, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_textclip, igui_retained_round11
+TextInput              igui_original_widgets, igui_retained_lifetime, igui_retained_timeline, igui_retained_text, igui_retained_layout, igui_retained_fuzz, igui_retained_input, igui_retained_g2_text, igui_retained_idle, igui_retained_textbounds, igui_retained_basic, igui_retained_menus4b, igui_retained_round4b, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10, igui_retained_textclip, igui_retained_round11, igui_splitters
+ThumbnailGrid          igui_original_widgets, igui_retained_hostile, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round9, igui_retained_frames
+TimePicker             igui_original_widgets, igui_retained_round7
+Timeline               igui_original_widgets, igui_retained_timeline, igui_retained_fuzz, igui_retained_hostile, igui_retained_idle, igui_retained_textbounds, igui_retained_round4b, igui_retained_round5, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames
+ToolBar                igui_original_widgets, igui_retained_fuzz, igui_retained_hostile, igui_retained_g2_actions, igui_retained_idle, igui_retained_round4b, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round9, igui_retained_frames
+Toolbar                igui_retained_basic
+TreeGrid               igui_original_widgets, igui_retained_hostile, igui_retained_grid, igui_retained_round5, igui_retained_round7, igui_retained_round9, igui_retained_frames, igui_retained_round10
+TreeView               igui_code_outline, igui_original_widgets, igui_retained_g2_models, igui_retained_textbounds, igui_retained_round5, igui_retained_round6, igui_retained_round7, igui_retained_round8, igui_retained_round9, igui_retained_frames, igui_retained_round10, igui_retained_round11
+VUMeter                igui_retained_hostile
+VideoCanvas            igui_retained_hostile, igui_retained_round7
+Viewport3D             igui_retained_round7
+WaveformView           igui_retained_hostile, igui_retained_basic, igui_retained_round7

@@ -137,6 +137,7 @@ public:
     /// @brief Set the value range.
     void setRange(float lo, float hi)
     {
+        if (!(lo >= -3.0e38f && hi <= 3.0e38f)) return; // (not a number, or infinite: the range stays)
         rangeMin_ = lo;
         rangeMax_ = hi;
         recomputeBins();

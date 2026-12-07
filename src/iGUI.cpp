@@ -472,19 +472,6 @@ bool GUI::IsPointInRect(const Vec2& p, const FloatRect& r) const
     return p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
 }
 
-WidgetState GUI::GetWidgetState(const FloatRect& rect, const ct::String& widgetID)
-{
-    if (IsPointInRect(m_mousePos, rect))
-    {
-        m_hotID = widgetID;
-        m_lastWidgetID = widgetID;
-        if (m_activeID == widgetID) return WidgetState::Active;
-        return WidgetState::Hovered;
-    }
-    if (m_activeID == widgetID) return WidgetState::Active;
-    return WidgetState::Normal;
-}
-
 void GUI::DrawRectFilled(const FloatRect& rect, const Color& color)
 {
     m_drawList.addRectFilled(rect, color, DisplayClip());
@@ -583,12 +570,6 @@ float GUI::GetTextHeight(const char* text)
             .height;
 }
 
-bool GUI::IsMouseInWindow() const
-{
-    if (!m_currentWindow) return false;
-    return IsPointInRect(m_mousePos, m_currentWindow->bounds);
-}
-
 // ========================================
 // Controls
 // ========================================
@@ -640,6 +621,9 @@ bool GUI::BeginWindow(const char* title, const FloatRect& bounds, bool* open)
     ct::String id = title;
     WindowData* window = GetOrCreateWindow(id);
 
+    // Primeira vez
+    if (window->bounds.width == 0.0f) window->bounds = bounds;
+
     // Next-window settings
     if (m_hasNextWindowPos)
     {
@@ -661,9 +645,6 @@ bool GUI::BeginWindow(const char* title, const FloatRect& bounds, bool* open)
         window->canMove = m_nextCanMove;
         m_windowFlagsSet = false;
     }
-
-    // Primeira vez
-    if (window->bounds.width == 0.0f) window->bounds = bounds;
 
     // Close flag externo
     if (open)
@@ -915,14 +896,6 @@ void GUI::SortWindowsByZOrder()
                 WindowData* wb = m_windows.find(b);
                 return (wa ? wa->zOrder : 0) < (wb ? wb->zOrder : 0);
             });
-}
-
-void GUI::BringCurrentWindowToFront()
-{
-    if (!m_currentWindow) return;
-    m_currentWindow->isFocused = true;
-    m_currentWindow->zOrder = 1000 + m_frameCounter;
-    SortWindowsByZOrder();
 }
 
 // ========================================

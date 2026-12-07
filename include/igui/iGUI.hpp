@@ -259,11 +259,9 @@ private:
     void UpdateWindowInteraction(WindowData* window);
     void RenderWindow(WindowData* window, const char* title);
     void SortWindowsByZOrder();
-    void BringCurrentWindowToFront();
 
     // Helpers
     bool IsPointInRect(const Vec2& point, const FloatRect& rect) const;
-    WidgetState GetWidgetState(const FloatRect& rect, const ct::String& widgetID);
 
     float GetTextWidth(const char* text);
     float GetTextHeight(const char* text);
@@ -275,7 +273,6 @@ private:
 
     // Ids
     // ct::String GenerateID(const char *label);
-    bool IsMouseInWindow() const;
 
 private:
     // ========================================

@@ -43,13 +43,17 @@ struct Color
         a = alpha;
     }
 
+    // A channel from a float: cut at 0 and 255, NaN is 0 (a float outside the range of a byte is not defined to convert).
+    static uint8_t ToByte(float v)
+    {
+        return v >= 255.0f ? 255 : (v > 0.0f ? static_cast<uint8_t>(v) : 0);
+    }
+
     Color Lerp(const Color& other, float amount) const
     {
         const float inverse = 1.0f - amount;
-        return Color(static_cast<uint8_t>(r * inverse + other.r * amount),
-                static_cast<uint8_t>(g * inverse + other.g * amount),
-                static_cast<uint8_t>(b * inverse + other.b * amount),
-                static_cast<uint8_t>(a * inverse + other.a * amount));
+        return Color(ToByte(r * inverse + other.r * amount), ToByte(g * inverse + other.g * amount),
+                ToByte(b * inverse + other.b * amount), ToByte(a * inverse + other.a * amount));
     }
 
     Color Shifted(int delta) const
@@ -64,8 +68,7 @@ struct Color
 
     static Color FromFloat(float red, float green, float blue, float alpha = 1.0f)
     {
-        return Color(static_cast<uint8_t>(red * 255.0f), static_cast<uint8_t>(green * 255.0f),
-                static_cast<uint8_t>(blue * 255.0f), static_cast<uint8_t>(alpha * 255.0f));
+        return Color(ToByte(red * 255.0f), ToByte(green * 255.0f), ToByte(blue * 255.0f), ToByte(alpha * 255.0f));
     }
 
     uint32_t ToRGBA() const
@@ -94,13 +97,21 @@ struct Color
         float blue = value;
         if (saturation > 0.0f)
         {
+            if (!(hue > -1.0e9f && hue < 1.0e9f)) hue = 0.0f;
             hue /= 60.0f;
-            const int sector = static_cast<int>(hue);
-            const float fraction = hue - static_cast<float>(sector);
+            int sector = static_cast<int>(hue);
+            float fraction = hue - static_cast<float>(sector);
+            if (fraction < 0.0f)
+            {
+                fraction += 1.0f;
+                --sector;
+            }
+            sector %= 6;
+            if (sector < 0) sector += 6;
             const float p = value * (1.0f - saturation);
             const float q = value * (1.0f - saturation * fraction);
             const float t = value * (1.0f - saturation * (1.0f - fraction));
-            switch (sector % 6)
+            switch (sector)
             {
                 case 0:
                     red = value;

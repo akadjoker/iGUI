@@ -6,6 +6,7 @@
 #pragma once
 
 #include <execinfo.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -13,8 +14,30 @@ extern "C" void* __real_malloc(size_t);
 extern "C" void* __real_calloc(size_t, size_t);
 extern "C" void* __real_realloc(void*, size_t);
 
+// Live blocks: with IGUI_ALLOC_COUNTER_LIVE defined before the include, and -Wl,--wrap=free too, gLiveBlocks is the number of
+// blocks handed out and not freed (meaningful only where operator new is replaced below, so not under a sanitizer).
+#ifdef IGUI_ALLOC_COUNTER_LIVE
+extern "C" void __real_free(void*);
+static long long gLiveBlocks = 0;
+extern "C" void __wrap_free(void* p)
+{
+    if (p) --gLiveBlocks;
+    __real_free(p);
+}
+#define IGUI_ALLOC_LIVE_UP(p) ((p) ? ++gLiveBlocks : 0)
+#else
+#define IGUI_ALLOC_LIVE_UP(p) 0
+#endif
+
 static unsigned long long gAllocs = 0;
 static bool gTraceAllocs = false; // --trace-allocs: where the allocations of one idle frame come from
+
+// Bytes in use on the heap now (all arenas); under a sanitizer the allocator is not glibc's and this is 0.
+static size_t heapInUseBytes()
+{
+    const struct mallinfo2 m = mallinfo2();
+    return m.uordblks + m.hblkhd;
+}
 
 static void traceAlloc()
 {
@@ -22,7 +45,7 @@ static void traceAlloc()
     gTraceAllocs = false; // backtrace() itself may allocate
     void* frames[14];
     const int n = backtrace(frames, 14);
-    backtrace_symbols_fd(frames + 2, n - 2, 2);
+    backtrace_symbols_fd(frames + 1, n - 1, 2);
     if (write(2, "--\n", 3) < 0) return;
     gTraceAllocs = true;
 }
@@ -31,18 +54,29 @@ extern "C" void* __wrap_malloc(size_t n)
 {
     ++gAllocs;
     traceAlloc();
-    return __real_malloc(n);
+    void* p = __real_malloc(n);
+    IGUI_ALLOC_LIVE_UP(p);
+    return p;
 }
 extern "C" void* __wrap_calloc(size_t a, size_t b)
 {
     ++gAllocs;
-    return __real_calloc(a, b);
+    void* p = __real_calloc(a, b);
+    IGUI_ALLOC_LIVE_UP(p);
+    return p;
 }
 extern "C" void* __wrap_realloc(void* p, size_t n)
 {
     ++gAllocs;
     traceAlloc();
+#ifdef IGUI_ALLOC_COUNTER_LIVE
+    if (p && n == 0) --gLiveBlocks;
+    void* q = __real_realloc(p, n);
+    if (!p && q) ++gLiveBlocks;
+    return q;
+#else
     return __real_realloc(p, n);
+#endif
 }
 // Under ThreadSanitizer the runtime defines operator new itself (a second definition does not
 // link): only the malloc calls are counted there, which is all that ct makes. Under AddressSanitizer
@@ -63,6 +97,7 @@ void* operator new(unsigned long n)
     traceAlloc();
     void* p = __real_malloc(n ? n : 1);
     if (!p) abort();
+    IGUI_ALLOC_LIVE_UP(p);
     return p;
 }
 void* operator new[](unsigned long n)
@@ -70,6 +105,7 @@ void* operator new[](unsigned long n)
     ++gAllocs;
     void* p = __real_malloc(n ? n : 1);
     if (!p) abort();
+    IGUI_ALLOC_LIVE_UP(p);
     return p;
 }
 void operator delete(void* p) noexcept

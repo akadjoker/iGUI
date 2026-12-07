@@ -99,14 +99,15 @@ void Label::paint(PaintContext& ctx)
     float textW = ctx.font.GetTextWidth(text_.c_str());
     // an eliding label wider than its rectangle is cut with "..." instead of spilling over its
     // neighbours (a status bar message next to other labels)
-    String shown = text_;
+    String cutText;
     const float room = abs.w - t.padding * 2;
-    const bool cut = elide_ && abs.w > 0 && !shown.empty() && textW > room;
+    const bool cut = elide_ && abs.w > 0 && !text_.empty() && textW > room;
     if (cut)
     {
-        shown = ctx.fitText(text_, room);
-        textW = ctx.font.GetTextWidth(shown.c_str());
+        cutText = ctx.fitText(text_, room);
+        textW = ctx.font.GetTextWidth(cutText.c_str());
     }
+    const String& shown = cut ? cutText : text_;
     float tx;
     switch (cut ? TextAlign::LEFT : align_)
     {
@@ -432,14 +433,15 @@ void Button::paint(PaintContext& ctx)
     float iconW = (iconId_ != IconId::None) ? (iconSz + (text_.empty() ? 0.f : 2.f)) : 0.f;
 
     // a label wider than the button is cut with "..." instead of spilling over its neighbours
-    String shown = text_;
+    String cutText;
     float room = abs.w - iconW - t.padding * 4;
-    bool cut = !shown.empty() && textW > room + 0.01f && abs.w > 0; // a hair of room: the hint is this sum
+    bool cut = !text_.empty() && textW > room + 0.01f && abs.w > 0; // a hair of room: the hint is this sum
     if (cut)
     {
-        shown = ctx.fitText(text_, room);
-        textW = ctx.font.GetTextWidth(shown.c_str());
+        cutText = ctx.fitText(text_, room);
+        textW = ctx.font.GetTextWidth(cutText.c_str());
     }
+    const String& shown = cut ? cutText : text_;
     float totalW = iconW + textW;
 
     float tx;

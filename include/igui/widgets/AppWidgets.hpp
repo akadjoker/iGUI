@@ -578,9 +578,11 @@ private:
     struct LinkRect
     {
         float x, y, w, h;
-        String url;
+        int block, span;
     };
     mutable ct::Vector<LinkRect> linkRects_;
+    mutable String part_;
+    mutable String measure_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

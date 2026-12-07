@@ -2523,7 +2523,11 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
     {
         ig::retained::DrawList& dlOv = ig::retained::GetDrawList();
         PaintContext octx{ dlOv, font, icons };
+        octx.swapStacks(paintClipScratch_, paintFontScratch_);
         s_.overlay_(octx);
+        octx.swapStacks(paintClipScratch_, paintFontScratch_);
+        paintClipScratch_.clear();
+        paintFontScratch_.clear();
         // If not already in passes (transition case already pushed), ensure
         // the overlay is in the last pass (it shares the drawList).
     }
@@ -2541,7 +2545,11 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
     {
         ig::retained::DrawList& dlToast = ig::retained::GetDrawList();
         PaintContext tctx{ dlToast, font, icons };
+        tctx.swapStacks(paintClipScratch_, paintFontScratch_);
         Toast::paint(tctx, w, h);
+        tctx.swapStacks(paintClipScratch_, paintFontScratch_);
+        paintClipScratch_.clear();
+        paintFontScratch_.clear();
     }
 
     // A glyph rasterised while painting: its page goes up before the frame is drawn.

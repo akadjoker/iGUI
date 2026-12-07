@@ -1227,10 +1227,14 @@ void DrawList::pathArcToFast(Vec2 center, float radius, int aMinOf12, int aMaxOf
         path_.push_back(center);
         return;
     }
+    if (aMaxOf12 < aMinOf12) return;
+    const long long span = static_cast<long long>(aMaxOf12) - aMinOf12 + 1;
+    if (span > 12 * 64) aMaxOf12 = aMinOf12 + 12 * 64 - 1;
     path_.reserve(path_.size() + static_cast<size_t>(aMaxOf12 - aMinOf12 + 1));
     for (int i = aMinOf12; i <= aMaxOf12; ++i)
     {
         int k = i % 12;
+        if (k < 0) k += 12;
         path_.push_back({ center.x + arcFastX[k] * radius, center.y + arcFastY[k] * radius });
     }
 }

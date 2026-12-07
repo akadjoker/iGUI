@@ -114,6 +114,11 @@ public:
 
     /// @brief Override the color for a specific token type.
     void setColor(TokenType type, const Color& c);
+    /// @brief Changes every time a colour is set: what is cached from colorFor() is stale when it differs.
+    unsigned colorVersion() const
+    {
+        return colorVersion_;
+    }
 
     /// @brief Get the language display name (e.g. "C++", "Python").
     virtual const char* languageName() const = 0;
@@ -163,6 +168,7 @@ protected:
     void setConstants(const ct::Vector<const char*>& words);
 
     unsigned customColors_ = 0; ///< bit n: setColor() was called for token n
+    unsigned colorVersion_ = 0;
 
     ct::HashSet<String> keywords_;
     ct::HashSet<String> types_;

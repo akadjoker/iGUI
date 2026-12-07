@@ -26,7 +26,13 @@ inline void paintEditText(PaintContext& ctx, const String& text, int cursor, flo
     if (cursor < 0) cursor = 0;
     if (cursor > static_cast<int>(text.size())) cursor = static_cast<int>(text.size());
     const float textW = ctx.font.GetTextWidth(text.c_str());
-    const float cursorW = cursor == static_cast<int>(text.size()) ? textW : ctx.font.GetTextWidth(text.substr(0, cursor).c_str());
+    static String prefix; // the measured part of the text: kept, so that a frame of a long text asks the heap for nothing
+    float cursorW = textW;
+    if (cursor != static_cast<int>(text.size()))
+    {
+        prefix.assign(text.data(), static_cast<size_t>(cursor));
+        cursorW = ctx.font.GetTextWidth(prefix.c_str());
+    }
     // the cursor is a line a pixel wide: it stays inside [0, room - 1] from the left of the text area
     if (cursorW - scroll > room - 1.0f) scroll = cursorW - (room - 1.0f);
     if (cursorW - scroll < 0.0f) scroll = cursorW;
