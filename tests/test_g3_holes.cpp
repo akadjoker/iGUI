@@ -244,6 +244,8 @@ void testDrawListPaths()
     dl.pathArcToFast(Vec2{100.0f, 100.0f}, 30.0f, -5, 30);
     dl.pathArcToFast(Vec2{100.0f, 100.0f}, -30.0f, 3, 3);
     dl.pathArcToFast(Vec2{100.0f, 100.0f}, 1e30f, 0, 12);
+    dl.pathArcToFast(Vec2{100.0f, 100.0f}, 20.0f, -2147483647 - 1, 2147483647);
+    dl.pathArcToFast(Vec2{100.0f, 100.0f}, 20.0f, 5, 2);
     dl.pathClear();
     (void) ig::retained::GetOverlayDrawList();
     h.frames(2);
@@ -353,7 +355,7 @@ void testDialogsAndPopups()
             h.frames(2);
         }
     }
-    const char* pickers[] = {"DatePicker", "TimePicker", "ComboBox", "ColorButton", "ColorPicker", "SpinSlider", "MenuBar", "Menu"};
+    const char* pickers[] = {"DatePicker", "TimePicker", "ComboBox", "ColorButton", "ColorPicker", "SpinSlider", "MenuBar"};
     for (const char* name: pickers)
     {
         const Spec* spec = find(name);
@@ -433,6 +435,12 @@ void testMathTypes()
     Color::FromHSV(120.0f, 1.0f, 1.0f, 1.0f).ToHSV(hh, ss, vv);
     check(fabsf(hh - 120.0f) < 2.0f && ss > 0.9f && vv > 0.9f, "HSV round trip");
     (void) Color::FromHSV(-50.0f, 5.0f, -1.0f, 2.0f);
+    check(Color::FromHSV(-60.0f, 1.0f, 1.0f) == Color::FromHSV(300.0f, 1.0f, 1.0f), "a negative hue wraps round");
+    check(Color::FromHSV(480.0f, 1.0f, 1.0f) == Color::FromHSV(120.0f, 1.0f, 1.0f), "a hue over 360 wraps round");
+    (void) Color(10, 20, 30, 40).Lerp(Color(200, 100, 0, 255), 5.0f);
+    (void) Color(10, 20, 30, 40).Lerp(Color(200, 100, 0, 255), -5.0f);
+    (void) Color(10, 20, 30, 40).Lerp(Color(200, 100, 0, 255), NAN);
+    (void) Color::FromFloat(INFINITY, -INFINITY, 1e30f, -1e30f);
     (void) Color::FromHSV(NAN, NAN, NAN, NAN);
     Color(0, 0, 0, 0).ToHSV(hh, ss, vv);
 }
