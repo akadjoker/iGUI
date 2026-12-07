@@ -440,6 +440,27 @@ String CodeEditor::wordAtCursor(TextPos& start, TextPos& end) const
     return utf8Substr(lineAt(start.line), start.col, end.col);
 }
 
+void CodeEditor::wordAtCursorInto(String& out, TextPos& start, TextPos& end) const
+{
+    out.clear();
+    if (hasSelection())
+    {
+        start = selectionStart();
+        end = selectionEnd();
+        if (start.line != end.line) return;
+    }
+    else
+    {
+        start = findWordStart(cursor_);
+        end = findWordEnd(cursor_);
+    }
+    if (start == end) return;
+    const String& text = lineAt(start.line);
+    const size_t b0 = std::min(utf8ByteOffset(text, start.col), text.size());
+    const size_t b1 = std::min(utf8ByteOffset(text, end.col), text.size());
+    if (b1 > b0) out.assign(text.data() + b0, b1 - b0);
+}
+
 bool CodeEditor::gotoDefinition()
 {
     TextPos start, end;
@@ -637,7 +658,8 @@ void CodeEditor::paintOccurrences(PaintContext& ctx, const Rect& abs)
 {
     if (!highlightOccurrences_ || lineHeight() <= 0.0f) return;
     TextPos start, end;
-    const String word = wordAtCursor(start, end);
+    wordAtCursorInto(occurrenceWord_, start, end);
+    const String& word = occurrenceWord_;
     if (word.size() < 2 || word.size() > 64) return;
     const bool wholeWord = !hasSelection();
     const float lh = lineHeight();

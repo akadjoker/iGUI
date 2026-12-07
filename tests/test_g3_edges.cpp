@@ -820,6 +820,21 @@ void testIdleTimeline()
     check(gAllocs == before, "a timeline with clips out of order: no heap request in 8 idle frames");
 }
 
+void testIdleCodeEditor()
+{
+    printf("a code editor with the cursor in a long word draws without asking the heap\n");
+    Harness h(900.0f, 600.0f);
+    CodeEditor* ed = h.root()->createChild<CodeEditor>();
+    ed->setRect(Rect(0.0f, 0.0f, 900.0f, 600.0f));
+    ed->setText("int a_very_long_identifier_name_that_is_not_small = 1;\nreturn a_very_long_identifier_name_that_is_not_small;\n");
+    ed->setCursorPos(0, 8);
+    h.relayout();
+    h.frames(200);
+    const unsigned long long before = gAllocs;
+    h.frames(8);
+    check(gAllocs == before, "a code editor, cursor in a long word: no heap request in 8 idle frames");
+}
+
 void testIdleWaveform()
 {
     printf("a waveform with data draws without asking the heap\n");
@@ -862,6 +877,7 @@ int main(int argc, char** argv)
     if (wanted("idle"))
     {
         testIdleTimeline();
+        testIdleCodeEditor();
         testIdleWaveform();
     }
     shutdown();

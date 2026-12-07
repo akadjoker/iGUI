@@ -838,6 +838,8 @@ private:
     void paintOccurrences(PaintContext& ctx, const Rect& abs);
     // The word at the cursor, or the one-line selection: what to highlight / look up.
     String wordAtCursor(TextPos& start, TextPos& end) const;
+    void wordAtCursorInto(String& out, TextPos& start, TextPos& end) const;
+    mutable String occurrenceWord_;
     ct::Vector<TextPos> jumps_;
     int jumpIndex_ = 0;             // jumps_[jumpIndex_ - 1] is where Alt+Left goes
     void pushJump();
