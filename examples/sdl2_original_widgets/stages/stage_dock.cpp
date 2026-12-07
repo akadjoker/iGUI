@@ -3,12 +3,56 @@
 #include "DockPanel.hpp"
 #include "LayoutWidgets.hpp"
 #include "TextInputWidgets.hpp"
+#include "Timeline.hpp"
 #include "TreePropertyColorWidgets.hpp"
 #include "WidgetApp.hpp"
 using namespace ig::retained;
 
+static void registerCollapsibleStage(WidgetApp& app)
+{
+    auto* root = app.addStage("collapsible");
+    auto* layout = root->createChild<BoxLayout>(LayoutDir::Vertical);
+    layout->setStretch(1.0f);
+    layout->setSpacing(6.0f);
+    layout->setPadding(8.0f);
+
+    auto* header = layout->createChild<BoxLayout>(LayoutDir::Horizontal);
+    header->setSpacing(12.0f);
+    header->createChild<Button>("Menu")->clicked.connect(
+            [&app] { app.setStage("menu", TransitionType::CoverRight); });
+    header->createChild<Label>("Click the dots to fold a panel. Drag the divider to resize.");
+
+    auto* dock = layout->createChild<DockPanel>();
+    dock->setStretch(1.0f);
+    auto* tools = dock->addPanel<BoxLayout>("Tools", LayoutDir::Vertical);
+    tools->setPadding(8.0f);
+    tools->setSpacing(6.0f);
+    auto* canvas = dock->addPanel<Panel>("Canvas");
+    canvas->setBgColor(Color(35, 44, 58, 255));
+    tools->createChild<Button>("Blue canvas")->clicked.connect([dock, canvas] {
+        if (dock->hasPanel("Canvas")) canvas->setBgColor(Color(35, 44, 58, 255));
+    });
+    tools->createChild<Button>("Grey canvas")->clicked.connect([dock, canvas] {
+        if (dock->hasPanel("Canvas")) canvas->setBgColor(Color(50, 50, 54, 255));
+    });
+
+    auto* timeline = dock->addPanel<Timeline>("Timeline");
+    const int position = timeline->addTrack("Position", Color(95, 155, 225, 255));
+    timeline->addKeyframe(position, 0.0f);
+    timeline->addKeyframe(position, 1.5f);
+    const int opacity = timeline->addTrack("Opacity", Color(110, 185, 140, 255));
+    timeline->addKeyframe(opacity, 0.5f);
+    timeline->addKeyframe(opacity, 2.0f);
+
+    dock->splitOff("Tools", DockSide::Left, 0.22f);
+    dock->splitOff("Timeline", DockSide::Bottom, 0.30f);
+    dock->setCollapsible("Tools", true);
+    dock->setCollapsible("Timeline", true);
+}
+
 void registerDockStage(WidgetApp& app)
 {
+    registerCollapsibleStage(app);
     auto* root = app.addStage("dock");
     auto* outer = root->createChild<BoxLayout>(LayoutDir::Vertical);
     outer->setStretch(1);

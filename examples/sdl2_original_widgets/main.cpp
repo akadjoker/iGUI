@@ -79,6 +79,12 @@ int main(int argc, char** argv)
         return result;
     };
 
+    const SDL_SystemCursor cursorShapes[] = {SDL_SYSTEM_CURSOR_ARROW, SDL_SYSTEM_CURSOR_HAND,
+        SDL_SYSTEM_CURSOR_IBEAM, SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_SIZEWE,
+        SDL_SYSTEM_CURSOR_SIZENS, SDL_SYSTEM_CURSOR_SIZEALL, SDL_SYSTEM_CURSOR_NO};
+    SDL_Cursor* cursors[sizeof(cursorShapes) / sizeof(cursorShapes[0])] = {};
+    int previousCursor = 0;
+
     ig::retained::FontAtlas atlas;
     const ig::retained::Font* font = nullptr;
     if (atlas.buildDefault())
@@ -228,11 +234,26 @@ int main(int argc, char** argv)
             running = false;
         }
         ig::retained::Render();
+        const int shape = io.wantedCursor;
+        if (shape != previousCursor && shape >= 0 &&
+                static_cast<size_t>(shape) < sizeof(cursors) / sizeof(cursors[0]))
+        {
+            previousCursor = shape;
+            if (shape == 0) SDL_SetCursor(SDL_GetDefaultCursor());
+            else
+            {
+                if (!cursors[shape]) cursors[shape] = SDL_CreateSystemCursor(cursorShapes[shape]);
+                if (cursors[shape]) SDL_SetCursor(cursors[shape]);
+            }
+        }
         SDL_SetRenderDrawColor(renderer, 24, 26, 30, 255);
         SDL_RenderClear(renderer);
         if (!bridge.render(*ig::retained::GetDrawData())) running = false;
         SDL_RenderPresent(renderer);
     }
+    SDL_SetCursor(SDL_GetDefaultCursor());
+    for (auto* cursor: cursors)
+        if (cursor) SDL_FreeCursor(cursor);
     bridge.destroyTexture(atlas.texture());
     ig::retained::DestroyContext(ig::retained::GetCurrentContext());
     SDL_DestroyRenderer(renderer);

@@ -39,6 +39,7 @@ void registerMenuStage(WidgetApp& app)
         { "15 - Specialty Widgets", "specialty" },
         { "16 - Video Monitor", "video" },
         { "17 - Side Tab Bar", "sidetabs" },
+        { "Collapsible Panels", "collapsible" },
     };
     for (auto& e: entries)
     {
