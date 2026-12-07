@@ -734,8 +734,9 @@ private:
     void clearKeySelection();
     void updateMarquee();
     ct::Vector<int> paintVisible_; // the clips of a track that paintTracks drew
+    ct::Vector<int> sortScratch_;
     ct::Vector<int> paintRows_;    // the rows shown, as paintTracks walks them
-    static void sortByStart(ct::Vector<int>& order, const ct::Vector<TimelineClip>& clips);
+    static void sortByStart(ct::Vector<int>& order, ct::Vector<int>& scratch, const ct::Vector<TimelineClip>& clips);
     void clipRemoved(int track, int clip);
     bool dragTargetExists() const;
 };

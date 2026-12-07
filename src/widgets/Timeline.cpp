@@ -2223,14 +2223,13 @@ void Timeline::paintBarTicks(PaintContext& ctx, const Rect& b)
 
 // Puts the clip indices in order of the clip's start. Clips are mostly added in time order, so
 // the list is usually sorted already (one pass to see it); otherwise a merge sort.
-void Timeline::sortByStart(ct::Vector<int>& order, const ct::Vector<TimelineClip>& clips)
+void Timeline::sortByStart(ct::Vector<int>& order, ct::Vector<int>& scratch, const ct::Vector<TimelineClip>& clips)
 {
     const size_t n = order.size();
     bool sorted = true;
     for (size_t i = 1; i < n && sorted; ++i)
         sorted = !(clips[order[i]].start < clips[order[i - 1]].start);
     if (sorted) return;
-    ct::Vector<int> scratch;
     scratch.resize(n);
     for (size_t width = 1; width < n; width *= 2)
     {
@@ -2570,7 +2569,7 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
         // its clips), and walked in order of start, a clip's overlaps are the clips that follow
         // it until one starts after it ends: the work is the number of clips plus the number of
         // overlaps, not the square of the clips of the track (what it took every frame).
-        sortByStart(paintVisible_, trk.clips);
+        sortByStart(paintVisible_, sortScratch_, trk.clips);
         for (size_t ai = 0; ai < paintVisible_.size(); ++ai)
         {
             const int a = paintVisible_[ai];

@@ -801,6 +801,25 @@ void testWaveformSizes()
     }
 }
 
+void testIdleTimeline()
+{
+    printf("a timeline with clips out of order draws without asking the heap\n");
+    Harness h(900.0f, 600.0f);
+    Timeline* tl = h.root()->createChild<Timeline>();
+    tl->setRect(Rect(0.0f, 0.0f, 900.0f, 600.0f));
+    const int track = tl->addTrack("T");
+    for (int i = 0; i < 40; ++i)
+    {
+        const float start = static_cast<float>((i * 7) % 40);
+        tl->addClip(track, start, start + 0.5f, "clip");
+    }
+    h.relayout();
+    h.frames(200);
+    const unsigned long long before = gAllocs;
+    h.frames(8);
+    check(gAllocs == before, "a timeline with clips out of order: no heap request in 8 idle frames");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -812,7 +831,7 @@ int main(int argc, char** argv)
         if (strncmp(argv[i], "--only=", 7) == 0) gOnly = argv[i] + 7;
         else if (strcmp(argv[i], "--list") == 0)
         {
-            printf("texts\npopups\nnumbers\nmodels\ninput\npaste\ntheme\nwaveform\n");
+            printf("texts\npopups\nnumbers\nmodels\ninput\npaste\ntheme\nwaveform\nidle\n");
             return 0;
         }
     }
@@ -824,6 +843,7 @@ int main(int argc, char** argv)
     if (wanted("paste")) testPasteTenMegabytes();
     if (wanted("theme")) testThemeMidDrag();
     if (wanted("waveform")) testWaveformSizes();
+    if (wanted("idle")) testIdleTimeline();
     shutdown();
     if (failures())
     {
