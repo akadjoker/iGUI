@@ -125,6 +125,9 @@ void oldLayoutsLoad()
     check(d.dock->restoreLayout(old) && !d.dock->isPanelHidden("Timeline") && d.dock->hasPanel("Timeline"),
             "an old layout still brings back a panel it names");
 
+    check(!d.dock->restoreLayout("H250[{Tools}|"), "a broken text is refused");
+    check(!d.dock->restoreLayout("{Tools};h{Canvas"), "an unfinished hidden list is refused");
+
     Harness h2(640, 440);
     Dock named = build(h2, "Werkzeuge", "Leinwand", "Zeitleiste", true);
     check(named.dock->restoreLayout("H250[{Werkzeuge}|V700[{Leinwand}|{Zeitleiste}]]"),
@@ -132,8 +135,6 @@ void oldLayoutsLoad()
     h2.relayout();
     check(named.tools->rect().x < named.canvas->rect().x, "found by the name it had");
 
-    check(!d.dock->restoreLayout("H250[{Tools}|"), "a broken text is refused");
-    check(!d.dock->restoreLayout("{Tools};h{Canvas"), "an unfinished hidden list is refused");
 }
 
 void oddIds()
