@@ -27,19 +27,31 @@ enum Kind
     AsDialog
 };
 
+static int gMetaProbe;
+
 struct Spec
 {
     const char* name;
     Widget* (*make)(Widget* parent);
     void (*fill)(Widget*);
     Kind kind;
+    bool (*meta)(Widget*);
 };
 
-#define CHILD(T, ...) {#T, [](Widget* p) -> Widget* { return p->createChild<T>(__VA_ARGS__); }, nullptr, InHolder}
-#define CHILDF(T, fill, ...) {#T, [](Widget* p) -> Widget* { return p->createChild<T>(__VA_ARGS__); }, fill, InHolder}
-#define FLOAT(T, ...) {#T, [](Widget*) -> Widget* { return WidgetApp::instance().addFloat<T>(__VA_ARGS__); }, nullptr, AsFloat}
-#define POPUP(T, fill, ...) {#T, [](Widget*) -> Widget* { return new T(__VA_ARGS__); }, fill, AsPopup}
-#define DIALOG(T, ...) {#T, [](Widget*) -> Widget* { return new T(__VA_ARGS__); }, nullptr, AsDialog}
+// The class macros of a widget (IG_WIDGET_CLASS): the name, the class pointer and the cast agree with what was made.
+template<class T>
+bool metaOf(Widget* w)
+{
+    T* t = widget_cast<T>(w);
+    return t != nullptr && strcmp(T::typeNameStatic(), w->typeName()) == 0 && w->isClassPtr(T::classPtrStatic()) &&
+           T::classPtrStatic() != nullptr && !w->isClassPtr(&gMetaProbe);
+}
+
+#define CHILD(T, ...) {#T, [](Widget* p) -> Widget* { return p->createChild<T>(__VA_ARGS__); }, nullptr, InHolder, &metaOf<T>}
+#define CHILDF(T, fill, ...) {#T, [](Widget* p) -> Widget* { return p->createChild<T>(__VA_ARGS__); }, fill, InHolder, &metaOf<T>}
+#define FLOAT(T, ...) {#T, [](Widget*) -> Widget* { return WidgetApp::instance().addFloat<T>(__VA_ARGS__); }, nullptr, AsFloat, &metaOf<T>}
+#define POPUP(T, fill, ...) {#T, [](Widget*) -> Widget* { return new T(__VA_ARGS__); }, fill, AsPopup, &metaOf<T>}
+#define DIALOG(T, ...) {#T, [](Widget*) -> Widget* { return new T(__VA_ARGS__); }, nullptr, AsDialog, &metaOf<T>}
 
 String numbered(const char* prefix, int n)
 {

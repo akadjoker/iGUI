@@ -105,6 +105,7 @@ void roundOf(Harness& h, Widget* holder, const Spec& s, int round)
         h.resize(1280.0f, 720.0f);
     }
     Widget* w = s.make(holder);
+    check(s.meta(w), (String(s.name) + ": the class macros agree with the object").c_str());
     Subject t{h, w, app.deletions()};
     if (s.kind == InHolder)
     {
@@ -162,6 +163,25 @@ void runClass(const Spec& s, int rounds)
     check(holder->children().empty(), (String(s.name) + ": nothing is left in the holder").c_str());
 }
 
+// The test of the test: a block lost every round is found, blocks that come and go are not.
+void selfTest()
+{
+    if (sanitized()) return;
+    printf("the leak check finds a block lost every round and lets blocks that come and go pass\n");
+    static void* lost[400];
+    static void* held[64];
+    check(!leakRoundsQuiet("leak", 200, [&](int i) { lost[i] = malloc(48); }), "a block lost every round is found");
+    check(leakRoundsQuiet("churn", 200, [&](int i) {
+        for (int k = 0; k < 64; ++k)
+        {
+            free(held[k]);
+            held[k] = (i % 4 == 0) ? nullptr : malloc(32);
+        }
+    }), "blocks that come and go are not a leak");
+    for (void*& p: lost) free(p), p = nullptr;
+    for (void*& p: held) free(p), p = nullptr;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -191,6 +211,7 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    if (!only) selfTest();
     for (int i = 0; i < kSpecCount; ++i)
         if (!only || strstr(kSpecs[i].name, only)) runClass(kSpecs[i], rounds);
     shutdown();

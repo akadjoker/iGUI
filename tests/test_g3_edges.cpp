@@ -852,6 +852,24 @@ void testIdlePropertyGrid()
     check(gAllocs == before, "a property grid with big numbers: no heap request in 8 idle frames");
 }
 
+void testIdleEditedCell()
+{
+    printf("a long text being edited in a property grid draws without asking the heap\n");
+    Harness h(900.0f, 600.0f);
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    g->setRect(Rect(0.0f, 0.0f, 600.0f, 400.0f));
+    g->addString("s", "");
+    h.relayout();
+    h.frames(2);
+    h.click(450.0f, 14.0f);
+    h.type("a text that is much longer than the small string of the library");
+    for (int i = 0; i < 10; ++i) h.key(Key::Left);
+    h.frames(200);
+    const unsigned long long before = gAllocs;
+    h.frames(8);
+    check(gAllocs == before, "a long text being edited, cursor inside it: no heap request in 8 idle frames");
+}
+
 void testIdleWaveform()
 {
     printf("a waveform with data draws without asking the heap\n");
@@ -896,6 +914,7 @@ int main(int argc, char** argv)
         testIdleTimeline();
         testIdleCodeEditor();
         testIdlePropertyGrid();
+        testIdleEditedCell();
         testIdleWaveform();
     }
     shutdown();
