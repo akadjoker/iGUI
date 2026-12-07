@@ -135,10 +135,30 @@ public:
     Signal() = default;
     Signal(const Signal&) = delete;
     Signal& operator=(const Signal&) = delete;
-    Signal(Signal&&) = default;
-    Signal& operator=(Signal&&) = default;
+    // A signal that is emitting is not moved from (its closures are running). Assigning frees the closures this signal had.
+    Signal(Signal&& other) noexcept
+    {
+        take(other);
+    }
+    Signal& operator=(Signal&& other) noexcept
+    {
+        if (this != &other)
+        {
+            disconnectAll();
+            take(other);
+        }
+        return *this;
+    }
 
 private:
+    void take(Signal& other)
+    {
+        if (other.emitting_ > 0) return;
+        for (auto& s: other.slots_) slots_.push_back(s);
+        other.slots_.clear();
+        if (other.nextId_ > nextId_) nextId_ = other.nextId_;
+    }
+
     struct Slot
     {
         SlotId id;

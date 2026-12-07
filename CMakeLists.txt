@@ -581,6 +581,19 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_retained_round11_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_round11 COMMAND igui_retained_round11_tests)
         set_tests_properties(igui_retained_round11 PROPERTIES TIMEOUT 300)
+        # G3: every widget class created, driven and destroyed many times, the live heap blocks counted (wrapped malloc and free).
+        add_executable(igui_g3_sweep_tests tests/test_g3_sweep.cpp)
+        target_compile_features(igui_g3_sweep_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_g3_sweep_tests PRIVATE igui_widgets)
+        target_link_options(igui_g3_sweep_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+        add_test(NAME igui_g3_sweep COMMAND igui_g3_sweep_tests 120)
+        set_tests_properties(igui_g3_sweep PROPERTIES TIMEOUT 900)
+        add_executable(igui_g3_lifetimes_tests tests/test_g3_lifetimes.cpp)
+        target_compile_features(igui_g3_lifetimes_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_g3_lifetimes_tests PRIVATE igui_widgets)
+        target_link_options(igui_g3_lifetimes_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+        add_test(NAME igui_g3_lifetimes COMMAND igui_g3_lifetimes_tests 300)
+        set_tests_properties(igui_g3_lifetimes PROPERTIES TIMEOUT 900)
         # Round 10, part 1 (docs/DRAW-CALLBACK.md): native draw callbacks without a GL context: availability, the fallback of a
         # NativeView, the place in the draw order, nothing merged across one, the software rasteriser skipping it, idle.
         add_executable(igui_native_callback_tests tests/test_native_callback.cpp adapters/zen/SoftRaster.cpp)
