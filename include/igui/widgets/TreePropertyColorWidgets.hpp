@@ -611,7 +611,7 @@ private:
     float maxScroll() const;
     float visibleTotalHeight() const;
     float totalHeight() const;
-    ct::Vector<int> visibleRows() const;
+    const ct::Vector<int>& visibleRows() const; // the cached list: a reference, valid until the rows change
     int hitRow(float localY) const;
 
     mutable ct::Vector<int> cachedVisibleRows_;

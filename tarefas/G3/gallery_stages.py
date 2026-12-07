@@ -117,6 +117,10 @@ def drive(ox, oy, w, h):
     time.sleep(0.2)
 
 
+def shot():
+    return subprocess.check_output(["import", "-window", "root", "rgb:-"])
+
+
 def run(binary, stage):
     env = dict(os.environ)
     env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=0")
@@ -134,7 +138,9 @@ def run(binary, stage):
         return False, "the window did not appear: " + err.decode(errors="replace")[-400:]
     time.sleep(0.8)
     try:
+        before = shot()
         drive(*origin)
+        changed = shot() != before
         if app.poll() is not None:
             out, err = app.communicate()
             return False, "it quit by itself, exit code %s: %s" % (app.returncode, err.decode(errors="replace")[-600:])
@@ -147,7 +153,7 @@ def run(binary, stage):
     bad = re.search(r"runtime error|AddressSanitizer|LeakSanitizer|SUMMARY:", err)
     if app.returncode != 0 or bad:
         return False, "exit code %s: %s" % (app.returncode, err[-900:])
-    return True, ""
+    return True, "" if changed else "(the screen did not change)"
 
 
 def main():
@@ -157,7 +163,7 @@ def main():
     for stage in stages:
         t0 = time.time()
         ok, why = run(binary, stage)
-        print("%-12s %s (%.1f s)" % (stage, "ok" if ok else "FAILED", time.time() - t0), flush=True)
+        print("%-12s %s (%.1f s) %s" % (stage, "ok" if ok else "FAILED", time.time() - t0, why if ok else ""), flush=True)
         if not ok:
             failed += 1
             print("    " + why.replace("\n", "\n    "), flush=True)

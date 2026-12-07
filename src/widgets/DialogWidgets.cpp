@@ -56,6 +56,14 @@ Dialog::Dialog(const String& title, const String& message)
 {
     acceptsFocus_ = true;
     scrollable_ = false;
+    size_t start = 0;
+    while (start <= wrapped_.size())
+    {
+        size_t end = wrapped_.find('\n', start);
+        if (end == String::npos) end = wrapped_.size();
+        lines_.push_back(wrapped_.substr(start, end - start));
+        start = end + 1;
+    }
 }
 
 Dialog& Dialog::addButton(const String& label, Role role, ct::Function<void()> action)
@@ -262,14 +270,10 @@ void Dialog::paint(PaintContext& ctx)
         ctx.font.SetColor(t.dialogText);
         float ly = dr.y + kTitleH + kMsgPad + asc;
         float lineH = t.fontSize + 4.0f;
-        size_t start = 0;
-        while (start <= wrapped_.size())
+        for (const String& line: lines_)
         {
-            size_t end = wrapped_.find('\n', start);
-            if (end == String::npos) end = wrapped_.size();
-            ctx.font.Print(wrapped_.substr(start, end - start).c_str(), dr.x + kPad, ly);
+            ctx.font.Print(line.c_str(), dr.x + kPad, ly);
             ly += lineH;
-            start = end + 1;
         }
     }
     ctx.popClip();

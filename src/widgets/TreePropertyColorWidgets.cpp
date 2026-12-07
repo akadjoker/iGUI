@@ -1680,7 +1680,7 @@ void PropertyGrid::setRange(int row, float lo, float hi)
     }
 }
 
-ct::Vector<int> PropertyGrid::visibleRows() const
+const ct::Vector<int>& PropertyGrid::visibleRows() const
 {
     if (!visDirty_) return cachedVisibleRows_;
     cachedVisibleRows_.clear();
@@ -1719,7 +1719,7 @@ float PropertyGrid::maxScroll() const
 
 int PropertyGrid::hitRow(float localY) const
 {
-    auto vis = visibleRows();
+    const auto& vis = visibleRows();
     int vi = static_cast<int>((localY + scrollOffset_) / rowHeight_);
     if (vi < 0 || vi >= (int) vis.size()) return -1;
     return vis[vi];
@@ -2135,7 +2135,7 @@ void PropertyGrid::paintDescPanel(PaintContext& ctx, const Rect& abs)
 void PropertyGrid::placeSpins(float gridY, float gh)
 {
     (void) gridY;
-    const auto vis = visibleRows();
+    const auto& vis = visibleRows();
     const int count = (int) vis.size();
     const int first = static_cast<int>(scrollOffset_ / rowHeight_);
     const int last = std::min(first + static_cast<int>(gh / rowHeight_) + 2, count);
@@ -2185,7 +2185,7 @@ void PropertyGrid::paint(PaintContext& ctx)
 
     ctx.pushClip({ abs.x, abs.y, abs.w, gh });
 
-    auto vis = visibleRows();
+    const auto& vis = visibleRows();
     int count = (int) vis.size();
     int first = static_cast<int>(scrollOffset_ / rowHeight_);
     int last = std::min(first + static_cast<int>(gh / rowHeight_) + 2, count);

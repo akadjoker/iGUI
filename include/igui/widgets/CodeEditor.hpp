@@ -638,6 +638,24 @@ private:
     void reHighlight() const;
     void reHighlightStale() const;
 
+    // What the highlighter said about a line, kept while the line, the state it starts in and the colours are what they were: a paint
+    // asks for every visible line (and the minimap for its own), and a lexer pass allocates.
+    struct LineSpans
+    {
+        String text;
+        int prevState = 0;
+        int state = 0;
+        bool valid = false;
+        bool converted = false;
+        bool light = false;
+        unsigned colorVersion = 0;
+        ct::Vector<SyntaxHighlighter::Span> spans;
+        ct::Vector<TextEdit::ColorSpan> colorSpans;
+    };
+    mutable ct::Vector<LineSpans> spanCache_;
+    ct::Vector<int> minimapLines_;
+    LineSpans& lineSpans(int line, const String& text) const;
+
     // Bridge to TextEdit's SyntaxCallback
     void installSyntaxCallback();
 

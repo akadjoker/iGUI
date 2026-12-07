@@ -96,6 +96,7 @@ void CodeEditor::setHighlighterRaw(SyntaxHighlighter* hl)
     delete highlighter_;
     highlighter_ = hl;
     lineStates_.clear();
+    spanCache_.clear();
     hlDirty_ = true;
     symbolsDirty_ = true;
     installSyntaxCallback();
@@ -109,45 +110,64 @@ SyntaxHighlighter* CodeEditor::setHighlighterForFile(const String& filename)
     return hl;
 }
 
+CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
+{
+    if (line >= static_cast<int>(spanCache_.size())) spanCache_.resize(static_cast<size_t>(line) + 1);
+    LineSpans& e = spanCache_[static_cast<size_t>(line)];
+    const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
+    if (!e.valid || e.prevState != prevState || e.text != text)
+    {
+        auto result = highlighter_->highlightLine(line, text, prevState);
+        e.text = text;
+        e.prevState = prevState;
+        e.state = result.state;
+        e.spans = std::move(result.spans);
+        e.valid = true;
+        e.converted = false;
+    }
+    return e;
+}
+
 void CodeEditor::installSyntaxCallback()
 {
+    setSyntaxCallback(nullptr);
     if (!highlighter_)
     {
-        setSyntaxCallback(nullptr);
+        setSyntaxSpanCallback(nullptr);
         return;
     }
 
-    // Bridge: SyntaxHighlighter → TextEdit::SyntaxCallback
-    setSyntaxCallback(
-            [this](int lineIndex, const String& lineText) -> ct::Vector<TextEdit::ColorSpan>
+    // Bridge: SyntaxHighlighter → TextEdit::SyntaxSpanCallback
+    setSyntaxSpanCallback(
+            [this](int lineIndex, const String& lineText) -> const ct::Vector<TextEdit::ColorSpan>*
             {
-                // Get previous line's state
-                int prevState = 0;
-                if (lineIndex > 0 && lineIndex - 1 < static_cast<int>(lineStates_.size()))
-                    prevState = lineStates_[lineIndex - 1];
-
-                auto result = highlighter_->highlightLine(lineIndex, lineText, prevState);
+                LineSpans& e = lineSpans(lineIndex, lineText);
                 const bool light = Theme::instance().isLight(); // (read at every paint: nothing here is kept)
 
                 // Cache state
                 if (lineIndex >= static_cast<int>(lineStates_.size()))
                     lineStates_.resize(lineIndex + 1, 0);
-                lineStates_[lineIndex] = result.state;
+                lineStates_[lineIndex] = e.state;
 
-                // Convert Span → ColorSpan. The highlighter counts bytes (see
-                // syntax::Span) while TextEdit slices lines by code point, so a line with
-                // any multi-byte character would otherwise have its spans shifted.
-                ct::Vector<TextEdit::ColorSpan> out;
-                out.reserve(result.spans.size());
-                for (auto& sp: result.spans)
+                if (!e.converted || e.light != light || e.colorVersion != highlighter_->colorVersion())
                 {
-                    const int start = static_cast<int>(
-                            utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
-                    const int end = static_cast<int>(
-                            utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
-                    out.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
+                    // Convert Span → ColorSpan. The highlighter counts bytes (see
+                    // syntax::Span) while TextEdit slices lines by code point, so a line with
+                    // any multi-byte character would otherwise have its spans shifted.
+                    e.colorSpans.clear();
+                    for (auto& sp: e.spans)
+                    {
+                        const int start = static_cast<int>(
+                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
+                        const int end = static_cast<int>(
+                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
+                        e.colorSpans.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
+                    }
+                    e.converted = true;
+                    e.light = light;
+                    e.colorVersion = highlighter_->colorVersion();
                 }
-                return out;
+                return &e.colorSpans;
             });
 }
 
@@ -1509,7 +1529,8 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
     }
 
     // Build visible-line index for O(1) mapping
-    ct::Vector<int> visLineMap; // visLineMap[visIdx] → logical line
+    ct::Vector<int>& visLineMap = minimapLines_; // visLineMap[visIdx] → logical line (kept between paints: no allocation after the first)
+    visLineMap.clear();
     visLineMap.reserve(lc);
     for (int i = 0; i < lc; i++)
     {
@@ -1599,13 +1620,9 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
         if (text.empty()) continue;
 
         // Get syntax spans
-        ct::Vector<SyntaxHighlighter::Span> spans;
-        if (highlighter_ && logLine < static_cast<int>(lineStates_.size()))
-        {
-            int prevState = (logLine > 0) ? lineStates_[logLine - 1] : 0;
-            auto result = highlighter_->highlightLine(logLine, text, prevState);
-            spans = std::move(result.spans);
-        }
+        static const ct::Vector<SyntaxHighlighter::Span> noSpans;
+        const ct::Vector<SyntaxHighlighter::Span>& spans =
+                (highlighter_ && logLine < static_cast<int>(lineStates_.size())) ? lineSpans(logLine, text).spans : noSpans;
 
         // Walk characters, compute visual columns, draw colored blocks
         int byteIdx = 0;

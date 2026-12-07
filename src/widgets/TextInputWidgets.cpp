@@ -1895,9 +1895,16 @@ void TextEdit::paint(PaintContext& ctx)
 
         // Row text (with optional syntax highlighting)
         float tx = textArea.x + pad - scrollX_;
-        if (syntaxCb_ && rowIdx == 0 && !lines_[i].empty())
+        if ((syntaxSpanCb_ || syntaxCb_) && rowIdx == 0 && !lines_[i].empty())
         {
-            auto spans = syntaxCb_(i, lines_[i]);
+            ct::Vector<ColorSpan> ownedSpans;
+            const ct::Vector<ColorSpan>* spanList = syntaxSpanCb_ ? syntaxSpanCb_(i, lines_[i]) : nullptr;
+            if (!spanList)
+            {
+                if (syntaxCb_) ownedSpans = syntaxCb_(i, lines_[i]);
+                spanList = &ownedSpans;
+            }
+            const ct::Vector<ColorSpan>& spans = *spanList;
             if (spans.empty())
             {
                 ctx.font.SetColor(textColor);

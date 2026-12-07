@@ -81,6 +81,7 @@ void SyntaxHighlighter::setColor(TokenType type, const Color& c)
     {
         colors_[idx] = c;
         customColors_ |= 1u << idx;
+        ++colorVersion_;
     }
 }
 

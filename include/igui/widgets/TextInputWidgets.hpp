@@ -241,6 +241,9 @@ public:
 
     using SyntaxCallback =
             ct::Function<ct::Vector<ColorSpan>(int lineIndex, const String& lineText)>;
+    /// The same without a copy: the spans of the line, kept by the caller, valid until the next call (a paint asks for every visible line).
+    using SyntaxSpanCallback =
+            ct::Function<const ct::Vector<ColorSpan>*(int lineIndex, const String& lineText)>;
 
     explicit TextEdit(const String& text = "");
 
@@ -373,6 +376,11 @@ public:
     {
         syntaxCb_ = std::move(cb);
     }
+    /// @brief The callback that hands over the spans without a copy; it is used before the other one.
+    void setSyntaxSpanCallback(SyntaxSpanCallback cb)
+    {
+        syntaxSpanCb_ = std::move(cb);
+    }
 
     // ── Clipboard ─────────────────────────────────────────────────────────
 
@@ -501,6 +509,7 @@ protected:
     float barW_ = 8.0f;      // the thickness of the bars it draws: the theme's (ScrollBar::thickness()) at the last layout, 8 before
 
     SyntaxCallback syntaxCb_;
+    SyntaxSpanCallback syntaxSpanCb_;
 
     /// @brief Optional filter: return false to hide a line (used by CodeEditor folding).
     ct::Function<bool(int)> lineFilterCb_;
