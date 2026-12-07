@@ -869,7 +869,8 @@ private:
     {
         float mn, mx;
     };
-    ct::Vector<EnvPair> buildEnvelope(int ch, float vs, float ve, int pw) const;
+    void buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const;
+    ct::Vector<EnvPair> env_;
 
     ct::Vector<float> samples_;
     int sampleCount_ = 0, channels_ = 1;

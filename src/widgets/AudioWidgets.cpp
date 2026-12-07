@@ -1142,12 +1142,12 @@ void WaveformView::setViewRange(float start, float end)
     markDirty();
 }
 
-ct::Vector<WaveformView::EnvPair> WaveformView::buildEnvelope(int ch, float vs, float ve,
-        int pw) const
+void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const
 {
-    if (pw <= 0 || pw > 65536) return ct::Vector<EnvPair>();
-    ct::Vector<EnvPair> env(pw, { 0.f, 0.f });
-    if (sampleCount_ <= 0) return env;
+    env.clear();
+    if (pw <= 0 || pw > 65536) return;
+    env.resize(static_cast<size_t>(pw), EnvPair{ 0.f, 0.f });
+    if (sampleCount_ <= 0) return;
     for (int px = 0; px < pw; ++px)
     {
         float t0 = vs + (ve - vs) * (float(px) / pw);
@@ -1174,7 +1174,6 @@ ct::Vector<WaveformView::EnvPair> WaveformView::buildEnvelope(int ch, float vs, 
         }
         env[px] = { mn, mx };
     }
-    return env;
 }
 
 void WaveformView::paint(PaintContext& ctx)
@@ -1215,12 +1214,12 @@ void WaveformView::paint(PaintContext& ctx)
             const int maxCols = 512;
             const int pw = (b.w >= 1.f) ? static_cast<int>(std::min(static_cast<float>(maxCols), b.w)) : 0;
             const float colW = pw > 0 ? b.w / pw : 0.f;
-            auto env = buildEnvelope(ch, viewStart_, viewEnd_, pw);
+            buildEnvelope(env_, ch, viewStart_, viewEnd_, pw);
             ctx.line.SetColor(waveColor_.r, waveColor_.g, waveColor_.b, 220);
             for (int px = 0; px < pw; ++px)
             {
-                float top = mid - env[px].mx * chH * 0.5f;
-                float bottom = mid - env[px].mn * chH * 0.5f;
+                float top = mid - env_[px].mx * chH * 0.5f;
+                float bottom = mid - env_[px].mn * chH * 0.5f;
                 if (bottom <= top) bottom = top + 1.f;
                 ctx.drawLine(b.x + (px + 0.5f) * colW, top, b.x + (px + 0.5f) * colW, bottom);
             }

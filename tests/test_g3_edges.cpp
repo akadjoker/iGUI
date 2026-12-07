@@ -820,6 +820,22 @@ void testIdleTimeline()
     check(gAllocs == before, "a timeline with clips out of order: no heap request in 8 idle frames");
 }
 
+void testIdleWaveform()
+{
+    printf("a waveform with data draws without asking the heap\n");
+    Harness h(900.0f, 600.0f);
+    WaveformView* w = h.root()->createChild<WaveformView>();
+    w->setRect(Rect(10.0f, 10.0f, 600.0f, 200.0f));
+    ct::Vector<float> data;
+    for (int i = 0; i < 4000; ++i) data.push_back(sinf(static_cast<float>(i) * 0.05f));
+    w->setSamples(data.data(), 2000, 2);
+    h.relayout();
+    h.frames(200);
+    const unsigned long long before = gAllocs;
+    h.frames(8);
+    check(gAllocs == before, "a waveform: no heap request in 8 idle frames");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -843,7 +859,11 @@ int main(int argc, char** argv)
     if (wanted("paste")) testPasteTenMegabytes();
     if (wanted("theme")) testThemeMidDrag();
     if (wanted("waveform")) testWaveformSizes();
-    if (wanted("idle")) testIdleTimeline();
+    if (wanted("idle"))
+    {
+        testIdleTimeline();
+        testIdleWaveform();
+    }
     shutdown();
     if (failures())
     {
