@@ -1646,18 +1646,19 @@ static const char* kAnchorKey = "__anchor_rule__";
 
 void AnchorLayout::setAnchors(Widget* child, const AnchorRule& rule)
 {
+    if (!child) return;
     child->setData(kAnchorKey, rule);
 }
 
 AnchorRule AnchorLayout::anchors(const Widget* child)
 {
-    if (child->hasData(kAnchorKey)) return child->data<AnchorRule>(kAnchorKey);
+    if (child && child->hasData(kAnchorKey)) return child->data<AnchorRule>(kAnchorKey);
     return {};
 }
 
 bool AnchorLayout::hasAnchors(const Widget* child)
 {
-    return child->hasData(kAnchorKey);
+    return child && child->hasData(kAnchorKey);
 }
 
 Widget::Vec2f AnchorLayout::sizeHint() const
