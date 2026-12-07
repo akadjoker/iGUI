@@ -1372,9 +1372,12 @@ float RichText::lineHeightOf(const Block& b) const
 float RichText::textW(const String& s, size_t c0, size_t c1, float scale) const
 {
     if (c1 <= c0) return 0.0f;
-    const String part = s.substr(c0, c1 - c0);
-    const float w = WidgetApp::instance().textWidth(part.c_str(), nullptr, scale);
-    return w > 0.0f ? w : static_cast<float>(part.size()) * Theme::instance().fontSize * 0.6f * scale;
+    const size_t from = c0 < s.size() ? c0 : s.size();
+    const size_t to = c1 < s.size() ? c1 : s.size();
+    if (to <= from) return 0.0f;
+    measure_.assign(s.data() + from, to - from);
+    const float w = WidgetApp::instance().textWidth(measure_.c_str(), nullptr, scale);
+    return w > 0.0f ? w : static_cast<float>(measure_.size()) * Theme::instance().fontSize * 0.6f * scale;
 }
 
 float RichText::viewWidth() const
@@ -1808,7 +1811,7 @@ void RichText::paint(PaintContext& ctx)
                 const Piece& pc = ln.pieces[pi];
                 const Span& sp = b.spans[pc.span];
                 const float px = ox + ln.indent + pc.x - hx;
-                const String part = sp.text.substr(pc.c0, pc.c1 - pc.c0);
+                part_.assign(sp.text.data() + pc.c0, static_cast<size_t>(pc.c1 - pc.c0));
                 if (sel)
                 {
                     // the part of the piece inside the selection
@@ -1842,7 +1845,7 @@ void RichText::paint(PaintContext& ctx)
                         break;
                     case SpanStyle::Link:
                         col = t.app.richLink;
-                        linkRects_.push_back({ px, ly, pc.w, ln.h, sp.url });
+                        linkRects_.push_back({ px, ly, pc.w, ln.h, bi, pc.span });
                         ctx.line.SetColor(col);
                         ctx.line.Line2D(px, ly + asc + 2, px + pc.w, ly + asc + 2);
                         break;
@@ -1850,7 +1853,7 @@ void RichText::paint(PaintContext& ctx)
                 }
                 ctx.font.SetColor(col);
                 ctx.font.scale = scale;
-                ctx.font.Print(part.c_str(), px, ly + asc);
+                ctx.font.Print(part_.c_str(), px, ly + asc);
                 ctx.font.scale = 1.0f;
             }
         }
@@ -1869,8 +1872,12 @@ void RichText::onMousePress(MouseEvent& e)
     {
         if (e.x >= lr.x && e.x < lr.x + lr.w && e.y >= lr.y && e.y < lr.y + lr.h)
         {
-            linkClicked.emit(lr.url);
             e.consumed = true;
+            if (lr.block < 0 || lr.block >= static_cast<int>(blocks_.size()) || lr.span < 0 ||
+                    lr.span >= static_cast<int>(blocks_[lr.block].spans.size()))
+                return;
+            const String url = blocks_[lr.block].spans[lr.span].url;
+            linkClicked.emit(url);
             return;
         }
     }

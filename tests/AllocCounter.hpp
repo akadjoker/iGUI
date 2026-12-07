@@ -45,7 +45,7 @@ static void traceAlloc()
     gTraceAllocs = false; // backtrace() itself may allocate
     void* frames[14];
     const int n = backtrace(frames, 14);
-    backtrace_symbols_fd(frames + 2, n - 2, 2);
+    backtrace_symbols_fd(frames + 1, n - 1, 2);
     if (write(2, "--\n", 3) < 0) return;
     gTraceAllocs = true;
 }
