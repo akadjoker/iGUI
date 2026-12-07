@@ -2712,6 +2712,9 @@ static unsigned char pickerChannel(float v)
 
 TextureHandle ColorPicker::buildWheelTexture(float radius)
 {
+    // the picture is stretched to the widget: a huge widget does not get a huge texture
+    if (!(radius >= 1.f)) radius = 1.f;
+    if (radius > 256.f) radius = 256.f;
     const int scale = 2;
     const int n = (int) std::ceil(radius * 2.f) * scale;
     const float c = n * 0.5f, outer = radius * scale, inner = outer * 0.75f;
@@ -2748,7 +2751,7 @@ TextureHandle ColorPicker::buildWheelTexture(float radius)
 
 TextureHandle ColorPicker::buildBarTexture(int height, bool alphaBar)
 {
-    const int scale = 2, h = std::max(2, height * scale), w = 2;
+    const int scale = 2, h = std::min(2048, std::max(2, height * scale)), w = 2;
     texPixels_.assign((size_t) w * h * 4, 255);
     Color full = hsvToRgb(hue_, sat_, val_, 1.f);
     for (int y = 0; y < h; ++y)
