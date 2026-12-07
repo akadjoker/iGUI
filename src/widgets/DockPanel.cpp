@@ -27,6 +27,18 @@ inline float setupFont(PaintContext& ctx, const Color& color, float size = 12.f)
 //  DockNode helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+const DockNode::Tab* DockNode::findById(const String& id) const
+{
+    if (isSplit)
+    {
+        const Tab* r = first ? first->findById(id) : nullptr;
+        return r ? r : (second ? second->findById(id) : nullptr);
+    }
+    for (const auto& t: tabs)
+        if (t.id == id) return &t;
+    return nullptr;
+}
+
 DockNode* DockNode::findTab(const String& name, int* outIdx)
 {
     if (isSplit)
@@ -110,6 +122,62 @@ void DockPanel::ensureRoot()
 //  Panel management
 // ─────────────────────────────────────────────────────────────────────────────
 
+void DockPanel::addPanel(const String& name, Widget* content, const String& id)
+{
+    addPanel(name, content);
+    int index = -1;
+    DockNode* leaf = root_->findTab(name, &index);
+    if (leaf && index >= 0) leaf->tabs[index].id = id;
+}
+
+String DockPanel::panelId(const String& name) const
+{
+    int index = -1;
+    if (root_)
+        if (DockNode* leaf = const_cast<DockNode*>(root_)->findTab(name, &index)) return leaf->tabs[index].id;
+    for (const auto& t: hidden_)
+        if (t.name == name) return t.id;
+    return String();
+}
+
+DockNode::Tab* DockPanel::findAnyTab(const String& name)
+{
+    int index = -1;
+    if (root_)
+        if (DockNode* leaf = root_->findTab(name, &index)) return &leaf->tabs[index];
+    for (auto& t: hidden_)
+        if (t.name == name) return &t;
+    return nullptr;
+}
+
+bool DockPanel::idInUse(const String& id, const DockNode::Tab* except) const
+{
+    const DockNode::Tab* found = root_ ? root_->findById(id) : nullptr;
+    if (found && found != except) return true;
+    for (const auto& t: hidden_)
+        if (t.id == id && &t != except) return true;
+    return false;
+}
+
+bool DockPanel::setPanelId(const String& name, const String& id)
+{
+    DockNode::Tab* tab = findAnyTab(name);
+    if (!tab || id.empty() || idInUse(id, tab)) return false;
+    tab->id = id;
+    return true;
+}
+
+bool DockPanel::renamePanel(const String& name, const String& newName)
+{
+    DockNode::Tab* tab = findAnyTab(name);
+    if (!tab || newName.empty()) return false;
+    if (newName == name) return true;
+    if (findAnyTab(newName)) return false;
+    tab->name = newName;
+    markDirty();
+    return true;
+}
+
 void DockPanel::addPanel(const String& name, Widget* content)
 {
     ensureRoot();
@@ -121,6 +189,7 @@ void DockPanel::addPanel(const String& name, Widget* content)
 
     DockNode::Tab t;
     t.name = name;
+    t.id = name;
     t.content = content;
     leaf->tabs.push_back(t);
 
@@ -410,6 +479,56 @@ void DockPanel::showPanel(const String& name)
 namespace
 {
 
+bool structuralChar(char c)
+{
+    return c == '{' || c == '}' || c == ',' || c == '/' || c == '|' || c == '[' || c == ']' || c == ';' || c == '%';
+}
+
+void appendId(String& out, const String& id)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < id.size(); ++i)
+    {
+        const char c = id[i];
+        if (!structuralChar(c)) out.push_back(c);
+        else
+        {
+            out.push_back('%');
+            out.push_back(digits[(static_cast<unsigned char>(c) >> 4) & 15]);
+            out.push_back(digits[static_cast<unsigned char>(c) & 15]);
+        }
+    }
+}
+
+int hexValue(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// An escape is a % and two capital hex digits that stand for a structural character; any other % is itself.
+String decodeId(const char* begin, const char* end)
+{
+    String id;
+    for (const char* p = begin; p < end; ++p)
+    {
+        if (*p == '%' && end - p >= 3)
+        {
+            const int hi = hexValue(p[1]);
+            const int lo = hexValue(p[2]);
+            if (hi >= 0 && lo >= 0 && structuralChar(static_cast<char>(hi * 16 + lo)))
+            {
+                id.push_back(static_cast<char>(hi * 16 + lo));
+                p += 2;
+                continue;
+            }
+        }
+        id.push_back(*p);
+    }
+    return id;
+}
+
 void saveNode(const DockNode* n, String& out)
 {
     if (!n)
@@ -444,7 +563,7 @@ void saveNode(const DockNode* n, String& out)
     for (int i = 0; i < (int) n->tabs.size(); ++i)
     {
         if (i) out.push_back(',');
-        out.append(n->tabs[i].name);
+        appendId(out, n->tabs[i].id);
     }
     if (n->currentTab > 0)
     {
@@ -557,7 +676,7 @@ struct LayoutParser
         {
             const char* start = p;
             while (*p && *p != ',' && *p != '/' && *p != '}') ++p;
-            take(String(ct::StringView(start, (size_t) (p - start))), *n);
+            take(decodeId(start, p), *n);
             if (*p == ',') ++p;
         }
         if (*p == '/')
@@ -576,17 +695,47 @@ struct LayoutParser
         return n;
     }
 
-    void take(const String& name, DockNode& leaf)
+    // The id first; a layout saved before panels had ids names them by what they showed.
+    bool takeInto(const String& token, DockNode& leaf, bool byName)
     {
         for (int i = 0; i < (int) pool.size(); ++i)
         {
-            if (pool[i].name == name)
+            if ((byName ? pool[i].name : pool[i].id) == token)
             {
                 leaf.tabs.push_back(pool[i]);
                 pool.erase(pool.begin() + i);
-                return;
+                return true;
             }
         }
+        return false;
+    }
+
+    void take(const String& token, DockNode& leaf)
+    {
+        if (!takeInto(token, leaf, false)) takeInto(token, leaf, true);
+    }
+
+    // ";h{id,id}": the panels that were hidden
+    void parseHidden(ct::Vector<DockNode::Tab>& hidden)
+    {
+        if (p[0] != ';' || p[1] != 'h' || p[2] != '{') return;
+        p += 3;
+        while (*p && *p != '}')
+        {
+            const char* start = p;
+            while (*p && *p != ',' && *p != '}') ++p;
+            const String token = decodeId(start, p);
+            DockNode scratch;
+            take(token, scratch);
+            for (auto& t: scratch.tabs) hidden.push_back(t);
+            if (*p == ',') ++p;
+        }
+        if (*p != '}')
+        {
+            ok = false;
+            return;
+        }
+        ++p;
     }
 };
 
@@ -614,6 +763,16 @@ String DockPanel::saveLayout() const
 {
     String out;
     saveNode(root_, out);
+    if (!hidden_.empty())
+    {
+        out.append(";h{");
+        for (int i = 0; i < (int) hidden_.size(); ++i)
+        {
+            if (i) out.push_back(',');
+            appendId(out, hidden_[i].id);
+        }
+        out.push_back('}');
+    }
     return out;
 }
 
@@ -626,12 +785,19 @@ bool DockPanel::restoreLayout(const String& text)
 
     LayoutParser parser(text, pool);
     DockNode* tree = parser.parse();
+    ct::Vector<DockNode::Tab> nowHidden;
+    if (parser.ok && tree) parser.parseHidden(nowHidden);
     if (!parser.ok || !tree || *parser.p != '\0')
     {
         freeNode(tree);
         return false;
     }
     hidden_.clear();
+    for (auto& t: nowHidden)
+    {
+        t.content->setVisible(false);
+        hidden_.push_back(t);
+    }
 
     // panels the text did not name keep a place in the first leaf
     DockNode* leaf = firstLeaf(tree);

@@ -46,7 +46,8 @@ struct DockNode
     // ── Leaf ──────────────────────────────────────────────────────────────
     struct Tab
     {
-        String name;
+        String name; // what the tab shows
+        String id;   // what a saved layout names the panel by: it does not change with the name
         Widget* content = nullptr;
         float cachedWidth = 0.f; // measured during paint
     };
@@ -64,6 +65,8 @@ struct DockNode
 
     /// @brief Find a tab by name, optionally returning its index.
     DockNode* findTab(const String& name, int* outIdx = nullptr);
+    /// @brief Find a tab by its id.
+    const Tab* findById(const String& id) const;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -93,6 +96,16 @@ public:
 
     /// @brief Add a widget as a named panel tab.
     void addPanel(const String& name, Widget* content);
+
+    /// @brief Add a panel that a saved layout names by id, not by the name it shows.
+    void addPanel(const String& name, Widget* content, const String& id);
+    /// @brief The id a saved layout uses for the panel shown as name (the name itself unless set).
+    String panelId(const String& name) const;
+    /// @brief Change the id of a panel (false if the panel is unknown or another one has the id).
+    bool setPanelId(const String& name, const String& id);
+    /// @brief Change what the panel shows (a translation, a new title). Its id and its place stay.
+    ///        False if the panel is unknown or another one has newName.
+    bool renamePanel(const String& name, const String& newName);
 
     /// @brief Create and add a typed panel.
     template<typename T, typename... Args>
@@ -135,11 +148,13 @@ public:
     /// @brief Move a panel tab into the same leaf as another named panel.
     void moveTabToLeaf(const String& sourceName, const String& targetName);
 
-    /// @brief The split tree and tab arrangement as one line of text, by panel name.
+    /// @brief The split tree, the tab arrangement and the hidden panels as one line of text, by panel id.
     String saveLayout() const;
     /// @brief Rebuild the arrangement from saveLayout() text. Panels the text does
-    ///        not name go to the first leaf and unknown names are skipped. Returns
-    ///        false, keeping the current layout, when the text does not parse.
+    ///        not name go to the first leaf and unknown ids are skipped. The panels the
+    ///        text lists as hidden are hidden again; older text, which has no list,
+    ///        brings every unnamed panel back. Returns false, keeping the current
+    ///        layout, when the text does not parse.
     bool restoreLayout(const String& text);
 
     /// @brief Name this panel's layout is remembered under, so that
@@ -227,6 +242,8 @@ private:
     class SplitFocus;
     friend class WidgetSerializer;
     bool isSplitterFocus(const Widget* widget) const;
+    DockNode::Tab* findAnyTab(const String& name);
+    bool idInUse(const String& id, const DockNode::Tab* except) const;
     void splitKey(DockNode* node, KeyEvent& e);
     DockNode* root_ = nullptr;
     ct::Vector<DockNode::Tab> hidden_;

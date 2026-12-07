@@ -675,7 +675,7 @@ static void test_hiding_a_dock_panel_keeps_its_content()
     assert(!dock.hasPanel("Console"));
     assert(dock.isPanelHidden("Console"));
     assert(!console->isVisible());
-    assert(strstr(dock.saveLayout().c_str(), "Console") == nullptr);
+    assert(strstr(dock.saveLayout().c_str(), ";h{Console}") != nullptr);
 
     dock.hidePanel("Console");
     dock.hidePanel("Never added");
