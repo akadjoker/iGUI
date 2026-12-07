@@ -594,6 +594,10 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_options(igui_g3_lifetimes_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
         add_test(NAME igui_g3_lifetimes COMMAND igui_g3_lifetimes_tests 300)
         set_tests_properties(igui_g3_lifetimes PROPERTIES TIMEOUT 900)
+        add_executable(igui_g3_api_tests tests/test_g3_api.cpp)
+        target_link_libraries(igui_g3_api_tests PRIVATE igui_legacy igui)
+        add_test(NAME igui_g3_api COMMAND igui_g3_api_tests)
+
         add_executable(igui_g3_edges_tests tests/test_g3_edges.cpp)
         target_compile_features(igui_g3_edges_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_g3_edges_tests PRIVATE igui_widgets)

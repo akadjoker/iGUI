@@ -295,18 +295,20 @@ void SearchBar::clipPlaceCursor(const MouseEvent& e)
 {
     float taX = textAreaX();
     float clickX = e.localX - taX + scrollX_;
-    int best = 0;
-    float bestDist = 99999;
+    ct::Vector<int> marks;
     for (int i = 0; i <= static_cast<int>(text_.size()); ++i)
+        if (i == static_cast<int>(text_.size()) || (static_cast<unsigned char>(text_[i]) & 0xC0) != 0x80) marks.push_back(i);
+    auto widthTo = [&](int mark) { return WidgetApp::instance().textWidth(text_.substr(0, marks[mark]).c_str()); };
+    int lo = 0, hi = static_cast<int>(marks.size()) - 1;
+    while (lo < hi)
     {
-        float tw = WidgetApp::instance().textWidth(text_.substr(0, i).c_str());
-        float d = std::abs(tw - clickX);
-        if (d < bestDist)
-        {
-            bestDist = d;
-            best = i;
-        }
+        const int mid = lo + (hi - lo) / 2;
+        if (widthTo(mid) < clickX) lo = mid + 1;
+        else hi = mid;
     }
+    int best = lo;
+    if (best > 0 && std::abs(widthTo(best - 1) - clickX) <= std::abs(widthTo(best) - clickX)) best = best - 1;
+    best = marks[best];
     cursorPos_ = best;
     blinkTimer_ = 0;
     markDirty();
