@@ -515,6 +515,7 @@ protected:
     float fontScale_ = 1.0f; // zoom: 1.0 = 100%
 
     float scrollX_ = 0, scrollY_ = 0;
+    float topInset_ = 0; // the top of the view covered by something (CodeEditor's sticky lines): the cursor stays below it
     float blinkTimer_ = 0;
     double blinkClock_ = -1.0; // the application clock at the last paint (WidgetApp::clockSince), so that a caret blinks on time however far apart the paints are
     bool dragging_ = false;

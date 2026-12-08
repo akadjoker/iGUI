@@ -7,6 +7,7 @@
 #include "ChartWidgets.hpp"
 #include "CodeEditor.hpp"
 #include "ConsoleWidget.hpp"
+#include "DiagnosticsList.hpp"
 #include "DataWidgets.hpp"
 #include "FileDialog.hpp"
 #include "GizmoWidgets.hpp"
@@ -18,7 +19,9 @@
 #include "WidgetApp.hpp"
 
 #include <cmath>
+#include <ct/thread.hpp>
 #include <ct/vector.hpp>
+#include <string.h>
 
 using namespace ig::retained;
 
@@ -104,14 +107,264 @@ CodeEditor* addEditorTab(TabLayout* tabs, const char* file, const char* text)
     editor->setText(text);
     return editor;
 }
+
+// A pretend language server for the gallery: it works on a thread, posts the answers back to the UI thread like a
+// real one would, and they show 300 ms (of the application clock) after the request. Completion adds kinds and
+// docs to a small API, Draw has overloads, and the diagnostics flag TODO, FIXME, goto and long lines.
+class SlowService final : public ig::syntax::WordsLanguageService
+{
+public:
+    SlowService()
+            : worker_([this]() { run(); })
+    {
+    }
+    ~SlowService() override
+    {
+        {
+            ct::LockGuard lock(mutex_);
+            stop_ = true;
+        }
+        wake_.notify_all();
+        worker_.join();
+        for (Attached& a: editors_)
+        {
+            a.editor->destroyed.disconnect(a.slot);
+            a.editor->setLanguageService(nullptr);
+        }
+    }
+    void attach(CodeEditor* editor)
+    {
+        Attached a;
+        a.editor = editor;
+        a.slot = editor->destroyed.connect([this, editor]()
+                {
+                    for (size_t i = 0; i < editors_.size(); ++i)
+                        if (editors_[i].editor == editor)
+                        {
+                            editors_.erase(editors_.begin() + i);
+                            break;
+                        }
+                });
+        editors_.push_back(a);
+        editor->setLanguageService(this);
+    }
+
+    bool completion(ig::syntax::LanguageClient& client, const ig::syntax::CompletionRequest& r) override
+    {
+        ig::syntax::Reply reply;
+        reply.kind = ig::syntax::ReplyKind::Completion;
+        reply.id = r.id;
+        reply.version = r.version;
+        completionItems(client, r, reply.completion.items);
+        for (const Api& api: kApi)
+        {
+            if (ig::syntax::fuzzyScore(ig::StringView(r.prefix.c_str(), r.prefix.size()), ig::StringView(api.name, strlen(api.name))) < 0 &&
+                    !r.prefix.empty())
+                continue;
+            ig::syntax::CompletionItem item;
+            item.text = api.name;
+            item.kind = api.kind;
+            item.detail = api.detail;
+            item.doc = api.doc;
+            if (api.kind == ig::syntax::CompletionKind::Function || api.kind == ig::syntax::CompletionKind::Method)
+                item.commitCharacters = "(";
+            reply.completion.items.push_back(item);
+        }
+        later(client.handle(), r.id, reply);
+        return true;
+    }
+    bool signatureHelp(ig::syntax::LanguageClient& client, const ig::syntax::SignatureRequest& r) override
+    {
+        if (r.callee != "Draw") return WordsLanguageService::signatureHelp(client, r);
+        ig::syntax::Reply reply;
+        reply.kind = ig::syntax::ReplyKind::Signature;
+        reply.id = r.id;
+        reply.version = r.version;
+        const char* labels[] = { "Draw(Texture texture)", "Draw(Texture texture, float x, float y)",
+            "Draw(Texture texture, float x, float y, Color tint)" };
+        for (const char* label: labels)
+        {
+            ig::syntax::SignatureInfo info;
+            info.label = label;
+            info.doc = "Draws a texture. The **tint** multiplies every pixel.";
+            ig::syntax::signatureParameters(info);
+            reply.signature.signatures.push_back(info);
+        }
+        reply.signature.active = 1;
+        later(client.handle(), r.id, reply);
+        return true;
+    }
+    void cancel(unsigned id) override
+    {
+        ct::LockGuard lock(mutex_);
+        for (Job& j: jobs_)
+            if (j.id == id) j.cancelled = true;
+    }
+    void documentChanged(ig::syntax::LanguageClient& client) override
+    {
+        // The worker gets a copy of the text: it never reads the editor.
+        Job job;
+        job.handle = client.handle();
+        job.diagnostics = true;
+        job.reply.kind = ig::syntax::ReplyKind::Diagnostics;
+        job.reply.version = client.version();
+        for (int i = 0; i < client.lineCount(); ++i) job.lines.push_back(client.lineAt(i));
+        push(job);
+    }
+
+private:
+    struct Api
+    {
+        const char* name;
+        ig::syntax::CompletionKind kind;
+        const char* detail;
+        const char* doc;
+    };
+    static constexpr Api kApi[] = {
+        { "Draw", ig::syntax::CompletionKind::Function, "void (Texture, ...)",
+            "Draws a texture at a point.\n```\nDraw(player, 10, 20, Color::White);\n```" },
+        { "DrawText", ig::syntax::CompletionKind::Function, "void (const char*, float, float)", "Draws a line of **text**." },
+        { "Texture", ig::syntax::CompletionKind::Class, "class", "An image on the GPU." },
+        { "Color", ig::syntax::CompletionKind::Struct, "struct", "Red, green, blue and alpha, 0 to 255." },
+        { "MaxPlayers", ig::syntax::CompletionKind::Constant, "const int = 4", "How many can join." },
+        { "Physics", ig::syntax::CompletionKind::Namespace, "namespace", "Bodies, shapes and the world step." },
+    };
+    struct Attached
+    {
+        CodeEditor* editor = nullptr;
+        uint32_t slot = 0;
+    };
+    struct Job
+    {
+        unsigned handle = 0;
+        unsigned id = 0;
+        double due = 0.0; // the application clock at which the answer is shown
+        bool cancelled = false;
+        bool diagnostics = false;
+        ig::syntax::Reply reply;
+        ct::Vector<ig::String> lines;
+    };
+
+    void later(unsigned handle, unsigned id, ig::syntax::Reply& reply)
+    {
+        Job job;
+        job.handle = handle;
+        job.id = id;
+        job.reply = static_cast<ig::syntax::Reply&&>(reply);
+        push(job);
+    }
+    void push(Job& job)
+    {
+        job.due = WidgetApp::instance().clockSeconds() + 0.3;
+        {
+            ct::LockGuard lock(mutex_);
+            jobs_.push_back(static_cast<Job&&>(job));
+        }
+        wake_.notify_one();
+    }
+    static void diagnose(Job& job)
+    {
+        for (int l = 0; l < static_cast<int>(job.lines.size()); ++l)
+        {
+            const ig::String& s = job.lines[static_cast<size_t>(l)];
+            auto add = [&](const char* word, ig::syntax::Severity severity, const char* message)
+            {
+                const char* at = strstr(s.c_str(), word);
+                if (!at) return;
+                ig::syntax::Diagnostic d;
+                const int col = static_cast<int>(at - s.c_str());
+                d.range = { l, col, l, col + static_cast<int>(strlen(word)) };
+                d.severity = severity;
+                d.message = message;
+                d.source = "slow-service";
+                job.reply.diagnostics.push_back(d);
+            };
+            add("FIXME", ig::syntax::Severity::Warning, "Something to fix here.");
+            add("TODO", ig::syntax::Severity::Info, "Work left to do.");
+            add("goto", ig::syntax::Severity::Error, "goto is not allowed in this project.");
+            add("legacy", ig::syntax::Severity::Hint, "Unused: nothing calls it.");
+            if (s.size() > 100)
+            {
+                ig::syntax::Diagnostic d;
+                d.range = { l, 100, l, static_cast<int>(s.size()) };
+                d.severity = ig::syntax::Severity::Warning;
+                d.message = "Line longer than 100 characters.";
+                d.source = "slow-service";
+                job.reply.diagnostics.push_back(d);
+            }
+        }
+    }
+    void run()
+    {
+        for (;;)
+        {
+            Job job;
+            {
+                ct::LockGuard lock(mutex_);
+                while (!stop_ && jobs_.empty()) wake_.wait(mutex_);
+                if (stop_) return;
+            }
+            {
+                ct::LockGuard lock(mutex_);
+                if (stop_) return;
+                // Only the newest diagnostics job of an editor counts.
+                job = static_cast<Job&&>(jobs_[0]);
+                jobs_.erase(jobs_.begin());
+                if (job.cancelled) continue;
+                if (job.diagnostics)
+                {
+                    bool newer = false;
+                    for (const Job& j: jobs_) newer = newer || (j.diagnostics && j.handle == job.handle);
+                    if (newer) continue;
+                }
+            }
+            if (job.diagnostics) diagnose(job);
+            const unsigned handle = job.handle;
+            const double due = job.due;
+            ig::syntax::Reply reply = static_cast<ig::syntax::Reply&&>(job.reply);
+            WidgetApp::instance().post([handle, reply, due]() mutable { deliverWhenDue(handle, reply, due); });
+        }
+    }
+    // On the UI thread: held back until the application clock reaches due (300 ms after the request). The
+    // clock, not the wall: a program that runs frames faster than real time (a test) sees the same order.
+    static void deliverWhenDue(unsigned handle, ig::syntax::Reply& reply, double due)
+    {
+        WidgetApp& app = WidgetApp::instance();
+        if (app.clockSeconds() < due)
+        {
+            app.post([handle, reply, due]() mutable { deliverWhenDue(handle, reply, due); });
+            return;
+        }
+        ig::syntax::deliverReply(handle, reply);
+    }
+
+    ct::Mutex mutex_;
+    ct::CondVar wake_;
+    ct::Vector<Job> jobs_;
+    bool stop_ = false;
+    ct::Vector<Attached> editors_;
+    ct::Thread worker_;
+};
+
+// Owns the service: it goes with the stage, before the window.
+class ServiceHolder final : public Widget
+{
+public:
+    SlowService service;
+};
 } // namespace
 
 void registerEditorStage(WidgetApp& app)
 {
     auto* outer = makeStage(app, "editor", "CodeEditor — original completo");
+    // The service lives in a widget of the stage, created first, so it goes with it.
+    auto* holder = outer->createChild<ServiceHolder>();
+    holder->setSize(0.0f, 0.0f);
     auto* tabs = outer->createChild<TabLayout>();
     tabs->setStretch(1.0f);
-    addEditorTab(tabs, "widget_demo.cpp",
+    auto* problems = outer->createChild<DiagnosticsList>();
+    problems->setSize(0.0f, 110.0f);
+    CodeEditor* cpp = addEditorTab(tabs, "widget_demo.cpp",
             "#include <WidgetApp.hpp>\n"
             "#include <CodeEditor.hpp>\n\n"
             "namespace demo\n"
@@ -132,9 +385,11 @@ void registerEditorStage(WidgetApp& app)
             "int main()\n"
             "{\n"
             "    // Ctrl+F, Ctrl+H, undo/redo, multi-cursor and folding are active.\n"
+            "    // TODO: Ctrl+Space, F12, F2, F8 and Draw( talk to a slow service (300 ms).\n"
+            "    // FIXME: the legacy loader still uses goto.\n"
             "    return 0;\n"
             "}\n");
-    addEditorTab(tabs, "Player.cs",
+    CodeEditor* cs = addEditorTab(tabs, "Player.cs",
             "using System;\n"
             "using System.Collections.Generic;\n"
             "#nullable enable\n\n"
@@ -165,7 +420,7 @@ void registerEditorStage(WidgetApp& app)
             "        return $\"{Name,-8} {Percent(health):D3}% {path}{json}\";\n"
             "    }\n"
             "}\n");
-    addEditorTab(tabs, "Shapes.java",
+    CodeEditor* java = addEditorTab(tabs, "Shapes.java",
             "package demo.shapes;\n\n"
             "import java.util.List;\n\n"
             "/**\n"
@@ -191,6 +446,15 @@ void registerEditorStage(WidgetApp& app)
             "        };\n"
             "    }\n"
             "}\n");
+    // A slow service (300 ms, on a thread) for all three, their problems in the list below.
+    for (CodeEditor* e: { cpp, cs, java })
+    {
+        e->setFileName(e == cpp ? "widget_demo.cpp" : e == cs ? "Player.cs" : "Shapes.java");
+        e->setStickyScroll(true);
+        e->setBracketPairColors(true);
+        holder->service.attach(e);
+        problems->addEditor(e);
+    }
 }
 
 void registerNodeStage(WidgetApp& app)

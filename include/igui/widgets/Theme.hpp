@@ -320,6 +320,24 @@ struct EditorColors
     Color minimapSliderEdge = Color(140, 160, 190, 60);
     Color minimapLine = Color(255, 255, 255, 15);   // the line of the cursor in the minimap
     Color minimapEdge = Color(50, 55, 65, 255);     // the line between the text and the minimap
+    // CodeEditor: diagnostics, the kinds in the completion popup, sticky scroll, bracket pairs
+    Color diagError = Color(240, 80, 80, 255);
+    Color diagWarning = Color(230, 180, 60, 255);
+    Color diagInfo = Color(90, 160, 240, 255);
+    Color diagHint = Color(160, 160, 160, 200);
+    Color kindFunction = Color(180, 130, 230, 255); // functions, methods, constructors
+    Color kindType = Color(230, 170, 70, 255);      // classes, structs, interfaces, enums, types
+    Color kindVariable = Color(90, 160, 240, 255);  // fields, properties, variables, parameters, constants
+    Color kindKeyword = Color(150, 150, 160, 255);  // keywords, words, namespaces, modules
+    Color kindSnippet = Color(120, 200, 120, 255);  // snippets, files, folders
+    Color stickyBg = Color(37, 40, 48, 255);
+    Color stickyEdge = Color(0, 0, 0, 90);
+    Color bracket1 = Color(255, 215, 0, 255);
+    Color bracket2 = Color(218, 112, 214, 255);
+    Color bracket3 = Color(23, 159, 255, 255);
+    Color scopeActive = Color(200, 200, 210, 150);  // the scope line of the pair the cursor is in
+    float completionMaxWidth = 520.0f;              // the list, before the documentation panel
+    float docMaxWidth = 380.0f;
     // Timeline
     Color tlBg = Color(30, 32, 36, 255);
     Color tlBorder = Color(50, 52, 58, 255);
@@ -358,6 +376,21 @@ struct EditorColors
         c.smStart = Color(40, 160, 80, 255);
         c.smEnd = Color(210, 60, 60, 255);
         c.smLine = Color(60, 62, 70, 255);
+        c.diagError = Color(215, 40, 40, 255);
+        c.diagWarning = Color(190, 130, 0, 255);
+        c.diagInfo = Color(20, 110, 210, 255);
+        c.diagHint = Color(120, 120, 120, 200);
+        c.kindFunction = Color(130, 60, 190, 255);
+        c.kindType = Color(190, 110, 0, 255);
+        c.kindVariable = Color(20, 100, 190, 255);
+        c.kindKeyword = Color(100, 100, 110, 255);
+        c.kindSnippet = Color(40, 140, 40, 255);
+        c.stickyBg = Color(240, 241, 245, 255);
+        c.stickyEdge = Color(0, 0, 0, 40);
+        c.bracket1 = Color(4, 49, 250, 255);
+        c.bracket2 = Color(49, 147, 49, 255);
+        c.bracket3 = Color(123, 56, 20, 255);
+        c.scopeActive = Color(60, 60, 70, 150);
         c.smAuto = Color(60, 170, 50, 255);
         c.smIcon = Color(90, 92, 100, 255);
         c.smIconEdge = Color(40, 40, 46, 255);

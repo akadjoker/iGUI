@@ -58,7 +58,128 @@ CodeEditorState::CodeEditorState()
     lines_.push_back(String());
 }
 
-CodeEditorState::~CodeEditorState() = default;
+namespace
+{
+char codeCompletionKindLetter(syntax::CompletionKind kind)
+{
+    const char* name = syntax::completionKindName(kind);
+    char c = name && name[0] ? name[0] : '?';
+    return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+}
+
+Color codeCompletionKindColor(syntax::CompletionKind kind)
+{
+    using K = syntax::CompletionKind;
+    switch (kind)
+    {
+        case K::Function:
+        case K::Method:
+        case K::Constructor: return Color(150, 100, 200, 255);
+        case K::Class:
+        case K::Struct:
+        case K::Interface:
+        case K::Enum:
+        case K::Type: return Color(210, 140, 50, 255);
+        case K::Field:
+        case K::Property:
+        case K::Variable:
+        case K::Parameter:
+        case K::EnumMember:
+        case K::Constant: return Color(60, 130, 200, 255);
+        case K::Snippet: return Color(80, 160, 90, 255);
+        case K::Keyword: return Color(120, 120, 130, 255);
+        default: return Color(110, 110, 110, 255);
+    }
+}
+} // namespace
+
+// The state as a document for a language service.
+class CodeEditorState::Client final : public syntax::LanguageClient
+{
+public:
+    explicit Client(CodeEditorState& state)
+            : state_(state)
+    {
+    }
+    int lineCount() const override { return state_.lineCount(); }
+    const String& lineAt(int line) const override { return state_.lineAt(line); }
+    unsigned version() const override { return state_.version(); }
+    const syntax::SyntaxHighlighter* highlighter() const override { return state_.highlighter(); }
+    const ct::Vector<syntax::Symbol>& outline() const override
+    {
+        if (outlineVersion_ != state_.version())
+        {
+            outlineVersion_ = state_.version();
+            const syntax::SyntaxHighlighter* hl = state_.highlighter();
+            outline_ = hl ? syntax::scanSymbols(state_.lines_, hl->symbolSyntax()) : ct::Vector<syntax::Symbol>();
+        }
+        return outline_;
+    }
+    void deliver(syntax::Reply& reply) override;
+
+private:
+    CodeEditorState& state_;
+    mutable ct::Vector<syntax::Symbol> outline_;
+    mutable unsigned outlineVersion_ = 0;
+};
+
+namespace
+{
+// The labels shown for the model filtered by the prefix (at most 50).
+void fillCodeCompletion(CodeEditorState& state)
+{
+    CodeEditorCompletion& completion = state.completion;
+    syntax::CompletionModel& model = state.completionModel();
+    model.filter(StringView(completion.prefix.c_str(), completion.prefix.size()));
+    completion.items.clear();
+    completion.entries.clear();
+    completion.matched.clear();
+    for (int i = 0; i < model.size() && completion.items.size() < 50; ++i)
+    {
+        const syntax::CompletionItem& item = model.at(i);
+        // The word already typed is not offered again.
+        if (!item.snippet && !item.hasRange && item.text == completion.prefix) continue;
+        completion.items.push_back(item.text);
+        completion.entries.push_back(item);
+        completion.matched.push_back(model.matchedAt(i));
+    }
+    completion.selected = 0;
+    completion.firstVisible = 0;
+    completion.docFor = -1;
+    completion.visible = !completion.items.empty();
+    completion.navigated = false;
+}
+} // namespace
+
+void CodeEditorState::Client::deliver(syntax::Reply& reply)
+{
+    CodeEditorCompletion& completion = state_.completion;
+    if (reply.kind != syntax::ReplyKind::Completion) return;
+    if (reply.id == 0 || reply.id != completion.pendingId || reply.version != state_.version()) return;
+    completion.pendingId = 0;
+    // The caret left the word meanwhile.
+    if (state_.cursorLine != completion.line || state_.cursorColumn != completion.wordEnd) return;
+    state_.completionModel_.setItems(reply.completion.items, reply.completion.isIncomplete);
+    fillCodeCompletion(state_);
+}
+
+syntax::LanguageClient& CodeEditorState::languageClient()
+{
+    if (!client_) client_ = new Client(*this);
+    return *client_;
+}
+
+CodeEditorState::~CodeEditorState()
+{
+    delete client_;
+}
+
+void CodeEditorState::replaceInGroup(int startLine, int startColumn, int endLine, int endColumn, const String& text)
+{
+    eraseRangeImpl(startLine, startColumn, endLine, endColumn, false);
+    insertTextImpl(startLine, startColumn, text, false);
+    lastEditWasTyping_ = false;
+}
 
 void CodeEditorState::setText(const String& text)
 {
@@ -85,6 +206,8 @@ void CodeEditorState::setText(const String& text)
     clearExtraCursors();
     scrollLine = 0;
     completion = CodeEditorCompletion();
+    completionModel_.clear();
+    ++version_;
     clearUndoHistory();
     highlight_.rehighlightAll(lineCount(), [this](int i) -> const String& { return lineAt(i); });
     rebuildFoldRanges();
@@ -121,6 +244,7 @@ syntax::SyntaxHighlighter* CodeEditorState::setHighlighterForFile(const String& 
 
 void CodeEditorState::rehighlightFrom(int line)
 {
+    ++version_;
     highlight_.rehighlightFrom(line, lineCount(),
             [this](int i) -> const String& { return lineAt(i); });
     rebuildFoldRanges();
@@ -1228,12 +1352,13 @@ void CodeEditorState::clearUndoHistory()
 //  Context::codeEditor — immediate-mode widget
 // ═════════════════════════════════════════════════════════════════════════════
 
-// Rebuilds the autocomplete popup for the identifier the cursor sits inside
-// (or just after). Collects the highlighter's keywords/types/constants plus
-// every distinct identifier already in the document, filtered by prefix.
+// Opens or refilters the popup for the identifier before the cursor. The items
+// come from options.languageService (or the words service), now or later.
 void Context::updateCodeCompletion(CodeEditorState& state, const CodeEditorOptions& options)
 {
     CodeEditorCompletion& completion = state.completion;
+    const bool wasVisible = completion.visible;
+    const int wasLine = completion.line, wasStart = completion.wordStart;
     completion.visible = false;
     if (!options.autocomplete) return;
 
@@ -1241,72 +1366,104 @@ void Context::updateCodeCompletion(CodeEditorState& state, const CodeEditorOptio
     int end = state.cursorColumn;
     int start = end;
     while (start > 0 && isIdentChar(line[static_cast<size_t>(start - 1)])) --start;
-    if (end - start < 2) return; // require a couple of characters before suggesting
-
-    const String prefix = line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
-
-    ct::HashSet<String> seen;
-    ct::Vector<String> items;
-    auto tryAdd = [&](const String& word)
+    if (end - start < 2)
     {
-        if (word.size() <= prefix.size()) return;
-        if (word.compare(0, prefix.size(), prefix.c_str()) != 0) return;
-        if (seen.contains(word)) return;
-        seen.insert(word);
-        items.push_back(word);
-    };
-
-    if (syntax::SyntaxHighlighter* hl = state.highlighter())
-    {
-        for (const auto& w: hl->keywordSet()) tryAdd(w);
-        for (const auto& w: hl->typeSet()) tryAdd(w);
-        for (const auto& w: hl->constantSet()) tryAdd(w);
+        completion.pendingId = 0; // a late answer is dropped
+        return;
     }
-
-    for (int i = 0; i < state.lineCount() && items.size() < 200; ++i)
-    {
-        const String& text = state.lineAt(i);
-        int n = static_cast<int>(text.size());
-        int j = 0;
-        while (j < n)
-        {
-            if (!isIdentChar(text[static_cast<size_t>(j)]) ||
-                    (text[static_cast<size_t>(j)] >= '0' && text[static_cast<size_t>(j)] <= '9'))
-            {
-                ++j;
-                continue;
-            }
-            int wordStart = j;
-            while (j < n && isIdentChar(text[static_cast<size_t>(j)])) ++j;
-            if (i == state.cursorLine && wordStart == start) continue; // skip the word being typed
-            tryAdd(text.substr(static_cast<size_t>(wordStart), static_cast<size_t>(j - wordStart)));
-        }
-    }
-
-    if (items.empty()) return;
-
-    ct::sort(items.begin(), items.end());
-    if (items.size() > 50) items.resize(50);
-
-    completion.items = items;
-    completion.selected = 0;
-    completion.firstVisible = 0;
+    completion.prefix = line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
     completion.line = state.cursorLine;
     completion.wordStart = start;
     completion.wordEnd = end;
-    completion.visible = true;
-    completion.navigated = false;
+
+    // The same word grows: filter what is there unless the list said it is incomplete.
+    if ((wasVisible || completion.pendingId) && wasLine == state.cursorLine && wasStart == start &&
+            !state.completionModel().incomplete())
+    {
+        if (!completion.pendingId) fillCodeCompletion(state);
+        return;
+    }
+
+    static syntax::WordsLanguageService* words = new syntax::WordsLanguageService();
+    syntax::LanguageService* service = options.languageService ? options.languageService : words;
+    static unsigned nextId = 1;
+    syntax::CompletionRequest request;
+    request.prefix = completion.prefix;
+    request.line = state.cursorLine;
+    request.wordStart = start;
+    request.wordEnd = end;
+    request.id = nextId++;
+    request.version = state.version();
+    completion.pendingId = request.id;
+    if (!service->completion(state.languageClient(), request)) completion.pendingId = 0;
 }
 
 void Context::acceptCodeCompletion(CodeEditorState& state)
 {
     CodeEditorCompletion& completion = state.completion;
     if (!completion.visible || completion.items.empty()) return;
-    const String replacement = completion.items[static_cast<size_t>(completion.selected)];
-    state.eraseRange(completion.line, completion.wordStart, completion.line, completion.wordEnd);
-    state.insertText(completion.line, completion.wordStart, replacement);
+    const syntax::CompletionItem item = completion.entries[static_cast<size_t>(completion.selected)];
+    String insert = item.insertText.empty() ? item.text : item.insertText;
+    int caret = -1;
+    if (item.snippet)
+    {
+        // No fields here: the plain text, the caret at the first stop.
+        syntax::Snippet snippet;
+        syntax::parseSnippet(StringView(insert.c_str(), insert.size()), snippet);
+        insert = snippet.text;
+        if (!snippet.stops.empty()) caret = snippet.stops[0].start;
+    }
+    int startLine = completion.line, startColumn = completion.wordStart;
+    int endLine = completion.line, endColumn = completion.wordEnd;
+    if (item.hasRange)
+    {
+        startLine = item.range.startLine;
+        startColumn = item.range.startCol;
+        endLine = item.range.endLine;
+        endColumn = item.range.endCol;
+    }
     state.breakUndoCoalescing();
+    // The additional edits bottom up; the lines they add above move the main range.
+    ct::Vector<syntax::TextEditOp> edits = item.additionalEdits;
+    ct::sort(edits.begin(), edits.end(), [](const syntax::TextEditOp& a, const syntax::TextEditOp& b)
+            {
+                if (a.range.startLine != b.range.startLine) return a.range.startLine > b.range.startLine;
+                return a.range.startCol > b.range.startCol;
+            });
+    for (const syntax::TextEditOp& op: edits)
+    {
+        state.replaceInGroup(op.range.startLine, op.range.startCol, op.range.endLine, op.range.endCol, op.text);
+        if (op.range.endLine <= startLine)
+        {
+            int added = 0;
+            for (size_t i = 0; i < op.text.size(); ++i) added += op.text[i] == '\n';
+            const int shift = added - (op.range.endLine - op.range.startLine);
+            startLine += shift;
+            endLine += shift;
+        }
+    }
+    state.replaceInGroup(startLine, startColumn, endLine, endColumn, insert);
+    if (caret >= 0)
+    {
+        int l = startLine, c = startColumn;
+        for (int i = 0; i < caret; ++i)
+        {
+            if (insert[static_cast<size_t>(i)] == '\n')
+            {
+                ++l;
+                c = 0;
+            }
+            else
+                ++c;
+        }
+        state.cursorLine = l;
+        state.cursorColumn = c;
+        state.clearSelection();
+    }
+    state.breakUndoCoalescing();
+    state.completionModel().noteAccepted(StringView(item.text.c_str(), item.text.size()));
     completion.visible = false;
+    completion.pendingId = 0;
 }
 
 // Draws one run of text at x, honoring embedded '\t' bytes by advancing to
@@ -2399,24 +2556,104 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
             if (first > count - shown) first = count - shown;
             if (first < 0) first = 0;
             const float popupHeight = static_cast<float>(shown) * lineHeight + padding * 2.0f;
-            float popupWidth = 0.0f;
+            const float icon = lineHeight - 4.0f;
+            float labelWidth = 0.0f, detailWidth = 0.0f;
             for (int i = first; i < first + shown; ++i)
             {
-                const TextMetrics itemMetrics = measureText(theme_.font,
-                        state.completion.items[static_cast<size_t>(i)], fontSize);
-                if (itemMetrics.width > popupWidth) popupWidth = itemMetrics.width;
+                const syntax::CompletionItem& entry = state.completion.entries[static_cast<size_t>(i)];
+                const float w = measureText(theme_.font, entry.text, fontSize).width;
+                if (w > labelWidth) labelWidth = w;
+                if (!entry.detail.empty())
+                {
+                    const float d = measureText(theme_.font, entry.detail, fontSize).width;
+                    if (d > detailWidth) detailWidth = d;
+                }
             }
-            popupWidth += padding * 2.0f;
+            if (detailWidth > 220.0f) detailWidth = 220.0f;
+            const float popupWidth = padding * 3.0f + icon + labelWidth + (detailWidth > 0.0f ? detailWidth + 16.0f : 0.0f);
             const Rect popupRect(popupX, popupY, popupWidth, popupHeight);
             drawList->addRectFilled(popupRect, theme_.sliderBackground, clip);
             for (int i = first; i < first + shown; ++i)
             {
+                const syntax::CompletionItem& entry = state.completion.entries[static_cast<size_t>(i)];
                 const float itemY = popupY + padding + static_cast<float>(i - first) * lineHeight;
                 if (i == state.completion.selected)
                     drawList->addRectFilled(Rect(popupX, itemY, popupWidth, lineHeight),
                             theme_.buttonHovered, clip);
+                // The kind: a small square with its letter.
+                const Color kindColor = codeCompletionKindColor(entry.kind);
+                drawList->addRectFilled(Rect(popupX + padding, itemY + 2.0f, icon, icon), kindColor, clip);
+                const char letter[2] = { codeCompletionKindLetter(entry.kind), 0 };
+                const float letterW = measureText(theme_.font, letter, fontSize * 0.8f).width;
+                drawText(*drawList, theme_.font, letter, Vec2(popupX + padding + (icon - letterW) * 0.5f, itemY + 2.0f),
+                        fontSize * 0.8f, Color(255, 255, 255, 255), clip);
+                const float labelX = popupX + padding * 2.0f + icon;
                 drawText(*drawList, theme_.font, state.completion.items[static_cast<size_t>(i)],
-                        Vec2(popupX + padding, itemY), fontSize, theme_.buttonText, clip);
+                        Vec2(labelX, itemY), fontSize, theme_.buttonText, clip);
+                // The letters the prefix matched, drawn again a little to the right: bold.
+                const unsigned long long mask = state.completion.matched[static_cast<size_t>(i)];
+                const String& label = state.completion.items[static_cast<size_t>(i)];
+                for (size_t k = 0; k < label.size() && k < 64; ++k)
+                {
+                    if (!(mask & (1ull << k))) continue;
+                    const float x = labelX + measureText(theme_.font, StringView(label.c_str(), k), fontSize).width;
+                    drawText(*drawList, theme_.font, StringView(label.c_str() + k, 1), Vec2(x + 0.7f, itemY), fontSize,
+                            theme_.buttonText, clip);
+                }
+                if (!entry.detail.empty())
+                {
+                    const Rect detailClip(popupX + popupWidth - padding - detailWidth, itemY, detailWidth, lineHeight);
+                    drawText(*drawList, theme_.font, entry.detail, Vec2(detailClip.x, itemY), fontSize,
+                            theme_.lineNumberColor, detailClip);
+                }
+            }
+            // The doc of the selected item beside the list.
+            const int sel = state.completion.selected;
+            const syntax::CompletionItem& chosen = state.completion.entries[static_cast<size_t>(sel)];
+            if (state.completion.docFor != sel)
+            {
+                state.completion.docFor = sel;
+                state.completion.docLines.clear();
+                if (!chosen.doc.empty())
+                    syntax::splitDoc(StringView(chosen.doc.c_str(), chosen.doc.size()), state.completion.docLines);
+                if (state.completion.docLines.size() > 12) state.completion.docLines.resize(12);
+                // No bold here: the ** markers are dropped.
+                for (syntax::DocLine& d: state.completion.docLines)
+                {
+                    if (d.code) continue;
+                    String plain;
+                    for (size_t k = 0; k < d.text.size(); ++k)
+                    {
+                        if (d.text[k] == '*' && k + 1 < d.text.size() && d.text[k + 1] == '*')
+                        {
+                            ++k;
+                            continue;
+                        }
+                        plain.push_back(d.text[k]);
+                    }
+                    d.text = plain;
+                }
+            }
+            if (!state.completion.docLines.empty())
+            {
+                float docWidth = 0.0f;
+                for (const syntax::DocLine& d: state.completion.docLines)
+                {
+                    const float w = measureText(theme_.font, d.text, fontSize).width;
+                    if (w > docWidth) docWidth = w;
+                }
+                docWidth = (docWidth > 360.0f ? 360.0f : docWidth) + padding * 2.0f;
+                const float docHeight = static_cast<float>(state.completion.docLines.size()) * lineHeight + padding * 2.0f;
+                const Rect docRect(popupX + popupWidth + 4.0f, popupY, docWidth, docHeight);
+                drawList->addRectFilled(docRect, theme_.sliderBackground, clip);
+                for (size_t k = 0; k < state.completion.docLines.size(); ++k)
+                {
+                    const syntax::DocLine& d = state.completion.docLines[k];
+                    const float y = docRect.y + padding + static_cast<float>(k) * lineHeight;
+                    if (d.code) drawList->addRectFilled(Rect(docRect.x + 2.0f, y, docWidth - 4.0f, lineHeight), theme_.inputBg, clip);
+                    drawText(*drawList, theme_.font, d.text, Vec2(docRect.x + padding, y), fontSize,
+                            d.code ? theme_.textColor : theme_.buttonText, clip);
+                }
             }
         }
     }

@@ -181,7 +181,7 @@ void testBuiltinCompletion()
     b.key(Key::Space, true);
     check(b.editor->completionVisible(), "Ctrl+Space asks for it");
     b.key(Key::Tab);
-    check(b.editor->lineAt(2) == "alpha_one", "Tab accepts the first item");
+    check(b.editor->lineAt(2) == "alpha_two", "Tab accepts the first item: the one accepted lately ranks first (G7)");
     b.editor->setText("x = 1\n");
     b.editor->moveBottom();
     b.type("de");

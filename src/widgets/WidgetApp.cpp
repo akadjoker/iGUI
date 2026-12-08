@@ -8,11 +8,54 @@
 #include "MenuWidgets.hpp"   // Menu::exec (for context menu)
 #include "ViewWidgets.hpp"   // FloatWindow (real implementation)
 #include "pch.hpp"
+#include "ct/thread.hpp"
 
 namespace ig
 {
 namespace retained
 {
+
+namespace
+{
+
+// What post() queued from any thread, run by update() on the window's thread.
+struct PostQueue
+{
+    ct::Mutex mutex;
+    ct::Vector<ct::Function<void()>> pending;
+};
+
+PostQueue& postQueue()
+{
+    static PostQueue queue;
+    return queue;
+}
+
+} // namespace
+
+void WidgetApp::post(ct::Function<void()> fn)
+{
+    {
+        PostQueue& q = postQueue();
+        ct::LockGuard lock(q.mutex);
+        q.pending.push_back(static_cast<ct::Function<void()>&&>(fn));
+    }
+    requestFrameFromAnyThread();
+}
+
+void WidgetApp::runPosted()
+{
+    PostQueue& q = postQueue();
+    ct::Vector<ct::Function<void()>> run;
+    {
+        ct::LockGuard lock(q.mutex);
+        if (q.pending.empty()) return;
+        run.swap(q.pending);
+    }
+    for (ct::Function<void()>& fn: run)
+        if (fn) fn();
+    s_.forcePaint_ = true;
+}
 
 struct ContextMenu
 {
@@ -265,6 +308,7 @@ void WidgetApp::update(ig::retained::IO& io)
     for (int i = 0; i < 5; ++i)
         if (io.mouseDown[i] != s_.prevMouseDown_[i]) s_.inputSeen_ = true;
     if (__atomic_exchange_n(&wakeFromThread_, 0, __ATOMIC_ACQ_REL) != 0) s_.forcePaint_ = true;
+    runPosted();
 
     int newW = static_cast<int>(io.displayWidth);
     int newH = static_cast<int>(io.displayHeight);
