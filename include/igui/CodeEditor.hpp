@@ -12,6 +12,7 @@
 
 #include <ct/vector.hpp>
 
+#include "LanguageService.hpp"
 #include "Syntax.hpp"
 #include "Types.hpp"
 
@@ -68,6 +69,9 @@ struct CodeEditorOptions
     // covers), not how many bytes are inserted.
     bool insertSpacesForTab = true;
     int tabSize = 4;
+    // Where the completion items come from (not owned). Null: the words of
+    // the text, the keywords, the outline and the built-in snippets.
+    syntax::LanguageService* languageService = nullptr;
 };
 
 // One foldable region, from a line that opens it (foldDelta +1, e.g. a line
@@ -92,7 +96,13 @@ struct CodeEditorCursor
 // suggestion is just another Replace edit.
 struct CodeEditorCompletion
 {
-    ct::Vector<String> items;
+    ct::Vector<String> items;                   // the labels, in the order shown
+    ct::Vector<syntax::CompletionItem> entries; // the same items with kind, detail and doc
+    ct::Vector<unsigned long long> matched;     // the bytes of each label the prefix matched
+    unsigned pendingId = 0;                     // a request still waiting for its answer
+    String prefix;
+    int docFor = -1; // the item docLines belong to
+    ct::Vector<syntax::DocLine> docLines;
     int selected = 0;
     int firstVisible = 0;             // first item the popup shows (it scrolls with selected)
     int line = -1;                    // line the popup applies to
@@ -180,6 +190,20 @@ public:
     {
         lastEditWasTyping_ = false;
         ++editGroup_;
+    }
+    // Replaces a range inside the current undo group (call breakUndoCoalescing
+    // before and after to make several of them one step).
+    void replaceInGroup(int startLine, int startColumn, int endLine, int endColumn, const String& text);
+
+    // Bumped by every edit; answers of a language service carry it.
+    unsigned version() const
+    {
+        return version_;
+    }
+    syntax::LanguageClient& languageClient();
+    syntax::CompletionModel& completionModel()
+    {
+        return completionModel_;
     }
 
     // ── Cursor / selection (line/column, both zero-based) ───────────────
@@ -317,6 +341,10 @@ private:
     mutable bool visibleLinesDirty_ = true;
     float fontScale_ = 1.0f;
     ct::Vector<CodeEditorCursor> extraCursors_;
+    unsigned version_ = 1;
+    class Client;
+    Client* client_ = nullptr;
+    syntax::CompletionModel completionModel_;
 
     void recordEdit(CodeEditorEdit::Kind kind, int line, int column, const String& removed,
             const String& inserted, int beforeLine, int beforeColumn, bool coalesce);

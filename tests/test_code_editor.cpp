@@ -76,6 +76,7 @@ struct Editor
     ig::Context context;
     ig::Harness harness;
     ig::CodeEditorState state;
+    ig::CodeEditorOptions options;
 
     explicit Editor(const char* text)
             : backend(),
@@ -92,7 +93,7 @@ struct Editor
     void build(ig::Context& c)
     {
         c.beginMainWindow("main");
-        c.codeEditor("code", state, ig::Rect(10.0f, 10.0f, 500.0f, 200.0f));
+        c.codeEditor("code", state, ig::Rect(10.0f, 10.0f, 500.0f, 200.0f), options);
         c.endWindow();
     }
 
@@ -376,6 +377,101 @@ static void test_completion_list_follows_the_selection()
     check(drewText(data, item.c_str()), "completion: the selected item is drawn");
 }
 
+// A service with kinds, docs and an edit at the top; answers when told to.
+struct LateService : ig::syntax::LanguageService
+{
+    unsigned client = 0;
+    ig::syntax::CompletionRequest request;
+    int asked = 0;
+    bool completion(ig::syntax::LanguageClient& c, const ig::syntax::CompletionRequest& r) override
+    {
+        client = c.handle();
+        request = r;
+        ++asked;
+        return true;
+    }
+    void answer()
+    {
+        ig::syntax::Reply reply;
+        reply.kind = ig::syntax::ReplyKind::Completion;
+        reply.id = request.id;
+        reply.version = request.version;
+        ig::syntax::CompletionItem a;
+        a.text = "getValue";
+        a.kind = ig::syntax::CompletionKind::Method;
+        a.detail = "int ()";
+        a.doc = "Returns the **value**.";
+        reply.completion.items.push_back(a);
+        ig::syntax::CompletionItem b;
+        b.text = "gravity";
+        b.kind = ig::syntax::CompletionKind::Field;
+        b.additionalEdits.push_back({ { 0, 0, 0, 0 }, "#include \"world.h\"\n" });
+        reply.completion.items.push_back(b);
+        ig::syntax::deliverReply(client, reply);
+    }
+};
+
+// codeEditor() asks the LanguageService of its options: the answer can come
+// later, it is ranked by fuzzy match, the kind, the detail and the doc are
+// drawn, and an item with an edit at the top is one undo step.
+void test_completion_through_the_language_service()
+{
+    Editor editor("x\n");
+    LateService service;
+    editor.options.languageService = &service;
+    editor.frame();
+    editor.type("gv");
+    check(service.asked == 1 && !editor.state.completion.visible, "service: asked, nothing shown until it answers");
+    service.answer();
+    editor.frame();
+    check(editor.state.completion.visible && editor.state.completion.items.size() == 2u, "service: the late answer opens the popup");
+    check(editor.state.completion.items.size() == 2u && editor.state.completion.items[0] == "getValue",
+            "service: the word starts rank first (g-V)");
+    check(editor.state.completion.entries.size() == 2u &&
+                    editor.state.completion.entries[0].kind == ig::syntax::CompletionKind::Method,
+            "service: the kind kept");
+    const ig::DrawData& data = editor.harness.frame([&editor](ig::Context& c) { editor.build(c); });
+    check(drewText(data, "int ()"), "service: the detail is drawn");
+    check(drewText(data, "Returns the value."), "service: the doc is drawn beside the list");
+    check(drewText(data, "M"), "service: the kind letter is drawn");
+    // The word grows: the list it has is filtered, the service is not asked again.
+    const int asked = service.asked;
+    editor.type("a");
+    check(service.asked == asked && editor.state.completion.visible && editor.state.completion.items.size() == 1u,
+            "service: a growing word filters without asking again");
+
+    Editor second("x\n");
+    second.options.languageService = &service;
+    second.frame();
+    second.type("gr");
+    service.answer();
+    second.frame();
+    int gravity = -1;
+    for (size_t i = 0; i < second.state.completion.items.size(); ++i)
+        if (second.state.completion.items[i] == "gravity") gravity = static_cast<int>(i);
+    check(gravity >= 0, "service: gravity offered");
+    second.state.completion.selected = gravity < 0 ? 0 : gravity;
+    second.key(ig::KeyCode::Down);
+    second.key(ig::KeyCode::Up);
+    second.key(ig::KeyCode::Enter);
+    expectText(second, "#include \"world.h\"\nx\ngravity", "service: the edit at the top and the item");
+    second.state.undo();
+    expectText(second, "x\ngr", "service: one undo takes both back");
+
+    // An answer for an old version is dropped.
+    Editor third("x\n");
+    third.options.languageService = &service;
+    third.frame();
+    third.type("ge");
+    third.state.insertText(0, 0, "z");
+    third.state.cursorLine = 1;
+    third.state.cursorColumn = 2;
+    third.state.clearSelection();
+    service.answer();
+    third.frame();
+    check(!third.state.completion.visible, "service: an answer for an old version is dropped");
+}
+
 } // namespace
 
 int main()
@@ -387,6 +483,7 @@ int main()
     test_gutter_click_moves_the_cursor();
     test_cut_and_paste_at_every_cursor();
     test_completion_list_follows_the_selection();
+    test_completion_through_the_language_service();
     if (gFailures != 0)
     {
         printf("test_code_editor: %d failure(s)\n", gFailures);

@@ -1385,6 +1385,13 @@ String CodeEditor::formattedText() const
 void CodeEditor::formatDocument()
 {
     if (readOnly_) return;
+    // A service that formats answers with edits (now or later); otherwise the indentation below.
+    syntax::PositionRequest request;
+    request.id = nextRequest_++;
+    request.version = docVersion_;
+    request.line = cursor_.line;
+    request.col = cursor_.col;
+    if (service().formatting(languageClient(), request)) return;
     const String after = formattedText();
     const int keepLine = cursor_.line;
     const int last = lineCount() - 1;

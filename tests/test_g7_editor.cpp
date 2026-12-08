@@ -386,6 +386,18 @@ struct RichService : sx::LanguageService
         client.deliver(reply);
         return true;
     }
+    bool formatting(sx::LanguageClient& client, const sx::PositionRequest& r) override
+    {
+        sx::Reply reply;
+        reply.kind = sx::ReplyKind::Formatting;
+        reply.id = r.id;
+        reply.version = r.version;
+        // Two edits: both lines start with "// ".
+        reply.edits.push_back({ { 0, 0, 0, 0 }, "// " });
+        reply.edits.push_back({ { 1, 0, 1, 0 }, "// " });
+        client.deliver(reply);
+        return true;
+    }
     bool signatureHelp(sx::LanguageClient& client, const sx::SignatureRequest& r) override
     {
         sx::Reply reply;
@@ -444,6 +456,19 @@ void testCommitAndRanges()
         if (b.ed->completionItems()[static_cast<size_t>(i)].text == "Swap") b.ed->selectCompletion(i);
     b.key(Key::Tab);
     check(b.line(4) == "        Swap(ref a, ref b);" && b.ed->snippetActive(), "a snippet item expands with its fields");
+    b.ed->setLanguageService(nullptr);
+}
+
+void testFormatting()
+{
+    printf("-- formatting through the service\n");
+    Bench b("t.cs", "a\nb\n");
+    RichService svc;
+    b.ed->setLanguageService(&svc);
+    b.key(Key::F, true, true);
+    check(b.line(0) == "// a" && b.line(1) == "// b", "Ctrl+Shift+F applies the service's edits");
+    b.ed->undo();
+    check(b.line(0) == "a" && b.line(1) == "b", "in one undo step");
     b.ed->setLanguageService(nullptr);
 }
 
@@ -956,6 +981,7 @@ int main()
     testLateAnswers();
     testThreadService();
     testCommitAndRanges();
+    testFormatting();
     testSnippetEditing();
     testSignatures();
     testDiagnostics();
