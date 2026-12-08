@@ -1,0 +1,23 @@
+# G7
+
+- Criei o ramo `g7-completion` a partir de `main` (`a93ab3b`). Antes de mexer no código corri a suite de referência em Release: 89/89.
+- O `tarefas/G7_completion_e_editor.md` tem uma alteração do utilizador por commitar (um bloco Z24 acrescentado no topo). Li a tarefa do disco e não toquei no ficheiro: não fiz stage, nem commit, nem revert.
+- Escrevi o núcleo sem STL em `include/igui/LanguageService.hpp` e `src/LanguageService.cpp`, no `igui_core`. Contém os pedidos e as respostas, o registo de clientes por handle (`deliverReply`), o fuzzy, a recência, o `CompletionModel`, os snippets e o `WordsLanguageService` com snippets próprios para C#, Java e C++.
+- No `CodeEditor` retido, a lógica nova ficou em `src/widgets/CodeEditorLanguage.cpp`. As funções antigas de completion, das teclas e do texto saíram de `CodeEditor.cpp`, e os providers antigos passaram a ser servidos por um `BuiltinService`.
+- Acrescentei o `WidgetApp::post`, uma fila com mutex que se esvazia no `update()`.
+- Crash à saída: o registo de clientes era um `ct::Vector` estático, destruído antes do `WidgetApp`, e dava use-after-free. Passou a ser um ponteiro que nunca se liberta.
+- Dois testes antigos mudaram de comportamento por decisão da tarefa e atualizei-os. Os bookmarks passaram a Ctrl+Alt+F2 porque o F2 é agora o rename. No outline, o item aceite há pouco passou para o topo por causa da recência.
+- Testes em `tests/test_g7_editor.cpp`. A primeira execução deu 12 falhas, todas com causa encontrada:
+  - os mirrors (`$1`) entravam vazios e passaram a receber o texto do placeholder;
+  - o Escape com um pedido pendente não o cancelava;
+  - a posição do fecho automático era deslocada pelo próprio par;
+  - nos restantes casos eram as expectativas do teste que estavam erradas: a ordem do fuzzy (`gadgetValue` é um match legítimo) e a medição do painel no tema xp, cujo fundo do menu é igual ao do editor.
+- Mutações: introduzi 21 defeitos no retido, 5 no imediato e 1 no formatting.
+  - Na primeira volta passaram dois sem serem detetados: a linha ondulada (a contagem incluía o ícone do gutter) e o undo das edições (a mutação não mudava nada). Corrigi a região da contagem e a própria mutação, e ambos passaram a ser detetados.
+  - No imediato escaparam dois: a resposta velha (o caret saía da palavra e escondia o defeito) e o "não volta a pedir" (o Escape tirava o foco). Reescrevi os dois testes.
+  - Todas as mutações acabaram por ser detetadas. O script está em `/tmp/claude-1000/s/270424749592/scratchpad/mut/run.py`.
+- O `codeEditor()` imediato passou a pedir ao `CodeEditorOptions::languageService` (por omissão, o serviço de palavras). Mostra o tipo, o detalhe, as letras encontradas a negrito e a documentação ao lado. Os itens com edições adicionais desfazem-se num só passo.
+- O Ctrl+Shift+F pergunta primeiro ao serviço (`formatting`) e só depois usa a indentação de antes.
+- Galeria (`stage_advanced.cpp`): um `SlowService` responde numa thread, 300 ms depois, através do `post`. Dá tipos e docs a uma pequena API, overloads de `Draw` e diagnósticos para TODO, FIXME, goto, legacy e linhas compridas. Tem um `DiagnosticsList` por baixo, com sticky scroll e cores de parênteses ligadas. O macaco da G3 corre esse palco e passou.
+- ZenDriver: o teste de completion falhou à primeira porque o Xvfb entrega "co" num só evento de texto e o popup só abria com uma letra de cada vez. Passei a aceitar um lote de letras.
+- Release: 90/90. O ASan e o UBSan correram com `tools/check.sh` (nostd, asan e hash) em `/tmp/claude-1000/s/270424749592/scratchpad/check`; os números estão no relatório.
