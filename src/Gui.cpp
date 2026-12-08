@@ -1514,9 +1514,6 @@ void Context::beginFrame(const FrameInfo& frame)
     tableActive_ = false;
     tableOrder_ = nullptr;
     propertyRowActive_ = false;
-    focusOrder_.clear();
-    focusWindows_.clear();
-    focusSeen_.clear();
     textFieldHadKeyboard_ = wantsTextInput_;
     wantsKeyboard_ = false;
     wantsTextInput_ = false;
@@ -1547,6 +1544,10 @@ void Context::beginFrame(const FrameInfo& frame)
     }
     textEvents_.clear();
     consumeEvents();
+    focusOrder_.clear();
+    focusWindows_.clear();
+    focusSeen_.clear();
+    textInputTakesTab_ = false;
 
 
     if (!textFieldHadKeyboard_)
@@ -6549,11 +6550,23 @@ void filterInputText(const char* text, size_t size, unsigned flags, String& out)
     }
 }
 
+void Context::releaseTextFocusOutside(WidgetId id, const Rect& bounds)
+{
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    if (focusedWidget_ == id && pointer_.pressed[left] &&
+            !contains(bounds, pointer_.pressedPosition[left]))
+    {
+        focusedWidget_ = textInputWidget_ = InvalidWidgetId;
+        preEdit_.clear();
+    }
+}
+
 bool Context::editTextBuffer(String& value, String::size_type& cursor, bool multiline,
         unsigned flags)
 {
     bool changed = false;
     const bool readOnly = (flags & InputTextFlags::ReadOnly) != 0u;
+    textInputTakesTab_ = !readOnly && (flags & InputTextFlags::AllowTabInput) != 0u;
     const bool filters =
             (flags & (InputTextFlags::CharsDecimal | InputTextFlags::CharsHexadecimal |
                              InputTextFlags::CharsScientific | InputTextFlags::CharsNoBlank |
@@ -6672,6 +6685,7 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         }
         committedEdit(HistoryKind::Type);
     }
+    textEvents_.clear();
     if (!readOnly && backspacePressed_ && cursor != 0u)
     {
         recordEdit(HistoryKind::Backspace);
@@ -6710,6 +6724,7 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     const Rect textClip = intersect(rect, clip);
     DrawList* drawList = currentDrawList();
     if (!drawList) return false;
+    releaseTextFocusOutside(id, textClip);
     const bool hovered = itemHovered(rect, clip, id);
     itemClicked(rect, clip, id);
     const bool focused = hasKeyboardFocus(id);
@@ -6871,6 +6886,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     if (*scroll < 0) *scroll = 0;
     if (*scroll > maximumScroll) *scroll = maximumScroll > 0 ? maximumScroll : 0;
 
+    releaseTextFocusOutside(id, intersect(rect, clip));
     const bool hovered = itemHovered(textArea, clip, id);
     itemClicked(textArea, clip, id);
     const bool wheelMine = ownWheelArea(id, intersect(rect, clip),
@@ -12522,9 +12538,9 @@ void Context::consumeEvents()
                     textInputWidget_ = InvalidWidgetId;
                     preEdit_.clear();
                 }
-                else if (event.control && event.key == KeyCode::C)
+                else if (event.control && (event.key == KeyCode::C || event.key == KeyCode::Insert))
                     copyRequested_ = true;
-                else if (event.control && event.key == KeyCode::V)
+                else if ((event.control && event.key == KeyCode::V) || (event.shift && event.key == KeyCode::Insert))
                     pasteRequested_ = true;
                 else if (event.control && event.key == KeyCode::Z)
                 {
@@ -12538,6 +12554,11 @@ void Context::consumeEvents()
             case EventType::TextInput:
                 if (event.textLength != 0u)
                 {
+                    if (tabPressed_ && !textInputTakesTab_ && !focusOrder_.empty())
+                    {
+                        advanceFocus();
+                        tabPressed_ = false;
+                    }
                     textEvents_.push_back(event);
                     preEdit_.clear();
                 }

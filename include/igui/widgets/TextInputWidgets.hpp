@@ -493,6 +493,8 @@ public:
 protected:
     static const String emptyLine_;
     void clearPreEdit();
+    void setPreEdit(const String& text, int cursor);
+    virtual bool paintsDocumentPreEdit() const { return true; }
 
     /// @brief The position nearest a point in widget coordinates: past a line's end, its end.
     TextPos hitTestMouse(float localX, float localY) const;

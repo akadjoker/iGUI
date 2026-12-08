@@ -1842,7 +1842,7 @@ void TextEdit::paint(PaintContext& ctx)
     ctx.popClip();
 
     ctx.pushClip(textArea);
-    const bool composing = isFocused() && enabled && !readOnly_ && !preEdit_.empty();
+    const bool composing = isFocused() && enabled && !readOnly_ && !preEdit_.empty() && paintsDocumentPreEdit();
     float compositionAdvance = 0.0f;
 
     for (int vr = firstVRow; vr <= lastVRow; ++vr)
@@ -2449,6 +2449,11 @@ void TextEdit::onTextInput(KeyEvent& e)
 void TextEdit::onPreEdit(const String& text, int cursor)
 {
     if (!text.empty() && (readOnly_ || !isEnabledInTree())) return;
+    setPreEdit(text, cursor);
+}
+
+void TextEdit::setPreEdit(const String& text, int cursor)
+{
     cursor = compositionCursor(text, cursor);
     if (preEdit_ == text && preEditCursor_ == cursor) return;
     preEdit_ = text;

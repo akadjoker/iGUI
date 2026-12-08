@@ -1844,9 +1844,11 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
 
     if (focused)
     {
+        if (textInputWidget_ != id) preEdit_.clear();
         textInputWidget_ = id;
         wantsKeyboard_ = true;
         wantsTextInput_ = true;
+        textInputTakesTab_ = true;
 
         // Cursor position at the start of the keyboard/typing block: the
         // "keep the cursor visible" clamp below must only run when the
@@ -2261,8 +2263,21 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
                     textClip);
         }
 
-        drawHighlightedLine(*drawList, state, line, text, Vec2(textArea.x + padding, y), textClip,
-                options.tabSize, fontSize);
+        const float lineX = textArea.x + padding;
+        if (focused && line == state.cursorLine && !preEdit_.empty())
+        {
+            const auto at = static_cast<size_t>(state.cursorColumn);
+            const float start = drawCodeRun(*drawList, StringView(text.data(), at), {lineX, y},
+                    theme_.buttonText, textClip, options.tabSize, 0, fontSize);
+            const float width = measureText(theme_.font, preEdit_, fontSize).width;
+            drawText(*drawList, theme_.font, preEdit_, {start, y}, fontSize, theme_.buttonText, textClip);
+            drawList->addRectFilled({start, y + lineHeight - 1.0f, width, 1.0f}, theme_.buttonText, textClip);
+            drawCodeRun(*drawList, StringView(text.data() + at, text.size() - at), {start + width, y},
+                    theme_.buttonText, textClip, options.tabSize, state.cursorColumn, fontSize);
+        }
+        else
+            drawHighlightedLine(*drawList, state, line, text, {lineX, y}, textClip,
+                    options.tabSize, fontSize);
 
         if (options.showWhitespace)
         {
@@ -2332,11 +2347,15 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
 
     if (focused)
     {
-        const float caretX = textArea.x + padding +
+        const float compositionAdvance = preEdit_.empty() ? 0.0f
+                : measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), fontSize).width;
+        const float caretX = textArea.x + padding + compositionAdvance +
                              codeEditorColumnX(state, state.cursorLine, state.cursorColumn,
                                      options.tabSize, fontSize);
         const float caretY = textArea.y + padding +
                              static_cast<float>(cursorRow - state.scrollLine) * lineHeight;
+        textInputRect_ = {clamp(caretX, textClip.x, textClip.right()),
+            clamp(caretY, textClip.y, textClip.bottom()), 1.0f, lineHeight};
         if (caretY >= textArea.y + padding && caretY < textArea.y + textArea.height - padding)
             drawList->addRectFilled(Rect(caretX, caretY, 1.0f, lineHeight), theme_.buttonText,
                     textClip);

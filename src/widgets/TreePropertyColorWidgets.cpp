@@ -106,6 +106,9 @@ public:
         picker_->onMouseMove(e);
     }
 
+    void onMouseScroll(MouseEvent& e) override { picker_->onMouseScroll(e); }
+    void onKeyPress(KeyEvent& e) override { picker_->onKeyPress(e); }
+
     bool popupContains(float x, float y) const override
     {
         return absoluteRect().contains(x, y);
@@ -2404,7 +2407,9 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             if (popY < 0.f) popY = 0.f;
             auto* popup = new ColorPickerPopup_(this, idx);
             popup->setRect({ popX, popY, popW, popH });
-            WidgetApp::instance().showPopup(popup, nullptr);
+            auto& app = WidgetApp::instance();
+            app.showPopup(popup, nullptr);
+            app.lendFocus(popup, popup);
             e.consumed = true;
             break;
         }
@@ -2811,6 +2816,42 @@ void ColorPicker::setColor(const Color& c)
 Color ColorPicker::color() const
 {
     return hsvToRgb(hue_, sat_, val_, alpha_);
+}
+
+void ColorPicker::adjustColor(float hue, float value)
+{
+    const Color before = color();
+    hue_ = hue_ + hue;
+    if (hue_ < 0.0f) hue_ += 1.0f;
+    if (hue_ >= 1.0f) hue_ -= 1.0f;
+    val_ = ig::clamp(val_ + value, 0.0f, 1.0f);
+    const Color after = color();
+    if (before == after) return;
+    markDirty();
+    colorChanged.emit(after);
+}
+
+void ColorPicker::onMouseScroll(MouseEvent& e)
+{
+    if (!isEnabledInTree() || e.scrollY == 0.0f) return;
+    e.consumed = true;
+    adjustColor(0.0f, e.scrollY * 0.05f);
+}
+
+void ColorPicker::onKeyPress(KeyEvent& e)
+{
+    if (!isEnabledInTree() || e.ctrl || e.alt || e.super) return;
+    float hue = 0.0f, value = 0.0f;
+    switch (e.key)
+    {
+        case Key::Left: hue = -0.02f; break;
+        case Key::Right: hue = 0.02f; break;
+        case Key::Down: value = -0.05f; break;
+        case Key::Up: value = 0.05f; break;
+        default: return;
+    }
+    e.consumed = true;
+    adjustColor(hue, value);
 }
 Widget::Vec2f ColorPicker::sizeHint() const
 {

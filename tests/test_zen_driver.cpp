@@ -5,6 +5,8 @@
 #endif
 
 #include <igui/widgets/LayoutWidgets.hpp>
+#include <igui/widgets/CodeEditor.hpp>
+#include <igui/widgets/TreePropertyColorWidgets.hpp>
 #include <igui/widgets/DockPanel.hpp>
 #include <igui/widgets/MenuWidgets.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
@@ -26,6 +28,8 @@ struct AppTestAccess
     {
         app.handleEvent(app.window(), event, io);
     }
+
+    static ig::Rect caret(App& app) { return app.main_->textInputRect_; }
 };
 
 } // namespace ig::zen
@@ -56,6 +60,14 @@ public:
     float wheel = 0.0f;
 };
 
+class HostEditor : public Widget
+{
+public:
+    HostEditor() { acceptsFocus_ = true; }
+    void onTextInput(KeyEvent& e) override { value += e.text; }
+    String value;
+};
+
 void preEdit(ZenDriver& driver, const char* text)
 {
     ::Event event{};
@@ -66,6 +78,34 @@ void preEdit(ZenDriver& driver, const char* text)
     driver.app.setInputHook([&](int, IO& io) { ig::zen::AppTestAccess::event(driver.app, event, io); });
     driver.frames();
     driver.app.setInputHook(nullptr);
+}
+
+bool underlineTriangle(const ig::Rect& base, float end, ig::Vec2 a, ig::Vec2 b, ig::Vec2 c)
+{
+    const float left = min2(a.x, min2(b.x, c.x));
+    const float right = max2(a.x, max2(b.x, c.x));
+    const float top = min2(a.y, min2(b.y, c.y));
+    const float bottom = max2(a.y, max2(b.y, c.y));
+    return left >= base.x - 3.0f && left <= base.x + 3.0f && right >= end - 3.0f &&
+            right <= end + 3.0f && top > base.y + base.h * 0.6f && bottom < base.y + base.h + 5.0f &&
+            bottom - top > 0.1f && bottom - top <= 3.0f;
+}
+
+bool retainedUnderline(const ig::Rect& base, float end)
+{
+    for (const auto& pass : GetDrawData()->passes)
+    {
+        const auto& vertices = pass.list->vertices();
+        const auto& indices = pass.list->indices();
+        for (size_t i = 0; i + 2 < indices.size(); i += 3)
+        {
+            const auto& a = vertices[indices[i]];
+            const auto& b = vertices[indices[i + 1]];
+            const auto& c = vertices[indices[i + 2]];
+            if (underlineTriangle(base, end, {a.x, a.y}, {b.x, b.y}, {c.x, c.y})) return true;
+        }
+    }
+    return false;
 }
 
 template<typename Field>
@@ -120,6 +160,7 @@ void composition(ZenDriver& driver, TextInput& single, TextEdit& multi)
 
     preEdit(driver, "ação");
     assert(multi.text() == lines && multi.textInputRect().x > caret.x);
+    assert(retainedUnderline(caret, multi.textInputRect().x));
     preEdit(driver, "");
     assert(multi.text() == lines && multi.textInputRect().x == caret.x);
     preEdit(driver, "東京");
@@ -138,6 +179,75 @@ void composition(ZenDriver& driver, TextInput& single, TextEdit& multi)
     multi.scrollToRow(multi.firstVisibleLine() + 2);
     driver.frames();
     assert(multi.textInputRect().y != afterCommit.y);
+
+    driver.click(driver.find(single));
+    driver.frames();
+    const auto singleCaret = single.textInputRect();
+    preEdit(driver, "WWWW");
+    assert(retainedUnderline(singleCaret, single.textInputRect().x));
+    preEdit(driver, "");
+}
+
+void hostInput(ZenDriver& driver)
+{
+    auto& widgets = driver.app.widgets();
+    auto* stage = widgets.addStage("host input");
+    auto* body = stage->createChild<BoxLayout>(LayoutDir::Vertical);
+    body->setStretch(1);
+    auto* menu = body->createChild<MenuBar>()->addMenu("Shortcuts");
+    auto* action = menu->addAction("Letter A");
+    action->setShortcut("A");
+    int shortcuts = 0;
+    action->triggered.connect([&] { ++shortcuts; });
+    auto* custom = body->createChild<HostEditor>();
+    custom->setStretch(1);
+    auto* code = body->createChild<CodeEditor>();
+    code->setStretch(1);
+    code->setText("abc in the document");
+    code->setReadOnly(true);
+    widgets.setStage("host input");
+    widgets.setFocused(nullptr);
+    driver.frames();
+
+    String hookText;
+    String ioText;
+    driver.app.setEventHook([&](const ::Event& e) {
+        if (e.type == EVENT_CHAR) hookText += static_cast<char>(e.data.codepoint);
+    });
+    driver.app.setInputHook([&](int, IO& io) {
+        for (auto c : io.inputChars) ioText += static_cast<char>(c);
+    });
+    driver.type("raw");
+    driver.frames();
+    assert(hookText == "raw" && custom->value.empty());
+    driver.click(driver.find(*custom));
+    driver.type("abc");
+    driver.frames();
+    assert(hookText == "rawabc" && ioText == hookText && custom->value == "abc");
+    driver.app.setEventHook(nullptr);
+    driver.app.setInputHook(nullptr);
+
+    driver.click(driver.find(*code));
+    driver.key(KEY_F, KEYMOD_CTRL);
+    driver.key(KEY_A);
+    driver.type("a");
+    driver.type("bc");
+    driver.frames();
+    assert(code->isSearchBarVisible() && code->text() == "abc in the document");
+    assert(code->wantsTextInput() && shortcuts == 0);
+    auto caret = code->textInputRect();
+    assert(caret.h > 0 && caret.x > code->absoluteRect().x + code->absoluteRect().w * 0.25f);
+    preEdit(driver, "WW");
+    assert(code->textInputRect().x > caret.x);
+    driver.key(KEY_ESCAPE);
+    driver.frames();
+    assert(code->isSearchBarVisible() && code->textInputRect().x == caret.x);
+    preEdit(driver, "stale");
+    assert(code->textInputRect().x == caret.x);
+    preEdit(driver, "");
+    preEdit(driver, "new");
+    assert(code->textInputRect().x > caret.x);
+    preEdit(driver, "");
 }
 
 void splitters(ZenDriver& driver)
@@ -295,6 +405,187 @@ void typingBurst(ZenDriver& driver, TextInput& input)
 }
 
 #ifdef IGUI_ZEN_IMMEDIATE_INPUT
+bool immediateUnderline(const ig::DrawData& draw, const ig::Rect& base, float end)
+{
+    for (const auto& command : draw.commands)
+    {
+        if (command.type != ig::DrawCommandType::Geometry) continue;
+        const auto& geom = command.payload.geometry;
+        for (uint32_t i = geom.firstIndex; i + 2 < geom.firstIndex + geom.indexCount; i += 3)
+        {
+            const auto& a = draw.vertices[geom.vertexOffset + draw.indices[i]];
+            const auto& b = draw.vertices[geom.vertexOffset + draw.indices[i + 1]];
+            const auto& c = draw.vertices[geom.vertexOffset + draw.indices[i + 2]];
+            if (underlineTriangle(base, end, a.position, b.position, c.position)) return true;
+        }
+    }
+    return false;
+}
+
+class DialogProvider : public ig::FileDialogProvider
+{
+public:
+    bool listDirectory(ig::StringView, ct::Vector<ig::FileDialogEntry>&, bool) override { return true; }
+    ig::String homeDirectory() override { return "/tmp"; }
+    ig::String parentDirectory(ig::StringView) override { return "/"; }
+};
+
+void immediateEditorAndDialog(ZenDriver& driver)
+{
+    auto& widgets = driver.app.widgets();
+    widgets.addStage("immediate editor");
+    widgets.setStage("immediate editor");
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::CodeEditorState code;
+    code.setText("abc");
+    const ig::DrawData* data = nullptr;
+    DialogProvider provider;
+    ig::FileDialogState dialog;
+    ig::FileDialogOptions options;
+    options.mode = ig::FileDialogMode::SaveFile;
+    options.initialFileName = "draft";
+    bool open = false;
+    driver.app.bindImmediateInput(&context);
+    driver.app.setFrameCallback([&](float dt) {
+        context.beginFrame({640, 480, 1, dt});
+        context.beginMainWindow("Main");
+        context.codeEditor("editor", code, {10, 10, 560, 300});
+        if (open) context.fileDialog("Save", open, dialog, options, provider);
+        context.endWindow();
+        data = &context.endFrame();
+    });
+    driver.frames();
+    driver.click({130, 45});
+    driver.frames();
+    const auto editorCaret = context.textInputRect();
+    assert(editorCaret.h > 0);
+    preEdit(driver, "WWWW");
+    assert(immediateUnderline(*data, editorCaret, context.textInputRect().x));
+    assert(code.lineAt(0) == "abc");
+    preEdit(driver, "");
+
+    open = true;
+    driver.frames();
+    const auto dialogCaret = context.textInputRect();
+    assert(dialogCaret.h > 0 && dialogCaret.y > editorCaret.y);
+    preEdit(driver, "WWWW");
+    assert(immediateUnderline(*data, dialogCaret, context.textInputRect().x));
+    assert(dialog.fileName == "draft");
+    driver.type("é");
+    driver.frames();
+    assert(dialog.fileName == "drafté");
+
+    options.mode = ig::FileDialogMode::OpenFile;
+    dialog.searchFocused = true;
+    driver.frames();
+    const auto searchCaret = context.textInputRect();
+    assert(searchCaret.h > 0);
+    preEdit(driver, "WWWW");
+    assert(immediateUnderline(*data, searchCaret, context.textInputRect().x));
+    driver.type("query");
+    driver.frames();
+    assert(dialog.searchQuery == "query");
+
+    dialog.creatingFolder = true;
+    driver.frames();
+    const auto folderCaret = context.textInputRect();
+    assert(folderCaret.h > 0 && folderCaret.x > searchCaret.x);
+    preEdit(driver, "WWWW");
+    assert(immediateUnderline(*data, folderCaret, context.textInputRect().x));
+    driver.type("folder");
+    driver.frames();
+    assert(dialog.newFolderName == "folder" && dialog.searchQuery == "query");
+    driver.app.setFrameCallback(nullptr);
+    driver.app.bindImmediateInput(nullptr);
+}
+
+class ClipboardProbe : public ig::TestBackend
+{
+public:
+    ig::String value;
+    ig::String clipboardText() override { return value; }
+    bool setClipboardText(ig::StringView text) override
+    {
+        value.assign(text.data(), text.size());
+        return true;
+    }
+};
+
+void mixedInput(ZenDriver& driver)
+{
+    auto& widgets = driver.app.widgets();
+    auto* stage = widgets.addStage("mixed input");
+    auto* body = stage->createChild<Widget>();
+    body->setStretch(1);
+    auto* retained = body->createChild<TextInput>("");
+    retained->setRect({16, 40, 260, 28});
+    widgets.setStage("mixed input");
+    widgets.setFocused(nullptr);
+
+    ClipboardProbe backend;
+    ig::Context context(backend);
+    const ig::Rect region{310, 80, 320, 320};
+    ig::String text;
+    ig::String other;
+    driver.app.bindImmediateInput(&context, region);
+    driver.app.setFrameCallback([&](float dt) {
+        context.beginFrame({region.w, region.h, 1, dt});
+        context.beginMainWindow("Mixed");
+        context.inputText("input", text, {13, 30, 238, 32});
+        context.inputText("second", other, {13, 85, 238, 32});
+        context.endWindow();
+        context.endFrame();
+    });
+    driver.frames();
+    driver.click(driver.find(*retained));
+    driver.type("left");
+    driver.frames();
+    assert(retained->text() == "left" && text.empty());
+    driver.click({region.x + 55, region.y + 55});
+    driver.type("right");
+    driver.frames();
+    assert(text == "right" && retained->text() == "left" && !widgets.focused());
+    const auto rect = ig::zen::AppTestAccess::caret(driver.app);
+    assert(abs(static_cast<int>(rect.x - context.textInputRect().x - region.x)) <= 1);
+    assert(abs(static_cast<int>(rect.y - context.textInputRect().y - region.y)) <= 1);
+    const ig::Rect movedRegion{region.x - 12, region.y - 7, region.w, region.h};
+    driver.app.bindImmediateInput(&context, movedRegion);
+    driver.frames();
+    const auto movedCaret = ig::zen::AppTestAccess::caret(driver.app);
+    assert(movedCaret.x == rect.x - 12 && movedCaret.y == rect.y - 7);
+    driver.key(KEY_INSERT, KEYMOD_CTRL);
+    driver.frames();
+    assert(backend.value == "right");
+    driver.key(KEY_INSERT, KEYMOD_SHIFT);
+    driver.frames();
+    assert(text == "rightright" && retained->text() == "left");
+    driver.click({movedRegion.x + 55, movedRegion.y + 104});
+    driver.type("next");
+    driver.frames();
+    assert(other == "next" && text == "rightright");
+    driver.click(driver.find(*retained));
+    driver.type("!");
+    driver.frames();
+    assert(retained->text().size() == 5 && text == "rightright");
+    driver.app.bindImmediateInput(nullptr);
+    widgets.setFocused(nullptr);
+    driver.app.setEventHook([&](const ::Event& event) {
+        if (event.type == EVENT_CHAR)
+        {
+            const char ch = static_cast<char>(event.data.codepoint);
+            context.pushEvent(ig::Event::textInput(ig::StringView(&ch, 1)));
+        }
+    });
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, 53, 55));
+    context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, 53, 55));
+    driver.type("host");
+    driver.frames();
+    assert(text == "rightrighthost");
+    driver.app.setEventHook(nullptr);
+    driver.app.setFrameCallback(nullptr);
+}
+
 void immediate(ZenDriver& driver)
 {
     auto& widgets = driver.app.widgets();
@@ -307,6 +598,7 @@ void immediate(ZenDriver& driver)
     bool collapsed = false;
     float position = 110.0f;
     size_t vertices = 0;
+    const ig::DrawData* data = nullptr;
     context.theme().windowPadding = 0.0f;
     context.theme().splitAnimationSeconds = 0.0f;
     driver.app.bindImmediateInput(&context);
@@ -317,7 +609,8 @@ void immediate(ZenDriver& driver)
         context.inputText("Single", single, {10, 60, 300, 30});
         context.inputTextMultiline("Multi", multi, {10, 100, 300, 55});
         context.endWindow();
-        vertices = context.endFrame().vertices.size();
+        data = &context.endFrame();
+        vertices = data->vertices.size();
     });
     auto press = [&](int key, int mods = 0) {
         driver.key(key, mods);
@@ -331,9 +624,7 @@ void immediate(ZenDriver& driver)
     assert(!collapsed);
     press(KEY_RIGHT);
     assert(position > 110.0f);
-    press(KEY_TAB);
-    driver.frames();
-    assert(window_text_input_active(driver.app.window()));
+    driver.key(KEY_TAB);
     driver.type("xé");
     driver.frames();
     press(KEY_LEFT);
@@ -352,6 +643,10 @@ void immediate(ZenDriver& driver)
     press(KEY_RIGHT);
     press(KEY_BACKSPACE);
     assert(single == "x");
+    const auto singleCaret = context.textInputRect();
+    preEdit(driver, "WWWW");
+    assert(immediateUnderline(*data, singleCaret, context.textInputRect().x));
+    preEdit(driver, "");
 
     press(KEY_TAB);
     driver.frames();
@@ -360,6 +655,7 @@ void immediate(ZenDriver& driver)
     const ig::String original = multi;
     preEdit(driver, "cccc");
     assert(multi == original && vertices > plain && context.textInputRect().x > caret.x);
+    assert(immediateUnderline(*data, caret, context.textInputRect().x));
     preEdit(driver, "");
     assert(multi == original && context.textInputRect().x == caret.x);
     preEdit(driver, "pending");
@@ -376,7 +672,12 @@ void immediate(ZenDriver& driver)
     preEdit(driver, "pending");
     assert(context.textInputRect().x > committedX);
     press(KEY_ESCAPE);
-    assert(!window_text_input_active(driver.app.window()));
+    assert(context.wantsTextInput() && context.textInputRect().x == committedX);
+    preEdit(driver, "stale");
+    assert(context.textInputRect().x == committedX);
+    preEdit(driver, "");
+    press(KEY_ESCAPE);
+    assert(!context.wantsTextInput() && window_text_input_active(driver.app.window()));
     driver.app.setFrameCallback(nullptr);
     driver.app.bindImmediateInput(nullptr);
 }
@@ -384,11 +685,8 @@ void immediate(ZenDriver& driver)
 
 } // namespace
 
-int main()
+void checks(ZenDriver& driver)
 {
-    ZenDriver driver;
-    if (!driver.open("test_zen_driver")) return 77;
-
     int clicks = 0;
     int drops = 0;
     int windowActions = 0;
@@ -432,7 +730,7 @@ int main()
     widgets.setTransition(TransitionType::None, 0.0f);
     widgets.setStage("driver");
     driver.frames();
-    assert(!window_text_input_active(driver.app.window()));
+    assert(window_text_input_active(driver.app.window()));
     const auto center = driver.find(*probe);
     driver.click({center.x - 20.0f, center.y});
     assert(clicks == 0);
@@ -455,7 +753,10 @@ int main()
     assert(letterActions == 1);
 
     driver.click(driver.find(*single));
+    driver.type("abc");
     driver.frames();
+    assert(single->text() == "abc");
+    single->setText("");
     assert(window_text_input_active(driver.app.window()));
     driver.key(KEY_LEFT_CONTROL, true, KEYMOD_CTRL);
     driver.key(KEY_S, KEYMOD_CTRL);
@@ -478,11 +779,18 @@ int main()
     history(driver, *single);
     history(driver, *multi);
     composition(driver, *single, *multi);
+#if defined(__linux__)
+    driver.frames(8);
+    const auto focusedAllocs = gAllocs;
+    driver.frames(32);
+    assert(gAllocs == focusedAllocs);
+#endif
+    hostInput(driver);
     splitters(driver);
     dockDrops(driver);
     widgets.setFocused(nullptr);
     driver.frames(8);
-    assert(!window_text_input_active(driver.app.window()));
+    assert(window_text_input_active(driver.app.window()));
 #if defined(__linux__)
     const auto allocs = gAllocs;
     driver.frames(32);
@@ -490,5 +798,57 @@ int main()
 #endif
 #ifdef IGUI_ZEN_IMMEDIATE_INPUT
     immediate(driver);
+    mixedInput(driver);
+    immediateEditorAndDialog(driver);
 #endif
+}
+
+int main()
+{
+    auto* picker = new ColorPicker();
+    {
+        ZenDriver driver;
+        if (!driver.open("test_zen_driver"))
+        {
+            delete picker;
+            return 77;
+        }
+        checks(driver);
+        picker->setRect({5, 5, 185, 210});
+        driver.app.widgets().setOverlayCallback([&](PaintContext& ctx) { picker->paint(ctx); });
+        driver.app.widgets().requestFrame();
+        driver.frames();
+        driver.app.widgets().setOverlayCallback(nullptr);
+    }
+    delete picker;
+
+    ZenDriver driver;
+    auto cfg = ZenDriver::config();
+    cfg.preferOpenGL = true;
+    const bool opened = driver.open("test_zen_driver", cfg);
+    assert(opened);
+    if (driver.app.supportsWindows())
+    {
+        auto& widgets = driver.app.widgets();
+        auto* stage = widgets.addStage("modal parent");
+        auto* input = stage->createChild<TextInput>("");
+        widgets.setStage("modal parent");
+        widgets.setFocused(input);
+        driver.frames();
+        ig::zen::App::WindowDesc desc;
+        desc.dialog = desc.modal = true;
+        auto* modal = driver.app.openWindow(desc);
+        assert(modal);
+        driver.type("blocked");
+        const bool blocked = driver.app.pump(true);
+        assert(blocked);
+        assert(!window_text_input_active(driver.app.window()));
+        driver.app.closeWindow(modal);
+        const bool resumed = driver.app.pump(true);
+        assert(resumed);
+        assert(window_text_input_active(driver.app.window()));
+        driver.type("visible");
+        driver.frames();
+        assert(input->text() == "visible");
+    }
 }

@@ -4,7 +4,8 @@
 
 #include <igui_zen/ZenApp.hpp>
 
-#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 namespace igui_test
 {
@@ -42,13 +43,13 @@ public:
     void move(ig::Vec2 pos)
     {
         const float scale = app.usesOpenGL() ? target()->scale : 1.0f;
-        assert(window_inject_mouse_move(target()->platform, static_cast<int>(pos.x * scale),
+        check(window_inject_mouse_move(target()->platform, static_cast<int>(pos.x * scale),
                 static_cast<int>(pos.y * scale)));
     }
 
     void button(bool down, int button = MOUSE_LEFT)
     {
-        assert(window_inject_mouse_button(target()->platform, button, down));
+        check(window_inject_mouse_button(target()->platform, button, down));
     }
 
     void click(ig::Vec2 pos)
@@ -77,12 +78,12 @@ public:
 
     void wheel(float dx, float dy)
     {
-        assert(window_inject_wheel(target()->platform, dx, dy));
+        check(window_inject_wheel(target()->platform, dx, dy));
     }
 
     void key(int key, bool down, int mods)
     {
-        assert(window_inject_key(target()->platform, key, down, mods));
+        check(window_inject_key(target()->platform, key, down, mods));
     }
 
     void key(int code, int mods = 0)
@@ -93,18 +94,18 @@ public:
 
     void type(const char* utf8)
     {
-        assert(window_inject_text(target()->platform, utf8));
+        check(window_inject_text(target()->platform, utf8));
     }
 
     void drop(const char* const* paths, int count)
     {
-        assert(window_inject_drop(target()->platform, paths, count));
+        check(window_inject_drop(target()->platform, paths, count));
     }
 
     void frames(int count = 1)
     {
         for (int i = 0; i < count; ++i)
-            assert(app.pump());
+            check(app.pump());
     }
 
     void setTarget(ig::zen::App::Window* window)
@@ -116,6 +117,13 @@ public:
     ig::zen::App app;
 
 private:
+    static void check(bool result)
+    {
+        if (result) return;
+        fputs("ZenDriver: a platform operation failed\n", stderr);
+        abort();
+    }
+
     ig::zen::App::Window* target()
     {
         return target_ ? target_ : app.mainWindow();

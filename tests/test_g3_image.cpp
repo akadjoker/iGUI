@@ -424,6 +424,22 @@ void testAtlas()
                     if (img->GetPixelColor(static_cast<u32>(ox + x), static_cast<u32>(oy + y)).a != 0) any = true;
             if (size >= 16 || i >= static_cast<int>(IconId::MarkIn) - 1)
                 check(any, "the icon is rasterized inside its cell");
+            if (i >= static_cast<int>(IconId::MarkIn) - 1)
+            {
+                bool clear = true;
+                for (int p = 0; p < size; ++p)
+                    clear = clear && img->GetPixelColor(ox + p, oy).a == 0 &&
+                            img->GetPixelColor(ox + p, oy + size - 1).a == 0 &&
+                            img->GetPixelColor(ox, oy + p).a == 0 &&
+                            img->GetPixelColor(ox + size - 1, oy + p).a == 0;
+                if (!clear)
+                    for (int y = 0; y < size; ++y)
+                        for (int x = 0; x < size; ++x)
+                            if ((x == 0 || y == 0 || x == size - 1 || y == size - 1) &&
+                                    img->GetPixelColor(ox + x, oy + y).a != 0)
+                                printf("icon %d at %d px has ink at (%d,%d) on its border\n", i + 1, size, x, y);
+                check(clear, "the tool icon leaves a transparent border on every side");
+            }
         }
         atlas.setTexture(TextureHandle{7}, img->width, img->height);
         check(atlas.ready() && atlas.textureWidth() == img->width && atlas.textureHeight() == img->height, "setTexture is what the atlas reports");

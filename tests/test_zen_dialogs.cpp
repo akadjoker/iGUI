@@ -1,6 +1,10 @@
 #include "ScratchDir.hpp"
 #include "ZenDriver.hpp"
 
+#if defined(__linux__)
+#include "AllocCounter.hpp"
+#endif
+
 #include <igui/widgets/BasicWidgets.hpp>
 #include <igui/widgets/FileDialog.hpp>
 #include <igui/widgets/InputWidgets.hpp>
@@ -66,6 +70,13 @@ void fileDialogs(ZenDriver& driver, const char* path)
     dialog = open(FileDialog::Mode::Save, path);
     dialog->setDefaultExtension("txt");
     driver.type("nome novo ç");
+    driver.frames();
+#if defined(__linux__)
+    driver.frames(8);
+    const auto allocs = gAllocs;
+    driver.frames(32);
+    assert(gAllocs == allocs);
+#endif
     driver.key(KEY_ENTER);
     driver.frames();
     assert(accepts == 2 && acceptedPath == String(path) + "/nome novo ç.txt" && widgets.floats().empty());
@@ -155,6 +166,10 @@ void popups(ZenDriver& driver)
     click(popup.x + 8.0f + 4.5f * cell, popup.y + 75.0f);
     assert((date->date() == Date{2024, 2, 1}) && !widgets.popup());
     calendar();
+    press(KEY_LEFT);
+    press(KEY_ENTER);
+    assert((date->date() == Date{2024, 1, 31}) && !widgets.popup());
+    calendar();
     click(600, 450);
     assert(!widgets.popup());
 
@@ -183,6 +198,11 @@ void popups(ZenDriver& driver)
     popup = popupRect();
     click(popup.x + 70, popup.y + 60);
     assert(colorChanges == 1);
+    driver.wheel(0.0f, -1.0f);
+    driver.frames();
+    assert(colorChanges == 2);
+    press(KEY_RIGHT);
+    assert(colorChanges == 3);
     press(KEY_ESCAPE);
     assert(!widgets.popup());
     color();

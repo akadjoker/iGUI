@@ -182,8 +182,9 @@ public:
         eventHook_ = std::move(hook);
     }
 #ifdef IGUI_ZEN_IMMEDIATE_INPUT
-    // Routes the main window's input into an immediate context driven by the host.
-    void bindImmediateInput(ig::Context* context) { immediateInput_ = context; }
+    // An empty region gives the immediate context the whole main window.
+    // Otherwise events and the caret are translated between window and view coordinates.
+    void bindImmediateInput(ig::Context* context, ig::Rect region = {});
 #endif
     /// Called after the interface is drawn and before the swap or the present: the place to read the
     /// window.
@@ -263,8 +264,12 @@ public:
 
     private:
         friend class App;
+        friend struct AppTestAccess;
         const ig::retained::Widget* textInputWidget_ = nullptr;
         bool immediateTextInput_ = false;
+        bool composing_ = false;
+        bool discardPreEdit_ = false;
+        bool resetIme_ = false;
         ig::Rect textInputRect_;
     };
 
@@ -315,6 +320,9 @@ private:
     ct::Function<void(int, ig::retained::IO&)> inputHook_;
     ct::Function<void(const ::Event&)> eventHook_;
     ig::Context* immediateInput_ = nullptr;
+    ig::Rect immediateRegion_;
+    bool immediateKeyboard_ = false;
+    unsigned immediateButtons_ = 0;
     int frameIndex_ = 0;
     bool skipIdle_ = true;
     bool skipWithCallbacks_ = false;

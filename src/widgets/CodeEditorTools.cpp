@@ -121,6 +121,7 @@ void CodeEditor::showBar(Bar bar)
     closeCompletion();
     if (bar_ == Bar::None) barOrigin_ = hasSelection() ? selectionStart() : cursor_;
     const Bar previous = bar_;
+    clearPreEdit();
     bar_ = bar;
     barField_ = 0;
     if (bar == Bar::Find || bar == Bar::Replace)
@@ -146,6 +147,7 @@ void CodeEditor::showBar(Bar bar)
 void CodeEditor::hideBar()
 {
     if (bar_ == Bar::None) return;
+    clearPreEdit();
     bar_ = Bar::None;
     paletteMatches_.clear();
     markDirty();
@@ -784,12 +786,24 @@ void CodeEditor::paintBar(PaintContext& ctx, const Rect& abs)
     ctx.font.SetColor(t.textColor);
     ctx.font.Print(barText_.c_str(), fieldX, textY);
     const bool caretOnFirst = !(bar_ == Bar::Replace && barField_ == 1);
-    if (caretOnFirst)
-    {
-        const float cx = fieldX + ctx.font.GetTextWidth(barText_.c_str()) + 1.0f;
+    auto paintCaret = [&](const String& value, float baseline) {
+        const float start = fieldX + ctx.font.GetTextWidth(value.c_str());
+        const float top = baseline - ctx.font.GetAscender();
+        const float height = ctx.font.GetFontSize();
+        float cx = start + 1.0f;
+        if (isFocused() && !preEdit_.empty())
+        {
+            ctx.font.Print(preEdit_.c_str(), start, baseline);
+            ctx.line.SetColor(t.textColor);
+            ctx.line.Line2D(start, baseline + 2.0f, start + ctx.font.GetTextWidth(preEdit_.c_str()), baseline + 2.0f);
+            rangeScratch_[0].assign(preEdit_.data(), static_cast<size_t>(preEditCursor_));
+            cx = start + ctx.font.GetTextWidth(rangeScratch_[0].c_str());
+        }
+        caretRect_ = {ig::clamp(cx, barX, barX + barW), top, 1.0f, height};
         ctx.line.SetColor(t.textColor);
-        ctx.line.Line2D(cx, textTop, cx, textTop + ctx.font.GetFontSize());
-    }
+        ctx.line.Line2D(cx, top, cx, top + height);
+    };
+    if (caretOnFirst) paintCaret(barText_, textY);
     // The right side: flags and the count for a find, a hint otherwise.
     String right;
     if (bar_ == Bar::Find || bar_ == Bar::Replace)
@@ -825,12 +839,7 @@ void CodeEditor::paintBar(PaintContext& ctx, const Rect& abs)
         ctx.font.Print("Replace:", barX + 8.0f, y2);
         ctx.font.SetColor(t.textColor);
         ctx.font.Print(barReplace_.c_str(), fieldX, y2);
-        if (!caretOnFirst)
-        {
-            const float cx = fieldX + ctx.font.GetTextWidth(barReplace_.c_str()) + 1.0f;
-            ctx.line.SetColor(t.textColor);
-            ctx.line.Line2D(cx, y2 - ctx.font.GetAscender(), cx, y2 - ctx.font.GetAscender() + ctx.font.GetFontSize());
-        }
+        if (!caretOnFirst) paintCaret(barReplace_, y2);
         ctx.font.SetColor(t.textDisabled);
         const char* hint = "Enter one, Ctrl+Enter all, Tab field";
         ctx.font.Print(hint, barX + barW - ctx.font.GetTextWidth(hint) - 8.0f, y2);

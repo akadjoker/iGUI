@@ -620,6 +620,8 @@ public:
     void paint(PaintContext& ctx) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    void onPreEdit(const String& text, int cursor) override;
+    bool wantsTextInput() const override { return !readOnly_ || bar_ != Bar::None; }
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
@@ -786,6 +788,7 @@ private:
     void liveFind();
     void refilterPalette();
     void paintBar(PaintContext& ctx, const Rect& abs);
+    bool paintsDocumentPreEdit() const override { return bar_ == Bar::None; }
     // A list of rows (text, dimmed detail) at x, y; writes the rect it took
     // and its row height for hit tests.
     struct ListRow
