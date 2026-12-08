@@ -992,6 +992,7 @@ void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
 bool WidgetApp::dispatchShortcut(const KeyEvent& e)
 {
     if (!Action::shortcutCount_ || !e.key) return false;
+    if (!e.ctrl && !e.alt && !e.super && e.key >= ' ' && e.key <= '~' && textInputWidget()) return false;
     const unsigned modifiers = (e.ctrl ? 1u : 0u) | (e.shift ? 2u : 0u) |
             (e.alt ? 4u : 0u) | (e.super ? 8u : 0u);
 
@@ -1969,6 +1970,12 @@ void WidgetApp::updateHover(Widget* newLeaf)
 // ═════════════════════════════════════════════════════════════════════════════
 //  Focus
 // ═════════════════════════════════════════════════════════════════════════════
+
+Widget* WidgetApp::textInputWidget() const
+{
+    Widget* w = s_.focused_;
+    return shownForKeyboard(w) && w->isVisible() && w->isEnabledInTree() && w->wantsTextInput() ? w : nullptr;
+}
 
 void WidgetApp::setFocused(Widget* w)
 {

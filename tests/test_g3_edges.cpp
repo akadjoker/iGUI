@@ -7,6 +7,7 @@
 //
 //   igui_g3_edges_tests [--only=TEXT] [--list]
 
+#include "G3IdleFixtures.hpp"
 #include "G3Specs.hpp"
 #include "LeakRounds.hpp"
 #include "ScratchDir.hpp"
@@ -805,14 +806,7 @@ void testIdleTimeline()
 {
     printf("a timeline with clips out of order draws without asking the heap\n");
     Harness h(900.0f, 600.0f);
-    Timeline* tl = h.root()->createChild<Timeline>();
-    tl->setRect(Rect(0.0f, 0.0f, 900.0f, 600.0f));
-    const int track = tl->addTrack("T");
-    for (int i = 0; i < 40; ++i)
-    {
-        const float start = static_cast<float>((i * 7) % 40);
-        tl->addClip(track, start, start + 0.5f, "clip");
-    }
+    idleTimeline(*h.root());
     h.relayout();
     h.frames(200);
     const unsigned long long before = gAllocs;
@@ -824,10 +818,7 @@ void testIdleCodeEditor()
 {
     printf("a code editor with the cursor in a long word draws without asking the heap\n");
     Harness h(900.0f, 600.0f);
-    CodeEditor* ed = h.root()->createChild<CodeEditor>();
-    ed->setRect(Rect(0.0f, 0.0f, 900.0f, 600.0f));
-    ed->setText("int a_very_long_identifier_name_that_is_not_small = 1;\nreturn a_very_long_identifier_name_that_is_not_small;\n");
-    ed->setCursorPos(0, 8);
+    idleCodeEditor(*h.root());
     h.relayout();
     h.frames(200);
     const unsigned long long before = gAllocs;
@@ -839,12 +830,7 @@ void testIdlePropertyGrid()
 {
     printf("a property grid with big numbers in vectors and ranges draws without asking the heap\n");
     Harness h(900.0f, 600.0f);
-    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
-    g->setRect(Rect(0.0f, 0.0f, 600.0f, 400.0f));
-    g->addVec3("v3", 3.0e38f, -3.0e38f, 1.0e30f, -3.4e38f, 3.4e38f);
-    g->addVec2("v2", 1.0e20f, 2.0e20f, -3.4e38f, 3.4e38f);
-    g->addRange("r", -3.0e38f, 3.0e38f, -3.4e38f, 3.4e38f);
-    g->addColor("c", Color(1, 2, 3, 255));
+    idlePropertyGrid(*h.root());
     h.relayout();
     h.frames(200);
     const unsigned long long before = gAllocs;

@@ -852,6 +852,8 @@ public:
         (void) text;
         (void) cursor;
     }
+    virtual bool wantsTextInput() const { return false; }
+    virtual Rect textInputRect() const { return absoluteRect(); }
     virtual void onFocusGained()
     {
     }

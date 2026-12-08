@@ -166,6 +166,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    bool wantsTextInput() const override { return inputFocused_ || searchMode_; }
 
 private:
     // ── Entries ──────────────────────────────────────────────────────────

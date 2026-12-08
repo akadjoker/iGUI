@@ -1004,26 +1004,14 @@ public:
         // Left arrow
         if (arrowLeftRect_.contains(e.x, e.y))
         {
-            viewMonth_--;
-            if (viewMonth_ < 1)
-            {
-                viewMonth_ = 12;
-                viewYear_--;
-            }
-            markDirty();
+            stepMonth(-1);
             e.consumed = true;
             return;
         }
         // Right arrow
         if (arrowRightRect_.contains(e.x, e.y))
         {
-            viewMonth_++;
-            if (viewMonth_ > 12)
-            {
-                viewMonth_ = 1;
-                viewYear_++;
-            }
-            markDirty();
+            stepMonth(1);
             e.consumed = true;
             return;
         }
@@ -1087,6 +1075,19 @@ public:
         e.consumed = true;
     }
 
+    void onMouseScroll(MouseEvent& e) override
+    {
+        if (e.scrollY == 0.0f) return;
+        const int direction = e.scrollY > 0.0f ? -1 : 1;
+        if (mode_ == YearPick)
+        {
+            yearPageStart_ += direction * 12;
+            markDirty();
+        }
+        else stepMonth(direction);
+        e.consumed = true;
+    }
+
     void onKeyPress(KeyEvent& e) override
     {
         if (e.key == ig::retained::Key::Escape)
@@ -1105,6 +1106,23 @@ public:
     }
 
 private:
+    void stepMonth(int direction)
+    {
+        viewMonth_ += direction;
+        if (viewMonth_ < 1)
+        {
+            viewMonth_ = 12;
+            --viewYear_;
+        }
+        else if (viewMonth_ > 12)
+        {
+            viewMonth_ = 1;
+            ++viewYear_;
+        }
+        hoverDay_ = 0;
+        markDirty();
+    }
+
     DatePicker* owner_;
     int hoverDay_ = 0;
     int  viewYear_, viewMonth_;
@@ -1327,7 +1345,9 @@ void DatePicker::openCalendar()
         popY = (abs.y - popH >= 0.f) ? abs.y - popH : io.displayHeight - popH;
     if (popY < 0.f) popY = 0.f;
     popup->setRect({ popX, popY, popW, popH });
-    WidgetApp::instance().showPopup(popup, this);
+    auto& app = WidgetApp::instance();
+    app.showPopup(popup, this);
+    app.lendFocus(popup, popup);
     markDirty();
 }
 

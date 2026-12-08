@@ -679,6 +679,7 @@ public:
     bool wantsPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    Rect textInputRect() const { return textInputRect_; }
     // True while a menu bar dropdown or context menu (beginMenu/
     // beginContextMenu) is open, from the frame it opens through the frame
     // it closes (inclusive - same snapshot pointerBlockedByOpenPopup and
@@ -3047,6 +3048,7 @@ private:
     DrawList dialogScrimDrawList_;
     bool wantsKeyboard_;
     bool wantsTextInput_;
+    Rect textInputRect_;
     bool backspacePressed_;
     bool enterPressed_;
     bool homePressed_;

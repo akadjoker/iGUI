@@ -198,6 +198,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    bool wantsTextInput() const override { return editing_; }
 
 private:
     struct Column
@@ -476,6 +477,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    bool wantsTextInput() const override { return editing_; }
 
 private:
     struct Column

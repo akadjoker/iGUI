@@ -119,6 +119,8 @@ public:
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
     void onFocusLost() override;
+    bool wantsTextInput() const override { return mode_ != Mode::ReadOnly; }
+    Rect textInputRect() const override { return caretRect_; }
 
     // The clipboard and the right click menu are TextClip.hpp's: Ctrl+C / Ctrl+Insert, Ctrl+X / Shift+Delete, Ctrl+V / Shift+Insert, the menu (Cut, Copy,
     // Paste, Delete, Select All), the paste of the middle button and the PRIMARY selection. A password is not copied or cut; a read only field only copies.
@@ -171,6 +173,7 @@ private:
     double blinkClock_ = -1.0; // the application clock at the last paint (WidgetApp::clockSince), so that a caret blinks on time however far apart the paints are
     bool dragging_ = false;
     ig::detail::TextHistory history_;
+    Rect caretRect_;
     String preEdit_;
     int preEditCursor_ = 0;
 
@@ -186,7 +189,7 @@ private:
     float preEditCaretWidth(const ig::retained::Font* font) const;
     void deleteSelection();
     void insertText(const String& t, ig::detail::TextHistory::Kind kind = ig::detail::TextHistory::Kind::Other);
-    void ensureCursorVisible(const ig::retained::Font* font);
+    void ensureCursorVisible(float advance);
     void clampCursor();
     bool isNumberChar(char c) const;
 };
@@ -445,6 +448,10 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    void onPreEdit(const String& text, int cursor) override;
+    void onFocusLost() override;
+    bool wantsTextInput() const override { return !readOnly_; }
+    Rect textInputRect() const override { return caretRect_; }
 
     // The clipboard and the right click menu are TextClip.hpp's (see TextInput). Cut and paste are one step of undo in a CodeEditor.
     bool ownsContextMenu() const override
@@ -485,11 +492,15 @@ public:
 
 protected:
     static const String emptyLine_;
+    void clearPreEdit();
 
     /// @brief The position nearest a point in widget coordinates: past a line's end, its end.
     TextPos hitTestMouse(float localX, float localY) const;
 
     ct::Vector<String> lines_;
+    Rect caretRect_;
+    String preEdit_;
+    int preEditCursor_ = 0;
     String rowScratch_; // paint's text of the row being drawn, tabs expanded, kept between frames
     mutable String rangeScratch_[2]; // and of the parts of it (the selection, the colour spans, the cursor)
     TextPos cursor_;

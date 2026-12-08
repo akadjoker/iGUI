@@ -177,8 +177,32 @@ public:
         if (!abs.contains(e.x, e.y)) return;
         e.consumed = true;
 
-        float rowH = 22.0f;
-        int idx = static_cast<int>((e.y - abs.y + scroll_) / rowH);
+        choose(static_cast<int>((e.y - abs.y + scroll_) / 22.0f));
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        if (e.key == Key::Return || e.key == Key::KPEnter || e.key == Key::Space)
+        {
+            e.consumed = true;
+            choose(selected_);
+            return;
+        }
+        if (e.key != Key::Up && e.key != Key::Down && e.key != Key::Home && e.key != Key::End &&
+                e.key != Key::PageUp && e.key != Key::PageDown) return;
+        const int next = listKeyTarget(e.key, selected_, static_cast<int>(items_.size()), static_cast<int>(rect_.h / 22.0f));
+        e.consumed = true;
+        if (selected_ != next)
+        {
+            selected_ = next;
+            hovered_ = -1;
+            revealSelected();
+            markDirty();
+        }
+    }
+
+    void choose(int idx)
+    {
         if (idx >= 0 && idx < static_cast<int>(items_.size()))
         {
             if (row_ >= 0 && row_ < static_cast<int>(grid_->rows_.size()))
@@ -2322,7 +2346,9 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             auto* popup = new PropComboPopup_(this, idx);
             popup->setRect({ popX, popY, popW, popH });
             popup->revealSelected();
-            WidgetApp::instance().showPopup(popup, nullptr);
+            auto& app = WidgetApp::instance();
+            app.showPopup(popup, nullptr);
+            app.lendFocus(popup, popup);
             e.consumed = true;
             markDirty();
             break;

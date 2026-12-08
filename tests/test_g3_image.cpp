@@ -414,8 +414,6 @@ void testAtlas()
         check(img && img->IsValid() && img->width == 8 * size, "the atlas image is eight cells wide");
         if (!img) continue;
         check(!atlas.ready(), "an atlas without a texture is not ready");
-            int used = 0;
-        const int drawnByTheAtlas = static_cast<int>(IconId::Magnet); // the later icons are vector paths of the painter, this old path never had them
         const int count = static_cast<int>(IconId::COUNT) - 1;
         for (int i = 0; i < count; ++i)
         {
@@ -424,10 +422,9 @@ void testAtlas()
             for (int y = 0; y < size && !any; ++y)
                 for (int x = 0; x < size && !any; ++x)
                     if (img->GetPixelColor(static_cast<u32>(ox + x), static_cast<u32>(oy + y)).a != 0) any = true;
-            if (any) ++used;
-            else if (size >= 16 && i < drawnByTheAtlas) check(false, "an icon of the atlas draws nothing in its cell");
+            if (size >= 16 || i >= static_cast<int>(IconId::MarkIn) - 1)
+                check(any, "the icon is rasterized inside its cell");
         }
-        if (size >= 16) check(used >= drawnByTheAtlas, "every icon the atlas draws has something in its cell");
         atlas.setTexture(TextureHandle{7}, img->width, img->height);
         check(atlas.ready() && atlas.textureWidth() == img->width && atlas.textureHeight() == img->height, "setTexture is what the atlas reports");
         check(atlas.texture().value == 7 && atlas.cellSize() == size, "the texture handle and the cell size");

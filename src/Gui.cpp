@@ -1392,6 +1392,8 @@ void Context::setEnabled(bool enabled)
     activeWidget_ = InvalidWidgetId;
     hotWidget_ = InvalidWidgetId;
     focusedWidget_ = InvalidWidgetId;
+    textInputWidget_ = InvalidWidgetId;
+    preEdit_.clear();
     activeModal_ = InvalidWidgetId;
 }
 
@@ -1518,6 +1520,7 @@ void Context::beginFrame(const FrameInfo& frame)
     textFieldHadKeyboard_ = wantsTextInput_;
     wantsKeyboard_ = false;
     wantsTextInput_ = false;
+    textInputRect_ = {};
     backspacePressed_ = false;
     enterPressed_ = false;
     homePressed_ = false;
@@ -1676,6 +1679,7 @@ const DrawData& Context::endFrame()
         dragDrop_ = DragDropState();
     }
     advanceFocus();
+    if (!wantsTextInput_ || focusedWidget_ != textInputWidget_) preEdit_.clear();
 
     clearStyleStacks();
 
@@ -6712,10 +6716,14 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     bool changed = false;
     if (focused)
     {
-        if (textInputWidget_ != id) textCursor_ = value.size();
+        if (textInputWidget_ != id)
+        {
+            textCursor_ = value.size();
+            preEdit_.clear();
+        }
         textInputWidget_ = id;
         wantsKeyboard_ = true;
-        wantsTextInput_ = true;
+        wantsTextInput_ = (flags & InputTextFlags::ReadOnly) == 0u;
         changed = editTextBuffer(value, textCursor_, false, flags);
     }
     // O Enter de um campo que o devolve é consumido aqui: quem escreveu espera pelo
@@ -6766,7 +6774,7 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
         if (drawnCaret > masked.size()) drawnCaret = masked.size();
     }
     const String& plain = masked.size() > 0u ? masked : value;
-    const bool composing = focused && preEdit_.size() != 0u;
+    const bool composing = focused && wantsTextInput_ && preEdit_.size() != 0u;
     String composed;
     if (composing)
     {
@@ -6810,6 +6818,8 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     if (focused)
     {
         const float caretX = textPosition.x + caretWidth + 1.0f;
+        if (wantsTextInput_)
+            textInputRect_ = Rect(caretX, rect.y + 5.0f, 1.0f, rect.height > 10.0f ? rect.height - 10.0f : 1.0f);
         drawList->addRectFilled(
                 Rect(caretX, rect.y + 5.0f, 1.0f, rect.height > 10.0f ? rect.height - 10.0f : 0.0f),
                 theme_.buttonText, textClip);
@@ -6919,7 +6929,11 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     bool changed = false;
     if (focused)
     {
-        if (textInputWidget_ != id) textCursor_ = value.size();
+        if (textInputWidget_ != id)
+        {
+            textCursor_ = value.size();
+            preEdit_.clear();
+        }
         textInputWidget_ = id;
         wantsKeyboard_ = true;
         wantsTextInput_ = true;
@@ -6965,10 +6979,17 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     drawFrame(*drawList, rect, background,
             focused ? theme_.focusColor : (hovered ? theme_.inputBorderHover : theme_.inputBorder),
             theme_.borderRadius, clip);
-    drawText(*drawList, theme_.font, value,
-            Vec2(textArea.x + padding,
-                    textArea.y + padding - static_cast<float>(*scroll) * lineHeight),
-            theme_.fontSize, theme_.buttonText, textClip);
+    String composed;
+    const bool composing = focused && !preEdit_.empty();
+    if (composing)
+    {
+        composed.append(value.data(), textCursor_);
+        composed.append(preEdit_.data(), preEdit_.size());
+        composed.append(value.data() + textCursor_, value.size() - textCursor_);
+    }
+    const Vec2 textPosition(textArea.x + padding, textArea.y + padding - static_cast<float>(*scroll) * lineHeight);
+    drawText(*drawList, theme_.font, composing ? StringView(composed) : StringView(value),
+            textPosition, theme_.fontSize, theme_.buttonText, textClip);
     if (hasScrollbar)
     {
         drawList->addRectFilled(scrollbar, theme_.sliderBackground, clip);
@@ -6988,9 +7009,17 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
         }
         const StringView linePrefix(value.data() + lineStart, textCursor_ - lineStart);
         const TextMetrics prefixMetrics = measureText(theme_.font, linePrefix, theme_.fontSize);
-        const float caretX = textArea.x + padding + prefixMetrics.width;
+        float caretX = textPosition.x + prefixMetrics.width;
         const float caretY = textArea.y + padding +
                              (static_cast<float>(line) - static_cast<float>(*scroll)) * lineHeight;
+        if (composing)
+        {
+            const float width = measureText(theme_.font, StringView(preEdit_), theme_.fontSize).width;
+            drawList->addRectFilled(Rect(caretX, caretY + lineHeight - 1.0f, width, 1.0f), theme_.buttonText, textClip);
+            caretX += measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), theme_.fontSize).width;
+        }
+        textInputRect_ = Rect(clamp(caretX, textClip.x, textClip.right()),
+                clamp(caretY, textClip.y, textClip.bottom()), 1.0f, lineHeight);
         if (caretY >= textArea.y + padding && caretY < textArea.y + textArea.height - padding)
             drawList->addRectFilled(Rect(caretX, caretY, 1.0f, theme_.fontSize), theme_.buttonText,
                     textClip);
@@ -12491,6 +12520,7 @@ void Context::consumeEvents()
                     openSubMenu_ = InvalidWidgetId;
                     focusedWidget_ = InvalidWidgetId;
                     textInputWidget_ = InvalidWidgetId;
+                    preEdit_.clear();
                 }
                 else if (event.control && event.key == KeyCode::C)
                     copyRequested_ = true;
@@ -12513,8 +12543,14 @@ void Context::consumeEvents()
                 }
                 break;
             case EventType::TextEditing:
-                preEdit_ = String(event.text, event.textLength);
-                preEditCursor_ = event.editCursor;
+                if (textInputWidget_ != InvalidWidgetId && textInputWidget_ == focusedWidget_)
+                {
+                    preEdit_ = String(event.text, event.textLength);
+                    preEditCursor_ = event.editCursor < event.textLength ? event.editCursor : event.textLength;
+                    while (preEditCursor_ > 0u && preEditCursor_ < event.textLength &&
+                            (static_cast<unsigned char>(event.text[preEditCursor_]) & 0xC0) == 0x80)
+                        --preEditCursor_;
+                }
                 break;
             case EventType::FocusLost:
                 pointer_.down[0] = false;
