@@ -76,6 +76,7 @@ CodeEditor::CodeEditor()
 
     // Install line filter so TextEdit skips folded (hidden) lines
     lineFilterCb_ = [this](int line) -> bool { return !isLineHidden(line); };
+    initLanguage();
 }
 
 void CodeEditor::registerLanguage(const SyntaxLanguage& language)
@@ -85,6 +86,7 @@ void CodeEditor::registerLanguage(const SyntaxLanguage& language)
 
 CodeEditor::~CodeEditor()
 {
+    finishLanguage();
     delete highlighter_;
 }
 
@@ -149,7 +151,8 @@ void CodeEditor::installSyntaxCallback()
                     lineStates_.resize(lineIndex + 1, 0);
                 lineStates_[lineIndex] = e.state;
 
-                if (!e.converted || e.light != light || e.colorVersion != highlighter_->colorVersion())
+                const int depth = bracketColors_ ? bracketDepthAt(lineIndex) : -1;
+                if (!e.converted || e.light != light || e.colorVersion != highlighter_->colorVersion() || e.bracketDepth != depth)
                 {
                     // Convert Span → ColorSpan. The highlighter counts bytes (see
                     // syntax::Span) while TextEdit slices lines by code point, so a line with
@@ -161,11 +164,30 @@ void CodeEditor::installSyntaxCallback()
                                 utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
                         const int end = static_cast<int>(
                                 utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
+                        if (depth >= 0 && (sp.type == SyntaxHighlighter::TokenType::Bracket || sp.type == SyntaxHighlighter::TokenType::MatchedBracket))
+                        {
+                            // A colour per depth, one span per bracket.
+                            const EditorColors& ec = Theme::instance().editor;
+                            const Color byDepth[3] = { ec.bracket1, ec.bracket2, ec.bracket3 };
+                            int d = depth;
+                            for (int b = sp.startCol; b < sp.endCol && b < static_cast<int>(lineText.size()); ++b)
+                            {
+                                const char c = lineText[static_cast<size_t>(b)];
+                                const bool open = c == '(' || c == '[' || c == '{';
+                                const bool close = c == ')' || c == ']' || c == '}';
+                                if (close && d > 0) --d;
+                                const int col = static_cast<int>(utf8Length(lineText.substr(0, static_cast<size_t>(b))));
+                                e.colorSpans.push_back({ col, col + 1, (open || close) ? byDepth[d % 3] : highlighter_->colorFor(sp.type, light) });
+                                if (open) ++d;
+                            }
+                            continue;
+                        }
                         e.colorSpans.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
                     }
                     e.converted = true;
                     e.light = light;
                     e.colorVersion = highlighter_->colorVersion();
+                    e.bracketDepth = depth;
                 }
                 return &e.colorSpans;
             });
@@ -285,6 +307,10 @@ void CodeEditor::rebuildFoldRanges()
 void CodeEditor::onLinesChanged(int line, int removed, int inserted)
 {
     hiddenDirty_ = true;
+    ++docVersion_;
+    moveDiagnostics(line, removed, inserted);
+    if (line < depthValid_) depthValid_ = line;
+    if (removed != inserted) autoClosed_.clear();
     // Breakpoints after the change move with it; one inside stays on its line,
     // or goes with the lines when they all went.
     for (std::size_t i = 0; i < breakpoints_.size();)
@@ -1163,8 +1189,15 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
     const int firstLine = lineAtVisualRow(std::max(0, static_cast<int>(scrollY_ / lh) - 1));
     const int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
 
-    // Sort ranges by startLine for consistent depth colouring
-    int depth = 0;
+    // The innermost block the cursor is in draws its line stronger.
+    int active = -1;
+    for (int ri = 0; ri < static_cast<int>(foldRanges_.size()); ri++)
+    {
+        const FoldRange& fr = foldRanges_[ri];
+        if (!fr.collapsed && fr.startLine < cursor_.line && fr.endLine >= cursor_.line &&
+                (active < 0 || fr.startLine > foldRanges_[active].startLine))
+            active = ri;
+    }
     for (int ri = 0; ri < static_cast<int>(foldRanges_.size()); ri++)
     {
         auto& fr = foldRanges_[ri];
@@ -1204,6 +1237,11 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
         float x = textX + pad + indent * charW - scrollX_ + charW * 0.5f;
 
         // Vertical scope line
+        if (ri == active)
+        {
+            ctx.line.SetColor(Theme::instance().editor.scopeActive);
+            ctx.line.Line2D(x + 1.0f, cy1, x + 1.0f, cy2);
+        }
         ctx.line.Line2D(x, cy1, x, cy2);
     }
 
@@ -1758,6 +1796,21 @@ void CodeEditor::paint(PaintContext& ctx)
     updateWrap(ctx);
     const Rect textRect = { abs.x + gutterW_, abs.y, std::max(0.0f, abs.w - gutterW_), abs.h };
 
+    // The service hears of the edits once a frame; a delayed popup opens when due.
+    if (client_ && notifiedVersion_ != docVersion_)
+    {
+        notifiedVersion_ = docVersion_;
+        service().documentChanged(languageClient());
+    }
+    if (completionDueAt_ >= 0.0)
+    {
+        WidgetApp& app = WidgetApp::instance();
+        if (app.clockSeconds() >= completionDueAt_) startCompletion(false, "");
+        else app.requestFrameIn(static_cast<float>(completionDueAt_ - app.clockSeconds()) + 0.001f);
+    }
+    if (snippetActive() && !snippetContains(cursor_)) endSnippet();
+    updateSticky();
+
     paintCurrentLineHighlight(ctx, abs);
     ctx.pushClip(textRect);
     paintIndentGuides(ctx, abs);
@@ -1776,9 +1829,28 @@ void CodeEditor::paint(PaintContext& ctx)
     paintExtraCursors(ctx, abs);
     paintWhitespace(ctx, abs);
     paintBracketMatch(ctx, abs);
+    if (snippetActive())
+    {
+        // The fields still to visit, outlined.
+        const Theme& th = Theme::instance();
+        const float lh = lineHeight();
+        ctx.line.SetColor(th.borderColor);
+        for (const SnippetField& f: snippetFields_)
+        {
+            if (f.number == 0 || f.start.line != f.end.line || isLineHidden(f.start.line)) continue;
+            const float y = abs.y + th.textEditPadding + logicalToVisualRow(f.start.line) * lh - scrollY_;
+            const float x0 = abs.x + gutterW_ + th.textEditPadding + colToPixelX(f.start.line, f.start.col) - scrollX_;
+            const float x1 = abs.x + gutterW_ + th.textEditPadding + colToPixelX(f.end.line, f.end.col) - scrollX_;
+            ctx.line.Rectangle(x0 - 1.0f, y, x1 - x0 + 2.0f, lh, false);
+        }
+    }
+    paintCtrlUnderline(ctx, abs);
     ctx.popClip();
+    paintDiagnostics(ctx, abs);
     paintFoldGutter(ctx, abs);
     paintBreakpoints(ctx, abs);
+    paintSticky(ctx, abs);
+    paintDiagnosticMarks(ctx, abs);
 
     // Restore default scale for other widgets
     ctx.font.scale = 1.0f;
@@ -1789,6 +1861,13 @@ void CodeEditor::paint(PaintContext& ctx)
         rect_.w += mmW;
         Rect fullAbs = absoluteRect();
         paintMinimap(ctx, fullAbs);
+        // The diagnostics at the minimap's edge too.
+        for (const DiagMark& m: diagMarks_)
+        {
+            ctx.fill.SetColor(m.severity == Severity::Error ? Theme::instance().editor.diagError
+                              : m.severity == Severity::Warning ? Theme::instance().editor.diagWarning : Theme::instance().editor.diagInfo);
+            ctx.fill.Rectangle(fullAbs.x + fullAbs.w - 3.0f, fullAbs.y + m.y, 3.0f, 2.0f, true);
+        }
     }
     if (pendingRevealLine_ >= 0 && lineHeight() > 0.0f)
     {
@@ -1814,6 +1893,9 @@ void CodeEditor::paint(PaintContext& ctx)
     if (completionVisible_) paintCompletion(ctx, abs);
     updateHover();
     if (hoverVisible_) paintHover(ctx, abs);
+    if (peekVisible_) paintPeek(ctx, abs);
+    if (referencesVisible_) paintReferences(ctx, abs);
+    if (renameActive_) paintRename(ctx, abs);
     ctx.font.scale = 1.0f;
     if (bar_ != Bar::None) paintBar(ctx, abs);
     if (overrideFont_) ctx.popFont();
@@ -2243,21 +2325,53 @@ void CodeEditor::onMousePress(MouseEvent& e)
     WidgetApp::DeletionHold hold; // (see WidgetApp::DeletionHold)
     if (!isEnabledInTree()) return;
     dismissHover();
-    if (completionVisible_)
+    cancelRename();
+    closePeek();
+    if (referencesVisible_)
     {
-        if (completionRect_.contains(e.x, e.y) && completionRowHeight_ > 0.0f)
+        if (referencesRect_.contains(e.x, e.y))
         {
-            const int row = static_cast<int>((e.y - completionRect_.y - 4.0f) / completionRowHeight_);
-            const int index = completionFirstShown_ + row;
-            if (index >= 0 && index < static_cast<int>(completionItems_.size()))
+            const float lh = lineHeight();
+            const int row = lh > 0.0f ? static_cast<int>((e.y - referencesRect_.y - 4.0f) / lh) - 1 : -1;
+            const int index = referenceFirst_ + row;
+            if (row >= 0 && index < static_cast<int>(references_.size()))
             {
-                completionSelected_ = index;
-                acceptCompletion();
+                const syntax::Location loc = references_[static_cast<size_t>(index)];
+                closeReferences();
+                showLocation(loc);
             }
             e.consumed = true;
             return;
         }
+        closeReferences();
+    }
+    if (completionVisible_)
+    {
+        if (completionMouse(e)) return;
         closeCompletion();
+    }
+    // A click on a sticky line goes to it.
+    if (e.button == 0 && !stickyLines_.empty() && e.localY < stickyHeight_ && e.localX >= gutterW_ &&
+            e.localX < rect_.w - minimapEffectiveWidth() - barW_)
+    {
+        const int row = static_cast<int>(e.localY / lineHeight());
+        if (row >= 0 && row < static_cast<int>(stickyLines_.size()))
+        {
+            reveal(stickyLines_[static_cast<size_t>(row)], 0);
+            e.consumed = true;
+            return;
+        }
+    }
+    // Ctrl+click: the definition of the word under the pointer.
+    if (e.button == 0 && e.ctrl && !e.alt && !e.shift && e.localX >= gutterW_)
+    {
+        const TextPos at = hitTestMouse(e.localX, e.localY);
+        if (requestDefinition(false, at.line, at.col))
+        {
+            ctrlHover_ = false;
+            e.consumed = true;
+            return;
+        }
     }
     if (e.button != 0 && textclip::onMouse(*this, e)) return; // the right button: the menu; the middle one: paste at the click
     // Check minimap click — use full rect (before width shrink)
@@ -2364,9 +2478,11 @@ void CodeEditor::onMousePress(MouseEvent& e)
         }
     }
 
-    // Alt+Click = add extra cursor
+    // Alt+Click = add extra cursor; Alt+drag a column selection
     if (e.alt)
     {
+        columnDrag_ = e.button == 0;
+        columnAnchor_ = hitTestMouse(e.localX, e.localY);
         // Use hitTest logic: compute line/col from click position
         Rect abs = absoluteRect();
         float localX = e.x - abs.x;
@@ -2414,6 +2530,7 @@ void CodeEditor::onMousePress(MouseEvent& e)
 
 void CodeEditor::onMouseRelease(MouseEvent& e)
 {
+    columnDrag_ = false;
     if (minimapDrag_)
     {
         minimapDrag_ = false;
@@ -2461,12 +2578,43 @@ void CodeEditor::onMouseMove(MouseEvent& e)
         e.consumed = true;
         return;
     }
+    if (columnDrag_)
+    {
+        const TextPos head = hitTestMouse(e.localX, e.localY);
+        if (head != columnAnchor_) setColumnSelection(columnAnchor_, head);
+        e.consumed = true;
+        return;
+    }
+    // Ctrl held: the word under the pointer is underlined, a link to its definition.
+    {
+        bool over = false;
+        if (e.ctrl && e.localX >= gutterW_)
+        {
+            const TextPos at = hitTestMouse(e.localX, e.localY);
+            HoverContext h;
+            if (hoverContextAt(at.line, at.col, h))
+            {
+                over = true;
+                if (!ctrlHover_ || ctrlLine_ != h.line || ctrlStart_ != h.wordStart)
+                {
+                    ctrlLine_ = h.line;
+                    ctrlStart_ = h.wordStart;
+                    ctrlEnd_ = h.wordEnd;
+                    markDirty();
+                }
+            }
+        }
+        if (ctrlHover_ != over) markDirty();
+        ctrlHover_ = over;
+    }
     TextEdit::onMouseMove(e);
     trackHover(e);
 }
 
 void CodeEditor::onMouseLeave()
 {
+    if (ctrlHover_) markDirty();
+    ctrlHover_ = false;
     dismissHover();
     TextEdit::onMouseLeave();
 }
@@ -3161,9 +3309,15 @@ bool CodeEditor::gotoSymbol(ig::StringView name)
 
 void CodeEditor::setText(const String& text)
 {
+    endSnippet();
+    closePeek();
+    closeReferences();
+    cancelRename();
     TextEdit::setText(text);
     symbolsDirty_ = true;
+    depthValid_ = 0;
     closeCompletion();
+    if (!diagnostics_.empty()) clearDiagnostics();
 }
 
 void CodeEditor::reveal(int line, int col)
@@ -3183,242 +3337,6 @@ void CodeEditor::reveal(int line, int col)
     markDirty();
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-//  Completion
-// ═════════════════════════════════════════════════════════════════════════════
-
-namespace
-{
-
-constexpr int kCompletionRows = 10;
-
-bool completionIdentChar(char c)
-{
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
-bool startsWith(const ig::retained::String& word, const ig::retained::String& prefix)
-{
-    return word.size() >= prefix.size() && std::strncmp(word.c_str(), prefix.c_str(), prefix.size()) == 0;
-}
-
-} // namespace
-
-void CodeEditor::setAutocompleteEnabled(bool on)
-{
-    autocomplete_ = on;
-    if (!on) closeCompletion();
-}
-
-void CodeEditor::setCompletionProvider(CompletionProvider provider)
-{
-    completionProvider_ = std::move(provider);
-}
-
-bool CodeEditor::completionContextAtCursor(CompletionContext& out) const
-{
-    if (cursor_.line < 0 || cursor_.line >= lineCount()) return false;
-    const String& text = lineAt(cursor_.line);
-    // Only what is before the cursor matters: the word ends there.
-    const size_t end = utf8ByteOffset(text, cursor_.col);
-    size_t start = end;
-    while (start > 0 && completionIdentChar(text[start - 1])) --start;
-    out.line = cursor_.line;
-    out.prefix = String(text.c_str() + start, end - start);
-    // The identifier is ASCII: its column differs from its byte only by what
-    // precedes it on the line.
-    int cols = 0;
-    for (size_t i = 0; i < start; ++i)
-        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) ++cols;
-    out.wordStart = cols;
-    out.wordEnd = cursor_.col;
-    out.receiver.clear();
-    if (start > 0 && text[start - 1] == '.')
-    {
-        // The dotted name before the dot: "self.display" in "self.display.te".
-        size_t r = start - 1;
-        while (r > 0 && (completionIdentChar(text[r - 1]) || text[r - 1] == '.')) --r;
-        out.receiver = String(text.c_str() + r, start - 1 - r);
-        if (out.receiver.empty()) return false;
-    }
-    return true;
-}
-
-// The language's words and the words of the text itself, the way the
-// immediate-mode editor offers them; after a dot only the text's words.
-void CodeEditor::builtinCompletionItems(const CompletionContext& ctx, ct::Vector<CompletionItem>& items) const
-{
-    ct::HashSet<String> seen;
-    for (const CompletionItem& item: items) seen.insert(item.text);
-    ct::Vector<CompletionItem> found;
-    auto add = [&](const String& word, const char* detail)
-    {
-        if (word.size() <= ctx.prefix.size() || !startsWith(word, ctx.prefix) || seen.contains(word)) return;
-        seen.insert(word);
-        CompletionItem item;
-        item.text = word;
-        item.detail = detail;
-        found.push_back(item);
-    };
-    if (highlighter_ && ctx.receiver.empty())
-    {
-        for (const String& w: highlighter_->keywordSet()) add(w, "keyword");
-        for (const String& w: highlighter_->typeSet()) add(w, "type");
-        for (const String& w: highlighter_->constantSet()) add(w, "constant");
-    }
-    const size_t languageWords = found.size();
-    const int lc = lineCount();
-    for (int i = 0; i < lc && found.size() < 200; ++i)
-    {
-        const String& text = lineAt(i);
-        const int n = static_cast<int>(text.size());
-        int j = 0;
-        while (j < n)
-        {
-            const char c = text[static_cast<size_t>(j)];
-            if (!completionIdentChar(c) || (c >= '0' && c <= '9'))
-            {
-                ++j;
-                continue;
-            }
-            const int wordStart = j;
-            while (j < n && completionIdentChar(text[static_cast<size_t>(j)])) ++j;
-            if (j - wordStart < 3) continue;
-            // Not the word being typed itself.
-            if (i == ctx.line && wordStart == static_cast<int>(utf8ByteOffset(text, ctx.wordStart))) continue;
-            add(text.substr(static_cast<size_t>(wordStart), static_cast<size_t>(j - wordStart)), "");
-        }
-    }
-    auto byText = [](const CompletionItem& a, const CompletionItem& b) { return a.text < b.text; };
-    if (languageWords > 1) ct::sort(found.begin(), found.begin() + languageWords, byText);
-    if (found.size() > languageWords + 1) ct::sort(found.begin() + languageWords, found.end(), byText);
-    for (CompletionItem& item: found) items.push_back(std::move(item));
-}
-
-void CodeEditor::updateCompletion(bool requested)
-{
-    const bool wasVisible = completionVisible_;
-    const bool keepRequested = wasVisible && completionContext_.requested;
-    CompletionContext ctx;
-    if (!autocomplete_ || readOnly_ || !completionContextAtCursor(ctx))
-    {
-        closeCompletion();
-        return;
-    }
-    ctx.requested = requested || keepRequested;
-    // Unasked, a popup needs a couple of letters, or a dot before them.
-    if (!ctx.requested && ctx.prefix.size() < 2 && ctx.receiver.empty())
-    {
-        closeCompletion();
-        return;
-    }
-    ct::Vector<CompletionItem> items;
-    if (completionProvider_)
-    {
-        // The host gives everything it knows for the context; what the
-        // prefix rules out goes here, so a provider needs no filtering.
-        ct::Vector<CompletionItem> offered;
-        completionProvider_(ctx, offered);
-        for (CompletionItem& item: offered)
-            if (startsWith(item.text, ctx.prefix) && item.text.size() > ctx.prefix.size()) items.push_back(std::move(item));
-    }
-    if (builtinCompletions_) builtinCompletionItems(ctx, items);
-    if (items.empty())
-    {
-        closeCompletion();
-        return;
-    }
-    // The highlighted item stays while the prefix grows, if it is still offered.
-    int keep = 0;
-    if (wasVisible && completionSelected_ >= 0 && completionSelected_ < static_cast<int>(completionItems_.size()))
-        for (size_t i = 0; i < items.size(); ++i)
-            if (items[i].text == completionItems_[static_cast<size_t>(completionSelected_)].text) keep = static_cast<int>(i);
-    completionItems_ = std::move(items);
-    completionContext_ = ctx;
-    completionSelected_ = keep;
-    completionFirstShown_ = std::max(0, std::min(completionFirstShown_, completionSelected_));
-    if (completionSelected_ >= completionFirstShown_ + kCompletionRows)
-        completionFirstShown_ = completionSelected_ - kCompletionRows + 1;
-    if (!wasVisible) completionNavigated_ = false;
-    completionVisible_ = true;
-    markDirty();
-}
-
-void CodeEditor::requestCompletion()
-{
-    updateCompletion(true);
-}
-
-void CodeEditor::closeCompletion()
-{
-    if (!completionVisible_) return;
-    completionVisible_ = false;
-    completionNavigated_ = false;
-    completionItems_.clear();
-    completionSelected_ = 0;
-    completionFirstShown_ = 0;
-    markDirty();
-}
-
-void CodeEditor::typeText(const char* text)
-{
-    // A KeyEvent carries at most 31 bytes: a longer insertion goes in pieces,
-    // each through the editor's own input path (undo, extra cursors).
-    const size_t n = std::strlen(text);
-    size_t at = 0;
-    while (at < n)
-    {
-        KeyEvent e;
-        const size_t chunk = std::min<size_t>(n - at, sizeof(e.text) - 1);
-        std::memcpy(e.text, text + at, chunk);
-        e.text[chunk] = '\0';
-        handleTextInput(e);
-        at += chunk;
-    }
-}
-
-bool CodeEditor::acceptCompletion()
-{
-    if (!completionVisible_ || completionSelected_ < 0 || completionSelected_ >= static_cast<int>(completionItems_.size()))
-        return false;
-    const String text = completionItems_[static_cast<size_t>(completionSelected_)].text;
-    const CompletionContext ctx = completionContext_;
-    closeCompletion();
-    // The cursor is at the end of the prefix: type what is missing. A choice
-    // that does not extend the prefix (another case) replaces it whole.
-    if (startsWith(text, ctx.prefix))
-        typeText(text.c_str() + ctx.prefix.size());
-    else
-    {
-        setSelection({ ctx.line, ctx.wordStart }, { ctx.line, ctx.wordEnd });
-        typeText(text.c_str());
-    }
-    markDirty();
-    return true;
-}
-
-void CodeEditor::onTextInput(KeyEvent& e)
-{
-    WidgetApp::DeletionHold hold;
-    dismissHover();
-    if (bar_ != Bar::None && !e.ctrl && !e.alt)
-    {
-        clearPreEdit();
-        barInput(e.text);
-        e.consumed = true;
-        return;
-    }
-    handleTextInput(e);
-    if (!autocomplete_ || readOnly_ || !e.text[0]) return;
-    const char c = e.text[0];
-    if (c == '.')
-        updateCompletion(true);
-    else if (completionIdentChar(c) && !e.text[1])
-        updateCompletion(false);
-    else
-        closeCompletion();
-}
-
 void CodeEditor::onPreEdit(const String& text, int cursor)
 {
     if (bar_ != Bar::None)
@@ -3428,185 +3346,4 @@ void CodeEditor::onPreEdit(const String& text, int cursor)
     else TextEdit::onPreEdit(text, cursor);
 }
 
-void CodeEditor::onKeyPress(KeyEvent& e)
-{
-    WidgetApp::DeletionHold hold;
-    namespace Key = ig::retained::Key;
-    dismissHover();
-    if (bar_ != Bar::None && barKey(e)) return;
-    if (e.key == Key::Escape && sigVisible_ && !completionVisible_ && extraCursors_.empty())
-    {
-        dismissSignature();
-        e.consumed = true;
-        return;
-    }
-    if (autocomplete_ && e.ctrl && !e.alt && e.key == Key::Space)
-    {
-        requestCompletion();
-        e.consumed = true;
-        return;
-    }
-    // ── The editor's own keys, before the inherited handling ─────────────
-    if (e.ctrl && !e.alt)
-    {
-        bool handled = true;
-        switch (e.key)
-        {
-            case Key::Z: if (e.shift) redo(); else undo(); break;
-            case Key::Y: redo(); break;
-            case Key::F: if (e.shift) formatDocument(); else showBar(Bar::Find); break;
-            case Key::H: showBar(Bar::Replace); break;
-            case Key::G: showBar(Bar::GotoLine); break;
-            case Key::O: if (e.shift) showBar(Bar::GotoSymbol); else handled = false; break;
-            case Key::L: if (e.shift) handled = false; else selectLine(); break;
-            case Key::J: joinLines(); break;
-            case Key::M: jumpToMatchingBracket(e.shift); break;
-            case Key::B: gotoDefinition(); break;
-            case Key::U: transformSelection(e.shift); break;
-            case Key::F2: toggleBookmark(); break;
-            default: handled = false; break;
-        }
-        if (handled)
-        {
-            e.consumed = true;
-            return;
-        }
-    }
-    if (e.ctrl && e.alt && !e.shift && (e.key == Key::Up || e.key == Key::Down))
-    {
-        if (e.key == Key::Up) addCursorAbove(); else addCursorBelow();
-        e.consumed = true;
-        return;
-    }
-    if (e.alt && !e.ctrl && !e.shift && (e.key == Key::Left || e.key == Key::Right))
-    {
-        if (e.key == Key::Left) jumpBack(); else jumpForward();
-        e.consumed = true;
-        return;
-    }
-    if (e.key == Key::F2 && !e.ctrl && !e.alt)
-    {
-        if (e.shift) previousBookmark(); else nextBookmark();
-        e.consumed = true;
-        return;
-    }
-    if (e.key == Key::F3 && !e.ctrl && !e.alt && !searchTerm_.empty())
-    {
-        if (e.shift) findPrev(searchTerm_, searchCaseSensitive_, searchWholeWord_, searchIsRegex_);
-        else findNext(searchTerm_, searchCaseSensitive_, searchWholeWord_, searchIsRegex_);
-        e.consumed = true;
-        return;
-    }
-    if (e.key == Key::Tab && !e.ctrl && !e.alt && !readOnly_)
-    {
-        if (e.shift)
-        {
-            unindent();
-            e.consumed = true;
-            return;
-        }
-        if (hasSelection() && selectionStart().line != selectionEnd().line)
-        {
-            indentSelection();
-            e.consumed = true;
-            return;
-        }
-    }
-    if (completionVisible_)
-    {
-        const int count = static_cast<int>(completionItems_.size());
-        switch (e.key)
-        {
-            case ig::retained::Key::Up:
-                completionSelected_ = completionSelected_ > 0 ? completionSelected_ - 1 : count - 1;
-                completionNavigated_ = true;
-                e.consumed = true;
-                break;
-            case ig::retained::Key::Down:
-                completionSelected_ = (completionSelected_ + 1) % count;
-                completionNavigated_ = true;
-                e.consumed = true;
-                break;
-            case ig::retained::Key::PageUp:
-                completionSelected_ = std::max(0, completionSelected_ - kCompletionRows);
-                completionNavigated_ = true;
-                e.consumed = true;
-                break;
-            case ig::retained::Key::PageDown:
-                completionSelected_ = std::min(count - 1, completionSelected_ + kCompletionRows);
-                completionNavigated_ = true;
-                e.consumed = true;
-                break;
-            case ig::retained::Key::Escape:
-                closeCompletion();
-                e.consumed = true;
-                return;
-            case ig::retained::Key::Tab:
-                acceptCompletion();
-                e.consumed = true;
-                return;
-            case ig::retained::Key::Return:
-            case ig::retained::Key::KPEnter:
-                // A popup nobody asked for must not take the Return meant as a
-                // newline until it was browsed.
-                if (completionNavigated_ || completionContext_.requested)
-                {
-                    acceptCompletion();
-                    e.consumed = true;
-                    return;
-                }
-                closeCompletion();
-                break;
-            case ig::retained::Key::Backspace:
-                handleKeyPress(e);
-                updateCompletion(false);
-                return;
-            case ig::retained::Key::Left:
-            case ig::retained::Key::Right:
-            case ig::retained::Key::Home:
-            case ig::retained::Key::End:
-                closeCompletion();
-                break;
-            default:
-                break;
-        }
-        if (e.consumed)
-        {
-            if (completionSelected_ < completionFirstShown_) completionFirstShown_ = completionSelected_;
-            if (completionSelected_ >= completionFirstShown_ + kCompletionRows)
-                completionFirstShown_ = completionSelected_ - kCompletionRows + 1;
-            markDirty();
-            return;
-        }
-    }
-    handleKeyPress(e);
-}
 
-void CodeEditor::paintCompletion(PaintContext& ctx, const Rect& abs)
-{
-    const float lh = lineHeight();
-    if (completionItems_.empty() || lh <= 0.0f || completionContext_.line >= lineCount()) return;
-    const Theme& t = Theme::instance();
-    const String& text = lineAt(completionContext_.line);
-    const String before(text.c_str(), utf8ByteOffset(text, completionContext_.wordStart));
-    ct::Vector<ListRow> rows;
-    rows.reserve(completionItems_.size());
-    for (const CompletionItem& item: completionItems_) rows.push_back({ item.text, item.detail });
-    const float lineY = abs.y + t.textEditPadding + logicalToVisualRow(completionContext_.line) * lh - scrollY_;
-    const float x = abs.x + gutterW_ + t.textEditPadding + ctx.font.GetTextWidth(before.c_str()) - scrollX_ - 6.0f;
-    paintList(ctx, abs, rows, completionSelected_, completionFirstShown_, x, lineY + lh + 2.0f, completionRect_, completionRowHeight_);
-    // The selected item's line of documentation, under the list.
-    const String& doc = completionItems_[static_cast<size_t>(completionSelected_)].doc;
-    if (doc.empty() || completionRect_.w <= 0.0f) return;
-    const float width = std::min(abs.w - 8.0f, std::max(completionRect_.w, ctx.font.GetTextWidth(doc.c_str()) + 16.0f));
-    const float docX = std::max(abs.x, std::min(completionRect_.x, abs.x + abs.w - width));
-    const float docY = completionRect_.y + completionRect_.h + 2.0f;
-    ctx.pushClip(abs);
-    ctx.fill.SetColor(t.menuBg);
-    ctx.fill.RoundedRectangle(docX, docY, width, lh + 6.0f, 4, 6, true);
-    ctx.line.SetColor(t.borderColor);
-    ctx.line.RoundedRectangle(docX, docY, width, lh + 6.0f, 4, 6, false);
-    ctx.font.SetColor(t.textDisabled);
-    ctx.font.Print(doc.c_str(), docX + 8.0f, docY + 3.0f + (lh - ctx.font.GetFontSize()) * 0.5f + ctx.font.GetAscender());
-    ctx.popClip();
-}

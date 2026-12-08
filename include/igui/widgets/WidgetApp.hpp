@@ -865,6 +865,9 @@ public:
     ///        from another thread (requestFrame(), requestFrameIn() and every widget call are for the thread that drives the window:
     ///        write the data first, then call this; the loop reads it on its next frame). Not before the first update() (the hook is
     ///        read there; the first frame is painted anyway), not after the application is destroyed.
+    /// @brief Runs @p fn on the thread that drives the window, at the start of the next update(), in the order posted. May be called
+    ///        from any thread (the loop is woken as by requestFrameFromAnyThread): how a worker hands a result to the widgets.
+    void post(ct::Function<void()> fn);
     void requestFrameFromAnyThread()
     {
         __atomic_store_n(&wakeFromThread_, 1, __ATOMIC_RELEASE);
@@ -984,6 +987,7 @@ private:
     Theme themeSeen_;
     bool themeSeenSet_ = false;
     bool watchTheme_ = true;
+    void runPosted();
     int wakeFromThread_ = 0; // set by requestFrameFromAnyThread, taken by update()
     void (*wakeLoop_)() = nullptr; // IO::wakeLoop as update() last saw it (an atomic: requestFrameFromAnyThread reads it from other threads)
     float idle_ = 0.0f;            // IO::idleSeconds of this update()

@@ -463,18 +463,6 @@ void CodeEditor::wordAtCursorInto(String& out, TextPos& start, TextPos& end) con
     if (b1 > b0) out.assign(text.data() + b0, b1 - b0);
 }
 
-bool CodeEditor::gotoDefinition()
-{
-    TextPos start, end;
-    const String word = wordAtCursor(start, end);
-    if (word.empty()) return false;
-    // "A.b" or "A::b": the last part names the method; the whole name first.
-    if (gotoSymbol(ig::StringView(word.data(), word.size()))) return true;
-    size_t cut = word.size();
-    while (cut > 0 && isWord(word[cut - 1])) --cut;
-    if (cut == 0 || cut == word.size()) return false;
-    return gotoSymbol(ig::StringView(word.data() + cut, word.size() - cut));
-}
 
 void CodeEditor::addCursorAbove()
 {
@@ -936,68 +924,26 @@ bool CodeEditor::callAtCursor(String& callee, int& openCol, int& parameter) cons
     return true;
 }
 
-void CodeEditor::updateSignature()
-{
-    String callee;
-    int openCol = 0, parameter = 0;
-    const bool wasVisible = sigVisible_;
-    sigVisible_ = false;
-    if (callAtCursor(callee, openCol, parameter))
-    {
-        if (sigDismissed_ && sigDismissedLine_ == cursor_.line && sigDismissedCol_ == openCol)
-        {
-            // Dismissed for this very call: it stays away.
-        }
-        else
-        {
-            sigDismissed_ = false;
-            String signature, doc;
-            bool found = signatureProvider_ && signatureProvider_(callee, signature, doc);
-            if (!found)
-            {
-                // The text's own functions and methods: the last part of the name.
-                size_t cut = callee.size();
-                while (cut > 0 && callee[cut - 1] != '.') --cut;
-                const String name = callee.substr(cut);
-                const ct::Vector<syntax::Symbol>& list = symbols();
-                for (size_t i = 0; i < list.size() && !found; ++i)
-                    if (list[i].name == name && !list[i].signature.empty() &&
-                            (list[i].kind == syntax::SymbolKind::Function || list[i].kind == syntax::SymbolKind::Method))
-                    {
-                        signature = name + list[i].signature;
-                        found = true;
-                    }
-            }
-            if (found)
-            {
-                sigVisible_ = true;
-                sigCallee_ = callee;
-                sigText_ = signature;
-                sigDoc_ = doc;
-                sigParam_ = parameter;
-                sigOpenCol_ = openCol;
-                sigLine_ = cursor_.line;
-            }
-        }
-    }
-    if (wasVisible != sigVisible_) markDirty();
-}
 
 void CodeEditor::paintSignature(PaintContext& ctx, const Rect& abs)
 {
     const float lh = lineHeight();
     if (lh <= 0.0f || sigLine_ < 0 || sigLine_ >= lineCount()) return;
     const Theme& t = Theme::instance();
+    // "1/3" before the label when there are overloads (Up / Down go through them).
+    char counter[24] = "";
+    if (signatureCount() > 1) snprintf(counter, sizeof counter, "%d/%d ", sigHelp_.active + 1, signatureCount());
+    const float counterW = counter[0] ? ctx.font.GetTextWidth(counter) + 4.0f : 0.0f;
     const float rows = sigDoc_.empty() ? 1.0f : 2.0f;
     const float height = rows * lh + 6.0f;
-    const float width = std::min(abs.w - 8.0f, std::max(ctx.font.GetTextWidth(sigText_.c_str()), ctx.font.GetTextWidth(sigDoc_.c_str())) + 16.0f);
+    const float width = fminf(abs.w - 8.0f, fmaxf(ctx.font.GetTextWidth(sigText_.c_str()) + counterW, ctx.font.GetTextWidth(sigDoc_.c_str())) + 16.0f);
     const String& line = lineAt(sigLine_);
     int col = 0;
     for (int i = 0; i < sigOpenCol_ && i < static_cast<int>(line.size()); ++i)
         if ((static_cast<unsigned char>(line[static_cast<size_t>(i)]) & 0xC0) != 0x80) ++col;
     const float lineY = abs.y + t.textEditPadding + logicalToVisualRow(sigLine_) * lh - scrollY_;
     float x = abs.x + gutterW_ + t.textEditPadding + colToPixelX(sigLine_, col) - scrollX_ - 6.0f;
-    x = std::max(abs.x, std::min(x, abs.x + abs.w - width));
+    x = fmaxf(abs.x, fminf(x, abs.x + abs.w - width));
     float y = lineY - height - 2.0f;
     if (y < abs.y) y = lineY + lh + 2.0f;
 
@@ -1007,42 +953,62 @@ void CodeEditor::paintSignature(PaintContext& ctx, const Rect& abs)
     ctx.line.SetColor(t.borderColor);
     ctx.line.RoundedRectangle(x, y, width, height, 4, 6, false);
     const float textY = y + 3.0f + (lh - ctx.font.GetFontSize()) * 0.5f + ctx.font.GetAscender(); // (the baseline)
-    // The active parameter: the n-th comma-separated piece inside the parens.
-    const size_t open = sigText_.find('(');
-    if (open != String::npos)
+    const float labelX = x + 8.0f + counterW;
+    if (counter[0])
     {
-        size_t start = open + 1, pos = start;
-        int index = 0, depth = 0;
-        size_t pieceStart = start, pieceEnd = String::npos;
-        for (; pos < sigText_.size(); ++pos)
+        ctx.font.SetColor(t.textDisabled);
+        ctx.font.Print(counter, x + 8.0f, textY);
+    }
+    // The active parameter: the service's range, or the n-th comma-separated piece inside the parens.
+    size_t pieceStart = 0, pieceEnd = String::npos;
+    const syntax::SignatureInfo* info = sigHelp_.signatures.empty() ? nullptr : &sigHelp_.signatures[static_cast<size_t>(sigHelp_.active)];
+    if (info && sigParam_ >= 0 && sigParam_ < static_cast<int>(info->parameters.size()) && info->label == sigText_)
+    {
+        pieceStart = static_cast<size_t>(info->parameters[static_cast<size_t>(sigParam_)].start);
+        pieceEnd = static_cast<size_t>(info->parameters[static_cast<size_t>(sigParam_)].end);
+    }
+    else
+    {
+        const size_t open = sigText_.find('(');
+        if (open != String::npos)
         {
-            const char c = sigText_[pos];
-            if (c == '(' || c == '[') ++depth;
-            else if ((c == ')' && depth == 0) || (c == ',' && depth == 0))
+            size_t pos = open + 1;
+            int index = 0, depth = 0;
+            pieceStart = open + 1;
+            for (; pos < sigText_.size(); ++pos)
             {
-                if (index == sigParam_)
+                const char c = sigText_[pos];
+                if (c == '(' || c == '[') ++depth;
+                else if ((c == ')' && depth == 0) || (c == ',' && depth == 0))
                 {
-                    pieceEnd = pos;
-                    break;
+                    if (index == sigParam_)
+                    {
+                        pieceEnd = pos;
+                        break;
+                    }
+                    ++index;
+                    pieceStart = pos + 1;
+                    while (pieceStart < sigText_.size() && sigText_[pieceStart] == ' ') ++pieceStart;
+                    if (c == ')') break;
                 }
-                ++index;
-                pieceStart = pos + 1;
-                while (pieceStart < sigText_.size() && sigText_[pieceStart] == ' ') ++pieceStart;
-                if (c == ')') break;
+                else if (c == ')' || c == ']') --depth;
             }
-            else if (c == ')' || c == ']') --depth;
-        }
-        if (pieceEnd != String::npos && pieceEnd > pieceStart)
-        {
-            const String before = sigText_.substr(0, pieceStart);
-            const String piece = sigText_.substr(pieceStart, pieceEnd - pieceStart);
-            const float px = x + 8.0f + ctx.font.GetTextWidth(before.c_str());
-            ctx.fill.SetColor(t.selectionColor);
-            ctx.fill.Rectangle(px - 1.0f, y + 3.0f, ctx.font.GetTextWidth(piece.c_str()) + 2.0f, lh, true);
         }
     }
     ctx.font.SetColor(t.textColor);
-    ctx.font.Print(sigText_.c_str(), x + 8.0f, textY);
+    ctx.font.Print(sigText_.c_str(), labelX, textY);
+    if (pieceEnd != String::npos && pieceEnd > pieceStart && pieceEnd <= sigText_.size())
+    {
+        const String before = sigText_.substr(0, pieceStart);
+        const String piece = sigText_.substr(pieceStart, pieceEnd - pieceStart);
+        const float px = labelX + ctx.font.GetTextWidth(before.c_str());
+        ctx.fill.SetColor(t.selectionColor);
+        ctx.fill.Rectangle(px - 1.0f, y + 3.0f, ctx.font.GetTextWidth(piece.c_str()) + 2.0f, lh, true);
+        // Bold: the piece drawn again a little to the right.
+        ctx.font.SetColor(t.textColor);
+        ctx.font.Print(piece.c_str(), px, textY);
+        ctx.font.Print(piece.c_str(), px + 0.6f, textY);
+    }
     if (!sigDoc_.empty())
     {
         ctx.font.SetColor(t.textDisabled);
@@ -1064,6 +1030,8 @@ void CodeEditor::setHoverProvider(HoverProvider provider)
 void CodeEditor::dismissHover()
 {
     const bool wasVisible = hoverVisible_;
+    if (pendingHover_ && client_) service().cancel(pendingHover_);
+    pendingHover_ = 0;
     hoverPending_ = false;
     hoverVisible_ = false;
     hoverTitle_.clear();
@@ -1102,7 +1070,7 @@ bool CodeEditor::hoverContextAt(int line, int col, HoverContext& out) const
 
 void CodeEditor::trackHover(MouseEvent& e)
 {
-    if (!hoverProvider_) return;
+    if (!hoverActive()) return;
     if (!isEnabledInTree() || completionVisible_ || bar_ != Bar::None || minimapDrag_ || dragging_ || wordWrap_)
     {
         dismissHover();
@@ -1138,7 +1106,7 @@ void CodeEditor::trackHover(MouseEvent& e)
 
 void CodeEditor::updateHover()
 {
-    if (!hoverProvider_) return;
+    if (!hoverActive()) return;
     if (hoverVisible_)
     {
         if (scrollX_ != hoverScrollX_ || scrollY_ != hoverScrollY_ || completionVisible_ || bar_ != Bar::None) dismissHover();
@@ -1158,32 +1126,33 @@ void CodeEditor::updateHover()
         return;
     }
     hoverPending_ = false;
-    String title, doc;
-    if (hoverContext_.line < lineCount() && hoverProvider_(hoverContext_, title, doc) && !(title.empty() && doc.empty()))
-    {
-        hoverTitle_ = title;
-        hoverDoc_ = doc;
-        hoverVisible_ = true;
-        hoverScrollX_ = scrollX_;
-        hoverScrollY_ = scrollY_;
-        markDirty();
-    }
+    if (hoverContext_.line < lineCount()) askHover();
+}
+
+// The diagnostics at the word first, then the service's answer.
+void CodeEditor::askHover()
+{
+    diagnosticHover(hoverContext_.line, hoverContext_.wordStart);
+    syntax::HoverRequest request;
+    request.receiver = hoverContext_.receiver;
+    request.word = hoverContext_.word;
+    request.line = hoverContext_.line;
+    request.wordStart = hoverContext_.wordStart;
+    request.wordEnd = hoverContext_.wordEnd;
+    if (pendingHover_) service().cancel(pendingHover_);
+    request.id = pendingHover_ = nextRequest_++;
+    request.version = docVersion_;
+    if (!service().hover(languageClient(), request) && pendingHover_ == request.id) pendingHover_ = 0;
 }
 
 bool CodeEditor::showHoverAt(int line, int col)
 {
     dismissHover();
     HoverContext ctx;
-    String title, doc;
-    if (!hoverProvider_ || !hoverContextAt(line, col, ctx) || !hoverProvider_(ctx, title, doc) || (title.empty() && doc.empty())) return false;
+    if (!hoverActive() || !hoverContextAt(line, col, ctx)) return false;
     hoverContext_ = ctx;
-    hoverTitle_ = title;
-    hoverDoc_ = doc;
-    hoverVisible_ = true;
-    hoverScrollX_ = scrollX_;
-    hoverScrollY_ = scrollY_;
-    markDirty();
-    return true;
+    askHover();
+    return hoverVisible_;
 }
 
 namespace
@@ -1458,9 +1427,15 @@ ig::Span<const CodeEditor::Shortcut> CodeEditor::shortcuts()
         { "Alt+C / Alt+W / Alt+R", "In the find bar: match case, whole word, regex" },
         { "Ctrl+G", "Go to line" },
         { "Ctrl+Shift+O", "Go to symbol: type to filter, Enter reveals" },
-        { "Ctrl+B", "Go to the definition of the word at the cursor" },
+        { "F12 / Ctrl+B / Ctrl+click", "Go to the definition of the word" },
+        { "Alt+F12", "Peek the definition in a box" },
+        { "Shift+F12", "List the references" },
+        { "F2", "Rename the word: Enter applies, Escape cancels" },
+        { "F8 / Shift+F8", "Next / previous diagnostic" },
+        { "Alt+drag / Alt+Shift+arrows", "Column selection: a cursor per line" },
+        { "Tab / Shift+Tab in a snippet", "Next / previous field" },
         { "Alt+Left / Alt+Right", "Back to where the cursor was / forward again" },
-        { "Ctrl+F2 / F2 / Shift+F2", "Toggle a bookmark; next / previous bookmark" },
+        { "Ctrl+F2 / Ctrl+Alt+F2 / Ctrl+Alt+Shift+F2", "Toggle a bookmark; next / previous bookmark" },
         { "Ctrl+Home / Ctrl+End", "Start / end of the text" },
         { "Ctrl+Left / Ctrl+Right", "By words" },
         { "Ctrl+wheel", "Zoom" },

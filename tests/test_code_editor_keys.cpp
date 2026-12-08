@@ -290,14 +290,14 @@ void testCursorsBookmarksDefinition()
     b.key(Key::F2, true);
     check(b.editor->hasMarker(1, TextEdit::MarkerType::Bookmark) && b.editor->hasMarker(5, TextEdit::MarkerType::Bookmark), "Ctrl+F2 sets bookmarks");
     b.editor->setCursorPos(0, 0);
-    b.key(Key::F2);
-    check(b.cursorLine() == 1, "F2 goes to the next bookmark");
-    b.key(Key::F2);
+    b.key(Key::F2, true, false, true);
+    check(b.cursorLine() == 1, "Ctrl+Alt+F2 goes to the next bookmark (F2 renames since G7)");
+    b.key(Key::F2, true, false, true);
     check(b.cursorLine() == 5, "and the next");
-    b.key(Key::F2);
+    b.key(Key::F2, true, false, true);
     check(b.cursorLine() == 1, "wrapping around");
-    b.key(Key::F2, false, true);
-    check(b.cursorLine() == 5, "Shift+F2 the previous one, wrapping too");
+    b.key(Key::F2, true, true, true);
+    check(b.cursorLine() == 5, "Ctrl+Alt+Shift+F2 the previous one, wrapping too");
     b.key(Key::F2, true);
     check(!b.editor->hasMarker(5, TextEdit::MarkerType::Bookmark), "Ctrl+F2 again clears it");
 }

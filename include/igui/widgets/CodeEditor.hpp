@@ -4,6 +4,7 @@
 #include <ct/function.hpp>
 #include <ct/hashset.hpp>
 #include <ct/vector.hpp>
+#include "igui/LanguageService.hpp"
 #include <igui/Syntax.hpp>
 #include <igui/widgets/String.hpp>
 
@@ -50,6 +51,8 @@ using ig::syntax::SyntaxLanguage;
 //  The highlighter can be swapped at any time. Without a highlighter,
 //  the editor behaves like a plain TextEdit.
 // ═════════════════════════════════════════════════════════════════════════════
+
+class DiagnosticsList;
 
 class CodeEditor : public TextEdit
 {
@@ -572,23 +575,11 @@ public:
     //  (from the highlighter) and the words of the text; a host adds its own
     //  with a provider (an engine's API, a form's widgets).
 
-    struct CompletionItem
-    {
-        String text;   // what is inserted
-        String detail; // shown dimmed at the right: a type, a signature, "keyword"
-        String doc;    // one line under the list while the item is selected
-    };
-    /// Where the cursor is when items are asked for. Columns are code points
-    /// on the line, as TextPos counts them; the word ends at the cursor.
-    struct CompletionContext
-    {
-        String receiver; // the dotted name before a ".": "self", "self.display"; empty for a bare word
-        String prefix;   // the word typed so far
-        int line = 0;
-        int wordStart = 0;
-        int wordEnd = 0;
-        bool requested = false; // by a "." or Ctrl+Space, not by typing letters
-    };
+    // The item and the context are the language service's (LanguageService.hpp):
+    // the first fields are what they were, so {text, detail, doc} still builds one.
+    using CompletionItem = syntax::CompletionItem;
+    using CompletionContext = syntax::CompletionRequest;
+    using CompletionKind = syntax::CompletionKind;
     using CompletionProvider = ct::Function<void(const CompletionContext&, ct::Vector<CompletionItem>&)>;
 
     void setAutocompleteEnabled(bool on);
@@ -606,6 +597,127 @@ public:
     /// @brief Insert the selected item, as typed text: one undo step.
     bool acceptCompletion();
     void closeCompletion();
+    void selectCompletion(int index);
+    /// @brief The bytes of item i's label the typed letters matched (drawn bold).
+    unsigned long long completionMatched(int index) const;
+    /// @brief Seconds after typing before the popup opens by itself (0 by default).
+    void setCompletionDelay(float seconds) { completionDelay_ = seconds < 0.0f ? 0.0f : seconds; }
+    float completionDelay() const { return completionDelay_; }
+    /// @brief Letters typed before it opens by itself (2 by default).
+    void setCompletionMinLetters(int n) { completionMinLetters_ = n < 1 ? 1 : n; }
+    int completionMinLetters() const { return completionMinLetters_; }
+    /// @brief Off: only trigger characters and Ctrl+Space open it.
+    void setCompletionAutoOpen(bool on) { completionAutoOpen_ = on; }
+    bool completionAutoOpen() const { return completionAutoOpen_; }
+
+    // ── Language service ──────────────────────────────────────────────────
+    //
+    //  Completion, signatures, hover, definitions, references and rename are
+    //  asked of a LanguageService (LanguageService.hpp). Without one, a
+    //  built-in service answers: the providers above, then the words of the
+    //  language, the outline, the open documents and snippets. Answers may
+    //  come later; one for an older version or a replaced request is dropped.
+
+    /// @brief Not owned; nullptr goes back to the built-in one.
+    void setLanguageService(syntax::LanguageService* service);
+    syntax::LanguageService* languageService();
+    /// @brief The built-in service: host snippets, the #include folder lister.
+    syntax::WordsLanguageService& wordsService();
+    syntax::LanguageClient& languageClient();
+    /// @brief Moves with every edit.
+    unsigned documentVersion() const { return docVersion_; }
+    void setFileName(const String& name) { fileName_ = name; }
+    const String& fileName() const { return fileName_; }
+    /// @brief Answers dropped for being late (old version, cancelled, replaced).
+    int droppedReplies() const { return droppedReplies_; }
+    bool completionPending() const { return pendingCompletion_ != 0; }
+
+    // ── Snippets ──────────────────────────────────────────────────────────
+    //  ${1:name}, $1, $0, ${1|a,b|}, nested; the same number edited together.
+    //  Tab / Shift+Tab move between the fields, Escape or leaving ends it.
+
+    /// @brief Replaces the selection (or inserts at the cursor), one undo step.
+    bool insertSnippet(const String& body);
+    bool snippetActive() const { return !snippetFields_.empty(); }
+    bool nextSnippetField();
+    bool previousSnippetField();
+    void endSnippet();
+    /// @brief The field being edited: its number and range.
+    int snippetFieldNumber() const;
+    bool snippetFieldRange(int index, TextPos& start, TextPos& end) const;
+    int snippetFieldCount() const { return static_cast<int>(snippetFields_.size()); }
+
+    // ── Signature overloads ───────────────────────────────────────────────
+    int signatureCount() const { return static_cast<int>(sigHelp_.signatures.size()); }
+    int signatureActive() const { return sigHelp_.active; }
+    void setSignatureActive(int index);
+
+    // ── Diagnostics ───────────────────────────────────────────────────────
+    //  Wavy lines under the ranges, an icon in the gutter, marks on the
+    //  scroll bar and the minimap; a hint is faded text. The ranges move with
+    //  the edits until the next list. F8 / Shift+F8 go to the next / previous.
+
+    using Diagnostic = syntax::Diagnostic;
+    using Severity = syntax::Severity;
+    void setDiagnostics(const ct::Vector<Diagnostic>& list);
+    const ct::Vector<Diagnostic>& diagnostics() const { return diagnostics_; }
+    void clearDiagnostics();
+    bool nextDiagnostic();
+    bool previousDiagnostic();
+    /// @brief The diagnostics at (line, col), most severe first.
+    void diagnosticsAt(int line, int col, ct::Vector<int>& out) const;
+    Signal<> diagnosticsChanged;
+
+    // ── Navigation and refactor ───────────────────────────────────────────
+    //  F12 / Ctrl+click: the definition; Alt+F12 peeks it in a box; Shift+F12
+    //  lists the references; F2 renames in a field (the service's edits, or
+    //  the word's occurrences in the text) as one undo step.
+
+    bool peekDefinition();
+    bool peekVisible() const { return peekVisible_; }
+    int peekLine() const { return peekLine_; }
+    void closePeek();
+    bool findReferences();
+    bool referencesVisible() const { return referencesVisible_; }
+    const ct::Vector<syntax::Location>& references() const { return references_; }
+    int referenceSelected() const { return referenceSelected_; }
+    void closeReferences();
+    bool startRename();
+    bool renameActive() const { return renameActive_; }
+    const String& renameText() const { return renameText_; }
+    /// @brief Renames the word the field was opened on; false if nothing changed.
+    bool commitRename(const String& newName);
+    void cancelRename();
+    /// @brief A definition or a reference in another file (Location::file set).
+    Signal<const syntax::Location&> openLocation;
+
+    // ── Editing ───────────────────────────────────────────────────────────
+
+    /// @brief () [] {} "" '' close themselves, typing over the closing one
+    /// steps over it, Backspace between an empty pair takes both, and a
+    /// selection is surrounded. On by default.
+    void setAutoClosingPairs(bool on) { autoPairs_ = on; }
+    bool autoClosingPairs() const { return autoPairs_; }
+    /// @brief One cursor per line from anchor to head (Alt+drag, Alt+Shift+arrows).
+    void setColumnSelection(TextPos anchor, TextPos head);
+    /// @brief The declaration lines of the namespace, class and method the
+    /// top of the view is in stay at the top. Off by default.
+    void setStickyScroll(bool on)
+    {
+        stickyScroll_ = on;
+        markDirty();
+    }
+    bool stickyScroll() const { return stickyScroll_; }
+    /// @brief The lines sticky scroll shows now (at the last paint).
+    const ct::Vector<int>& stickyLines() const { return stickyLines_; }
+    /// @brief Brackets coloured by depth (the theme's colours). Off by default.
+    void setBracketPairColors(bool on)
+    {
+        bracketColors_ = on;
+        spanCache_.clear();
+        markDirty();
+    }
+    bool bracketPairColors() const { return bracketColors_; }
 
     // ── Signals ───────────────────────────────────────────────────────────
 
@@ -626,6 +738,7 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onMouseScroll(MouseEvent& e) override;
     /// The clipboard's way of changing the text (TextClip.hpp): a cut, a paste or a Delete from the menu is one step of undo.
     void clipReplaceSelection(const String& text) override;
 
@@ -651,6 +764,7 @@ private:
         bool converted = false;
         bool light = false;
         unsigned colorVersion = 0;
+        int bracketDepth = -1; // the depth the bracket colours were picked from; -1: none
         ct::Vector<SyntaxHighlighter::Span> spans;
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
@@ -812,6 +926,7 @@ private:
     bool hoverContextAt(int line, int col, HoverContext& out) const;
     void trackHover(MouseEvent& e);
     void updateHover();
+    void askHover();
     void paintHover(PaintContext& ctx, const Rect& abs);
     // ── Occurrences, jumps ───────────────────────────────────────────────
     bool highlightOccurrences_ = true;
@@ -865,23 +980,156 @@ private:
     bool autocomplete_ = true;
     bool builtinCompletions_ = true;
     CompletionProvider completionProvider_;
-    ct::Vector<CompletionItem> completionItems_;
+    ct::Vector<CompletionItem> completionItems_; // shown, best first
+    ct::Vector<unsigned long long> completionMasks_;
+    syntax::CompletionModel completionModel_;
     CompletionContext completionContext_;
     bool completionVisible_ = false;
     bool completionNavigated_ = false; // Up/Down pressed: Return now accepts
     int completionSelected_ = 0;
     int completionFirstShown_ = 0;
     Rect completionRect_{};
+    Rect completionDocRect_{};
     float completionRowHeight_ = 0.0f;
+    float completionDelay_ = 0.0f;
+    int completionMinLetters_ = 2;
+    bool completionAutoOpen_ = true;
+    double completionDueAt_ = -1.0;    // a delayed open, on the app clock
+    String completionRequestPrefix_;   // the prefix the list was asked with
+    int completionDocFor_ = -1;        // the item the wrapped doc is for
+    float completionDocWidth_ = 0.0f;
+    ct::Vector<syntax::DocLine> completionDoc_;
+    String paintScratch_;
     // The key and text handlers as they were; the overrides wrap them with
     // the popup's keys and its refresh after typing.
     void handleKeyPress(KeyEvent& e);
     void handleTextInput(KeyEvent& e);
     bool completionContextAtCursor(CompletionContext& out) const;
     void updateCompletion(bool requested);
-    void builtinCompletionItems(const CompletionContext& ctx, ct::Vector<CompletionItem>& items) const;
+    void startCompletion(bool requested, const char* trigger);
+    void refilterCompletion();
+    void completionArrived(syntax::Reply& reply);
+    void resolveSelected();
+    void scrollCompletionToSelected();
     void typeText(const char* text);
     void paintCompletion(PaintContext& ctx, const Rect& abs);
+    void paintKindIcon(PaintContext& ctx, CompletionKind kind, float x, float y, float size, bool selected);
+    void paintDocPanel(PaintContext& ctx, const Rect& abs, float x, float y, float maxW, bool leftSide);
+    bool completionMouse(MouseEvent& e);
+
+    // ── Language service ─────────────────────────────────────────────────
+    class Client;
+    friend class Client;
+    struct BuiltinService;
+    Client* client_ = nullptr;
+    BuiltinService* builtin_ = nullptr;
+    syntax::LanguageService* service_ = nullptr;
+    String fileName_;
+    unsigned docVersion_ = 1;
+    unsigned notifiedVersion_ = 0;
+    unsigned nextRequest_ = 1;
+    unsigned pendingCompletion_ = 0;
+    unsigned pendingResolve_ = 0;
+    unsigned pendingSignature_ = 0;
+    unsigned pendingHover_ = 0;
+    unsigned pendingDefinition_ = 0;
+    unsigned pendingReferences_ = 0;
+    unsigned pendingRename_ = 0;
+    int droppedReplies_ = 0;
+    bool definitionPeek_ = false; // the pending definition is for a peek
+    void initLanguage();
+    void finishLanguage();
+    syntax::LanguageService& service();
+    void deliver(syntax::Reply& reply);
+    bool hoverActive() const;
+
+    // ── Snippets ─────────────────────────────────────────────────────────
+    struct SnippetField
+    {
+        int number = 0;
+        TextPos start, end;
+        ct::Vector<String> choices;
+    };
+    ct::Vector<SnippetField> snippetFields_;
+    int snippetActive_ = -1;
+    bool snippetEditing_ = false;
+    void selectSnippetField(int index);
+    // One edit on one line: [a, b) became `inserted` columns.
+    void snippetEdited(TextPos a, TextPos b, int inserted);
+    void mirrorSnippetField();
+    bool snippetContains(TextPos p) const;
+    String expandSnippetText(const String& text, int line) const;
+    bool insertSnippetAt(TextPos start, TextPos end, const String& body);
+
+    // ── Signature ────────────────────────────────────────────────────────
+    syntax::SignatureHelp sigHelp_;
+    String sigNamed_; // the named argument being typed (C#'s "name:")
+    void applySignature();
+
+    // ── Diagnostics ──────────────────────────────────────────────────────
+    ct::Vector<Diagnostic> diagnostics_;
+    friend class DiagnosticsList;
+    ct::Vector<DiagnosticsList*> diagViews_;
+    struct DiagMark
+    {
+        float y;
+        Severity severity;
+    };
+    ct::Vector<DiagMark> diagMarks_; // per pixel row of the scroll bar, rebuilt when stale
+    float diagMarksHeight_ = -1.0f;
+    int diagMarksCount_ = -1;
+    bool diagMarksStale_ = true;
+    int diagMaxSpan_ = 0; // lines the longest range covers
+    void sortDiagnostics();
+    int firstDiagnosticFrom(int line) const;
+    void moveDiagnostics(int line, int removed, int inserted);
+    void paintDiagnostics(PaintContext& ctx, const Rect& abs);
+    void paintDiagnosticMarks(PaintContext& ctx, const Rect& abs);
+    bool diagnosticHover(int line, int col);
+
+    // ── Navigation ───────────────────────────────────────────────────────
+    bool peekVisible_ = false;
+    int peekLine_ = -1;
+    int peekAnchorLine_ = -1;
+    bool referencesVisible_ = false;
+    ct::Vector<syntax::Location> references_;
+    int referenceSelected_ = 0;
+    int referenceFirst_ = 0;
+    Rect referencesRect_{};
+    bool renameActive_ = false;
+    String renameText_;
+    String renameWord_;
+    TextPos renameAt_;
+    bool ctrlHover_ = false;
+    int ctrlLine_ = -1, ctrlStart_ = 0, ctrlEnd_ = 0;
+    bool requestDefinition(bool peek, int line, int col);
+    void showLocation(const syntax::Location& loc);
+    void applyEdits(const ct::Vector<syntax::TextEditOp>& edits);
+    bool navigationKey(KeyEvent& e);
+    void paintPeek(PaintContext& ctx, const Rect& abs);
+    void paintReferences(PaintContext& ctx, const Rect& abs);
+    void paintRename(PaintContext& ctx, const Rect& abs);
+    void paintCtrlUnderline(PaintContext& ctx, const Rect& abs);
+
+    // ── Editing ──────────────────────────────────────────────────────────
+    bool autoPairs_ = true;
+    ct::Vector<TextPos> autoClosed_; // closers typed by auto pairs, stepped over when typed
+    bool columnDrag_ = false;
+    TextPos columnAnchor_;
+    TextPos columnHead_;
+    bool autoPairInput(KeyEvent& e);
+    bool autoPairBackspace();
+    bool inStringOrComment(int line, int col) const;
+    bool pasteOnCursors(const String& text);
+    bool stickyScroll_ = false;
+    ct::Vector<int> stickyLines_;
+    float stickyHeight_ = 0.0f;
+    void updateSticky();
+    void paintSticky(PaintContext& ctx, const Rect& abs);
+    bool bracketColors_ = false;
+    mutable ct::Vector<int> depthAt_; // bracket depth at the start of each line
+    mutable int depthValid_ = 0;      // depthAt_ holds up to this line
+    int bracketDepthAt(int line) const;
 
     bool isWordChar(char c) const;
     String commentPrefix() const;
