@@ -772,10 +772,8 @@ private:
             if (st_.accessor == AccPending || st_.accessor == AccArrow) st_.accessor = AccNone;
             st_.query = false;
         }
-        if (attr_ && c == ',' && attrDepth_ == 0) attrName_ = true;
-        if (!(attr_ && c == '.' && prev_.kind == Prev::Word)) attrName_ = attrName_ && c == ',';
-        else
-            attrName_ = true; // System.Serializable: the parts after the dot name it too
+        // [A, B], [System.Serializable]: the next word names an attribute too
+        if (attr_ && attrDepth_ == 0) attrName_ = c == ',' || (c == '.' && prev_.kind == Prev::Word);
         prev_.punct(c);
         return i + 1;
     }
@@ -1259,7 +1257,7 @@ private:
         const bool nextId = idStart(next);
         const Prev p = prev_.kind;
         if (w == "non" && j + 7 <= n_ && s_[j] == '-' && StringView(s_ + j + 1, 6) == "sealed" && (j + 7 == n_ || !idChar(s_[j + 7])) &&
-                !afterDot && idStart(wordAt(s_, j + 7, n_).empty() ? '\0' : 'x'))
+                !afterDot && !wordAt(s_, j + 7, n_).empty())
         {
             j += 7;
             w = StringView(s_ + i, static_cast<size_t>(j - i));

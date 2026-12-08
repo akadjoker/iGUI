@@ -2,17 +2,19 @@
 // Sample.java is checked against the token kind expected for each byte (Sample.*.kinds); the forms of the task are also
 // checked one by one; multi-line states survive edits in the middle; long lines and long files stay linear; broken files
 // end; the line states and fold deltas of a file are made without the heap and an idle editor does not allocate; the
-// outline of both files. `--dump` prints each line with its kinds (to review a change of the lexers).
+// outline of both files. `--dump` prints each line with its kinds (to review a change of the lexers); G5_SHOTS=<dir>
+// writes a picture of each sample in the editor (PPM; tools/ppm2png.py makes PNG).
 // No standard library: ct and C only.
 
 #include "AllocCounter.hpp"
-#include "RetainedHarness.hpp"
+#include "RasterScreen.hpp"
 
 #include <igui/Symbols.hpp>
 #include <igui/Syntax.hpp>
 #include <igui/widgets/CodeEditor.hpp>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -465,7 +467,9 @@ bool editorAgrees(ProbeEditor& ed, const SH& hl)
     ct::Vector<String> lines;
     for (int i = 0; i < ed.lineCount(); ++i) lines.push_back(ed.lineAt(i));
     const ct::Vector<SH::HighlightResult> fresh = highlightAll(hl, lines);
-    for (int i = 0; i < ed.lineCount(); ++i)
+    // from the last line up: the callback stores the state of each line it colours, so top-down would
+    // repair stale states on the way instead of finding them
+    for (int i = ed.lineCount() - 1; i >= 0; --i)
     {
         const ct::Vector<ig::retained::TextEdit::ColorSpan>* got = ed.spansOf(i);
         const SH::HighlightResult& want = fresh[static_cast<size_t>(i)];
@@ -943,6 +947,40 @@ void testOutlines()
     check(step && step->signature == "()", "a method keeps its parameter list");
 }
 
+// ── pictures ────────────────────────────────────────────────────────────
+
+void writeShots(const char* dir)
+{
+    const char* files[] = { "Sample.cs", "Sample.java" };
+    for (const char* file: files)
+    {
+        rh::Screen screen(1000.0f, 760.0f);
+        ig::retained::CodeEditor* ed = screen.h.root()->createChild<ig::retained::CodeEditor>();
+        ed->setRect({ 0.0f, 0.0f, 1000.0f, 760.0f });
+        ed->setHighlighterForFile(file);
+        ed->setShowFolding(true);
+        ed->setText(readFile(file));
+        if (strcmp(file, "Sample.cs") == 0) ed->scrollToLine(80);
+        screen.h.relayout();
+        screen.h.frames(3);
+        const rh::Shot shot = screen.take();
+        char path[512];
+        snprintf(path, sizeof path, "%s/%s.ppm", dir, file);
+        if (FILE* f = fopen(path, "wb"))
+        {
+            fprintf(f, "P6\n%d %d\n255\n", shot.w, shot.h);
+            for (size_t i = 0; i < shot.px.size(); ++i)
+            {
+                const unsigned char rgb[3] = { static_cast<unsigned char>(shot.px[i] >> 16), static_cast<unsigned char>(shot.px[i] >> 8), static_cast<unsigned char>(shot.px[i]) };
+                fwrite(rgb, 1, 3, f);
+            }
+            fclose(f);
+            printf("  wrote %s\n", path);
+        }
+        ig::retained::WidgetApp::instance().releaseSurface();
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -963,6 +1001,7 @@ int main(int argc, char** argv)
     testBrokenFiles();
     testAllocations();
     testOutlines();
+    if (const char* dir = getenv("G5_SHOTS")) writeShots(dir);
     rh::shutdown();
     if (rh::failures())
         printf("%d failure(s)\n", rh::failures());
