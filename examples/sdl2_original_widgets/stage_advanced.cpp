@@ -89,40 +89,108 @@ void showFileDialogDemo(WidgetApp& app)
     dialog->setRect({ 160.0f, 80.0f, 920.0f, 560.0f });
 }
 
-void registerEditorStage(WidgetApp& app)
+namespace
 {
-    auto* outer = makeStage(app, "editor", "CodeEditor — original completo");
-    auto* editor = outer->createChild<CodeEditor>();
-    editor->setStretch(1.0f);
-    editor->setHighlighterForFile("widget_demo.cpp");
+CodeEditor* addEditorTab(TabLayout* tabs, const char* file, const char* text)
+{
+    auto* editor = tabs->addTab<CodeEditor>(file);
+    editor->setHighlighterForFile(file);
     editor->setShowFolding(true);
     editor->setShowMinimap(true);
     editor->setShowIndentGuides(true);
     editor->setShowScopeLines(true);
     editor->setShowBracketMatch(true);
     editor->setHighlightCurrentLine(true);
-    editor->setText("#include <WidgetApp.hpp>\n"
-                    "#include <CodeEditor.hpp>\n\n"
-                    "namespace demo\n"
-                    "{\n"
-                    "class EditorStage final\n"
-                    "{\n"
-                    "public:\n"
-                    "    void build(ig::retained::WidgetApp& app)\n"
-                    "    {\n"
-                    "        auto* root = app.addStage(\"editor\");\n"
-                    "        auto* editor = root->createChild<ig::retained::CodeEditor>();\n"
-                    "        editor->setHighlighterForFile(\"main.cpp\");\n"
-                    "        editor->setShowFolding(true);\n"
-                    "        editor->setShowMinimap(true);\n"
-                    "    }\n"
-                    "};\n"
-                    "}\n\n"
-                    "int main()\n"
-                    "{\n"
-                    "    // Ctrl+F, Ctrl+H, undo/redo, multi-cursor and folding are active.\n"
-                    "    return 0;\n"
-                    "}\n");
+    editor->setText(text);
+    return editor;
+}
+} // namespace
+
+void registerEditorStage(WidgetApp& app)
+{
+    auto* outer = makeStage(app, "editor", "CodeEditor — original completo");
+    auto* tabs = outer->createChild<TabLayout>();
+    tabs->setStretch(1.0f);
+    addEditorTab(tabs, "widget_demo.cpp",
+            "#include <WidgetApp.hpp>\n"
+            "#include <CodeEditor.hpp>\n\n"
+            "namespace demo\n"
+            "{\n"
+            "class EditorStage final\n"
+            "{\n"
+            "public:\n"
+            "    void build(ig::retained::WidgetApp& app)\n"
+            "    {\n"
+            "        auto* root = app.addStage(\"editor\");\n"
+            "        auto* editor = root->createChild<ig::retained::CodeEditor>();\n"
+            "        editor->setHighlighterForFile(\"main.cpp\");\n"
+            "        editor->setShowFolding(true);\n"
+            "        editor->setShowMinimap(true);\n"
+            "    }\n"
+            "};\n"
+            "}\n\n"
+            "int main()\n"
+            "{\n"
+            "    // Ctrl+F, Ctrl+H, undo/redo, multi-cursor and folding are active.\n"
+            "    return 0;\n"
+            "}\n");
+    addEditorTab(tabs, "Player.cs",
+            "using System;\n"
+            "using System.Collections.Generic;\n"
+            "#nullable enable\n\n"
+            "namespace Game;\n\n"
+            "/// <summary>The player: <see cref=\"Health\"/> and an inventory.</summary>\n"
+            "public sealed class Player\n"
+            "{\n"
+            "    #region state\n"
+            "    private int health = 100;\n"
+            "    private readonly List<Dictionary<string, int>> bags = new();\n"
+            "    #endregion\n\n"
+            "    public int Health\n"
+            "    {\n"
+            "        get => health;\n"
+            "        set => health = Math.Clamp(value, 0, 0x64);\n"
+            "    }\n"
+            "    public string Name { get; init; } = \"hero\";\n"
+            "    public record struct Hit(int Damage, bool Critical);\n\n"
+            "    [MethodImpl(MethodImplOptions.AggressiveInlining)]\n"
+            "    public bool IsAlive() => health is > 0 and <= 100;\n\n"
+            "    public string Describe()\n"
+            "    {\n"
+            "        var path = @\"C:\\saves\\\";\n"
+            "        string json = $$\"\"\"\n"
+            "            {\"name\": \"{{Name}}\", \"hp\": {{health}}}\n"
+            "            \"\"\";\n"
+            "        int Percent(int v) => v * 100 / 100;\n"
+            "        return $\"{Name,-8} {Percent(health):D3}% {path}{json}\";\n"
+            "    }\n"
+            "}\n");
+    addEditorTab(tabs, "Shapes.java",
+            "package demo.shapes;\n\n"
+            "import java.util.List;\n\n"
+            "/**\n"
+            " * Shapes and their areas.\n"
+            " * @param <T> the kind, see {@link Shape}\n"
+            " */\n"
+            "public sealed interface Shape permits Circle, Square {\n"
+            "    double area();\n"
+            "}\n\n"
+            "record Circle(double r) implements Shape {\n"
+            "    @Override\n"
+            "    public double area() { return Math.PI * r * r; }\n"
+            "}\n\n"
+            "non-sealed class Square implements Shape {\n"
+            "    private final double side = 1_000.5d;\n"
+            "    public double area() { return side * side; }\n\n"
+            "    static String describe(Object o) {\n"
+            "        return switch (o) {\n"
+            "            case Circle c when c.r() > 10 -> \"big circle\";\n"
+            "            default -> \"\"\"\n"
+            "                something else\n"
+            "                \"\"\";\n"
+            "        };\n"
+            "    }\n"
+            "}\n");
 }
 
 void registerNodeStage(WidgetApp& app)

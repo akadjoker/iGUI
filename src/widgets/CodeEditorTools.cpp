@@ -1388,7 +1388,7 @@ String CodeEditor::formattedText() const
             if (levels.empty() ? indent > 0 : indent > levels.back()) levels.push_back(indent);
             out.push_back(indentString(static_cast<int>(levels.size()), indentUnit_) + body);
         }
-        else if (style == syntax::SymbolSyntax::Braces)
+        else if (syntax::usesBraces(style))
         {
             const bool wasInComment = inComment;
             int leading = 0;

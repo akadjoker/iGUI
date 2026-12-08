@@ -191,7 +191,8 @@ void testCpp()
     check(ig::syntax::enclosingSymbol(symbols, 15) == indexOf(symbols, tmpl), "c++: a line inside a method in the class");
 }
 
-void testJava()
+// The same Java through the generic brace scan and through Java's own.
+void testJava(SymbolSyntax syntax)
 {
     const char* source =
         "package demo;\n"
@@ -210,7 +211,7 @@ void testJava()
         "    interface Listener { void changed(int v); }\n"            // 13
         "    enum Kind { A, B }\n"                                     // 14
         "}\n";                                                         // 15
-    const ct::Vector<Symbol> symbols = ig::syntax::scanSymbols(ig::String(source), SymbolSyntax::Braces);
+    const ct::Vector<Symbol> symbols = ig::syntax::scanSymbols(ig::String(source), syntax);
     const Symbol* cls = find(symbols, "Account", SymbolKind::Class);
     check(cls && cls->line == 3 && cls->endLine == 15, "java: the class with extends and implements");
     const Symbol* run = find(symbols, "run", SymbolKind::Method);
@@ -366,7 +367,8 @@ void testHighlightersPickTheScan()
 {
     check(ig::syntax::PythonHighlighter().symbolSyntax() == SymbolSyntax::Indent, "python highlighter: indent scan");
     check(ig::syntax::CppHighlighter().symbolSyntax() == SymbolSyntax::Braces, "c++ highlighter: braces scan");
-    check(ig::syntax::JavaHighlighter().symbolSyntax() == SymbolSyntax::Braces, "java highlighter: braces scan");
+    check(ig::syntax::JavaHighlighter().symbolSyntax() == SymbolSyntax::Java, "java highlighter: java scan");
+    check(ig::syntax::CSharpHighlighter().symbolSyntax() == SymbolSyntax::CSharp, "c# highlighter: c# scan");
     check(ig::syntax::JsHighlighter().symbolSyntax() == SymbolSyntax::Braces, "js highlighter: braces scan");
     check(ig::syntax::GlslHighlighter().symbolSyntax() == SymbolSyntax::Braces, "glsl highlighter: braces scan");
     check(ig::syntax::LuaHighlighter().symbolSyntax() == SymbolSyntax::Lua, "lua highlighter: lua scan");
@@ -384,7 +386,8 @@ int main()
 {
     testPython();
     testCpp();
-    testJava();
+    testJava(SymbolSyntax::Braces);
+    testJava(SymbolSyntax::Java);
     testJavaScript();
     testGlsl();
     testLua();

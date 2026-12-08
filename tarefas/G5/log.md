@@ -1,0 +1,13 @@
+# G5
+
+- Criei o ramo `g5-sintaxe` a partir de `main` (`68d5671`). Configurei `build/` em Release com o backend fake (as opções de `tools/check.sh`) e corri a suite de referência antes de mexer no código: 88/88 testes passaram.
+- Escrevi os dois lexers num ficheiro novo, `src/SyntaxManaged.cpp`. Cada um entrega os tokens a um `TokenSink`, e as cores, o `foldDelta` e o outline usam a mesma passagem. Tirei o `JavaHighlighter` antigo de `src/Syntax.cpp`.
+- O estado de uma linha de C# cabe num `int`: a folha (comentário, verbatim, raw e as aspas do raw), até dois níveis de strings interpoladas com o buraco aberto e as chavetas do buraco, o acessor em curso (para `value`) e uma consulta LINQ aberta.
+- Acrescentei `endState()` ao `SyntaxHighlighter`. O `LineHighlightCache` e o `CodeEditor` retido passaram a usá-lo para calcular os estados das linhas, e C# e Java respondem sem passar pela heap.
+- Escrevi o scan do outline para C# e Java em `src/Symbols.cpp`, sobre os tokens do lexer, e acrescentei `SymbolSyntax::CSharp`, `SymbolSyntax::Java` e `SymbolKind::Property`. O teste antigo de Java passou a correr com o scan genérico e com o novo.
+- Montei `tests/data/g5/Sample.cs` com código de `zenc/tests` (`cs/forms_accepted.cs`, `cs/verbatim.cs`, `cs/arrow.cs`, `cs/boxing.cs`, `games/physics.cs`) e as formas da tarefa que lá faltavam. Escrevi `Sample.java` de raiz. Revi à mão o `--dump` das 205 linhas antes de gravar os ficheiros `.kinds`.
+- Na primeira execução falharam três verificações. `where` depois de `}` numa consulta não era palavra-chave. `IComparable<T> =>` não era genérico porque `=>` não estava entre os seguimentos aceites. Os tipos de Java (`List<T>`) não abriam genéricos. Os restantes erros estavam nas próprias expectativas do teste: números de linha do outline e um `strstr` que apanhava `.5` dentro de `1.5e-3`.
+- Mutações: cada teste novo falhou com o defeito correspondente. A verificação do editor retido não apanhou de início um `reHighlightStale` que parava na primeira linha. O callback das cores guarda o estado de cada linha que pinta e, ao percorrer as linhas de cima para baixo, reparava os estados velhos. Passei a percorrê-las de baixo para cima e a mutação passou a falhar.
+- A galeria tem agora três separadores no palco do editor: C++, C# e Java. O macaco da G3 (que corre esse palco) passou.
+- ASan e UBSan num build Debug em `/tmp/igui-g5-asan`, só com os alvos que tocam no editor e na sintaxe: 9/9 sem relatórios.
+- Depois do commit `9967aae`: a verificação do editor percorre as linhas de baixo para cima, o teste grava imagens com `G5_SHOTS` através do SoftRaster, e houve duas limpezas em `SyntaxManaged.cpp`. A suite Release completa passou 89/89 e os alvos de ASan passaram 9/9.

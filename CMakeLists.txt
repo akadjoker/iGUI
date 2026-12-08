@@ -73,7 +73,7 @@ endif()
 # highlighting layer (ig::syntax). Both are things the immediate-mode Context
 # and the retained widget toolkit actually have in common - everything else
 # below depends on this, never on each other.
-add_library(igui_core src/DrawList.cpp src/Syntax.cpp src/Symbols.cpp)
+add_library(igui_core src/DrawList.cpp src/Syntax.cpp src/SyntaxManaged.cpp src/Symbols.cpp)
 add_library(igui::core ALIAS igui_core)
 target_include_directories(igui_core PUBLIC include)
 target_link_libraries(igui_core PUBLIC ct)
@@ -439,6 +439,16 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_retained_idle_tests PRIVATE igui_widgets)
         target_link_options(igui_retained_idle_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_retained_idle COMMAND igui_retained_idle_tests)
+        # G5: C# and Java (tests/data/g5): the kind of every token, multi-line states through edits, long lines and files,
+        # broken files, the heap (wrapped malloc), the outline; --dump prints the kinds of each line, G5_SHOTS=<dir> pictures
+        add_executable(igui_g5_syntax_tests tests/test_g5_syntax.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_g5_syntax_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_g5_syntax_tests PRIVATE adapters/zen/include)
+        target_compile_definitions(igui_g5_syntax_tests PRIVATE IGUI_G5_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/g5")
+        target_link_libraries(igui_g5_syntax_tests PRIVATE igui_widgets)
+        target_link_options(igui_g5_syntax_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_g5_syntax COMMAND igui_g5_syntax_tests)
+        set_tests_properties(igui_g5_syntax PROPERTIES TIMEOUT 300)
         # DataGrid and TreeGrid: the text of headers and cells stays in its column (pixels of the
         # software rasteriser), text that does not fit ends in "...", columns that stretch with the
         # widget; counts allocations like the idle test.
