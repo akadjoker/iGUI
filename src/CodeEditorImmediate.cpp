@@ -1461,7 +1461,7 @@ void Context::acceptCodeCompletion(CodeEditorState& state)
         state.clearSelection();
     }
     state.breakUndoCoalescing();
-    syntax::noteAccepted(StringView(item.text.c_str(), item.text.size()));
+    state.completionModel().noteAccepted(StringView(item.text.c_str(), item.text.size()));
     completion.visible = false;
     completion.pendingId = 0;
 }

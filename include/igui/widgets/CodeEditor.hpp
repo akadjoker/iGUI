@@ -1052,6 +1052,8 @@ private:
     };
     ct::Vector<SnippetField> snippetFields_;
     int snippetActive_ = -1;
+    unsigned snippetVersion_ = 0; // the document version the fields were last mapped to
+    void dropStaleSnippet();      // an edit the fields did not follow ends the snippet
     bool snippetEditing_ = false;
     void selectSnippetField(int index);
     // One edit on one line: [a, b) became `inserted` columns.

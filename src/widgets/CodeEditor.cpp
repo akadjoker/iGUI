@@ -1808,6 +1808,7 @@ void CodeEditor::paint(PaintContext& ctx)
         if (app.clockSeconds() >= completionDueAt_) startCompletion(false, "");
         else app.requestFrameIn(static_cast<float>(completionDueAt_ - app.clockSeconds()) + 0.001f);
     }
+    dropStaleSnippet();
     if (snippetActive() && !snippetContains(cursor_)) endSnippet();
     updateSticky();
 
@@ -1873,7 +1874,8 @@ void CodeEditor::paint(PaintContext& ctx)
     {
         // The line a third of the way down, so what follows it is in view.
         const int rows = std::max(1, static_cast<int>(rect_.h / lineHeight()));
-        const int top = logicalToVisualRow(pendingRevealLine_) - rows / 3;
+        // Below the sticky lines (up to 4) when they are on.
+        const int top = logicalToVisualRow(pendingRevealLine_) - (stickyScroll_ && rows / 3 < 4 ? 4 : rows / 3);
         scrollToRow(top > 0 ? top : 0);
         pendingRevealLine_ = -1;
         markDirty();
@@ -3330,7 +3332,8 @@ void CodeEditor::reveal(int line, int col)
     if (lineHeight() > 0.0f)
     {
         const int rows = std::max(1, static_cast<int>(rect_.h / lineHeight()));
-        const int top = logicalToVisualRow(pendingRevealLine_) - rows / 3;
+        // Below the sticky lines (up to 4) when they are on.
+        const int top = logicalToVisualRow(pendingRevealLine_) - (stickyScroll_ && rows / 3 < 4 ? 4 : rows / 3);
         scrollToRow(top > 0 ? top : 0);
         pendingRevealLine_ = -1;
     }

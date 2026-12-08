@@ -108,9 +108,9 @@ CodeEditor* addEditorTab(TabLayout* tabs, const char* file, const char* text)
     return editor;
 }
 
-// A pretend language server for the gallery: it answers on a worker thread 300 ms late and posts the answers back to the
-// UI thread, like a real one would. Completion adds kinds and docs to a small API, Draw has overloads, and the
-// diagnostics flag TODO, FIXME, goto and long lines.
+// A pretend language server for the gallery: it works on a thread, posts the answers back to the UI thread like a
+// real one would, and they show 300 ms (of the application clock) after the request. Completion adds kinds and
+// docs to a small API, Draw has overloads, and the diagnostics flag TODO, FIXME, goto and long lines.
 class SlowService final : public ig::syntax::WordsLanguageService
 {
 public:
@@ -238,6 +238,7 @@ private:
     {
         unsigned handle = 0;
         unsigned id = 0;
+        double due = 0.0; // the application clock at which the answer is shown
         bool cancelled = false;
         bool diagnostics = false;
         ig::syntax::Reply reply;
@@ -254,6 +255,7 @@ private:
     }
     void push(Job& job)
     {
+        job.due = WidgetApp::instance().clockSeconds() + 0.3;
         {
             ct::LockGuard lock(mutex_);
             jobs_.push_back(static_cast<Job&&>(job));
@@ -302,7 +304,6 @@ private:
                 while (!stop_ && jobs_.empty()) wake_.wait(mutex_);
                 if (stop_) return;
             }
-            ct::Thread::sleep_ms(300);
             {
                 ct::LockGuard lock(mutex_);
                 if (stop_) return;
@@ -319,9 +320,22 @@ private:
             }
             if (job.diagnostics) diagnose(job);
             const unsigned handle = job.handle;
+            const double due = job.due;
             ig::syntax::Reply reply = static_cast<ig::syntax::Reply&&>(job.reply);
-            WidgetApp::instance().post([handle, reply]() mutable { ig::syntax::deliverReply(handle, reply); });
+            WidgetApp::instance().post([handle, reply, due]() mutable { deliverWhenDue(handle, reply, due); });
         }
+    }
+    // On the UI thread: held back until the application clock reaches due (300 ms after the request). The
+    // clock, not the wall: a program that runs frames faster than real time (a test) sees the same order.
+    static void deliverWhenDue(unsigned handle, ig::syntax::Reply& reply, double due)
+    {
+        WidgetApp& app = WidgetApp::instance();
+        if (app.clockSeconds() < due)
+        {
+            app.post([handle, reply, due]() mutable { deliverWhenDue(handle, reply, due); });
+            return;
+        }
+        ig::syntax::deliverReply(handle, reply);
     }
 
     ct::Mutex mutex_;

@@ -111,3 +111,43 @@ Mudado:
 - **Escrever com vários cursores** não tem undo (anterior à G7).
 - **Popup e doc** ficam recortados ao retângulo do editor intersetado com a janela.
 - **Diagnósticos lentos**: os de uma versão antiga são descartados, por isso um serviço lento só os mostra quando o utilizador pára de escrever.
+
+## Ronda 2
+
+Correções da revisão. Cada uma tem um teste em `tests/test_g7_editor.cpp` que falha sem a correção. Confirmei isso repondo cada defeito: as 12 mutações novas foram todas detetadas.
+
+1. **Leitura fora do buffer em `insertSnippetAt`.** O `mapped[]` já punha uma paragem logo a seguir a um `\n` depois da indentação, e o lambda `at()` somava-a outra vez. Numa linha indentada, `"x\n${1:y}z"` selecionava o texto errado e `"a\n$0"` lia para lá do fim. Tirei a soma. Teste: `testSnippetIndent`, com 4 e 8 espaços.
+2. **Campos de snippet velhos.**
+   - Guardo a versão do documento em que os campos foram mapeados pela última vez (`snippetVersion_`, atualizada no `snippetEdited` e na inserção). Qualquer edição que não passe pelos caminhos ligados (colar, cortar, Ctrl+Backspace/Delete, undo/redo, IME) deixa a versão diferente.
+   - Nesse caso o snippet termina (`dropStaleSnippet`) no início do `onKeyPress` e do `onTextInput`, no `paint` e no Tab/Shift+Tab.
+   - Escolher um valor de `${1|a,b|}` no popup passou a remapear os campos (antes também os deixava velhos).
+   - Teste: `testSnippetStale` (colar seguido de Tab, undo, Ctrl+Backspace, e uma escolha seguida de Tab).
+3. **Aceitar com vários cursores.** O teste de prefixo com `strncmp` saiu. Agora a palavra antes de cada cursor fica selecionada e é substituída pelo item, tal como acontece com um só cursor. "fb" + Tab em "FooBar" dá "FooBar" em todas as linhas. Teste: `testAcceptAtCursors`.
+4. **Menores:**
+   - **Fim do texto:** o `moveDiagnostics` limita cada range ao texto (linha e coluna). Teste: `testDiagnosticsAtEnd`, que apaga as últimas linhas e depois carrega F8.
+   - **Alt+Shift+setas:**
+     - a coluna guardada só é usada enquanto os cursores ainda forem os que ela criou; senão a coluna recomeça na seleção atual;
+     - a cabeça não passa da linha mais comprida da coluna.
+
+     Teste: `testColumnKeys`.
+   - **Comentário em `WidgetApp.hpp`:** voltou para junto do `requestFrameFromAnyThread`. O `post` vem a seguir e o texto já diz que as duas são as únicas chamadas permitidas noutra thread.
+   - **Sticky scroll a tapar o cursor:** o problema existia. Com a banda de 3 linhas, Up deixava o cursor por baixo dela, e o `reveal` num editor baixo também. O `TextEdit` ganhou `topInset_` (o `CodeEditor` põe a altura máxima da banda, 4 linhas, quando o sticky está ligado), que o `ensureCursorVisible` respeita. O `reveal` deixa pelo menos 4 linhas por cima quando o sticky está ligado. Testes: `testStickyCursor` e `testStickyRevealShort`.
+5. **Recência**: escolhi **por editor**. A lista passou para dentro do `CompletionModel` (`RecentList`, `noteAccepted`, `recent()`), e cada editor retido e cada `CodeEditorState` tem a sua. O `clear()` do modelo mantém-na. As funções globais `noteAccepted`/`recentRank` saíram, por isso a recência deixou de passar entre editores e entre testes. Teste: um segundo `CompletionModel` não vê a recência do primeiro, e o `clear()` mantém-na.
+
+Também mudou:
+- **Macaco da G3 sob ASan:** falhava de vez em quando nas sementes `idle_codeeditor_alloc_*` (heap pedida nos 8 frames parados). A causa era o `SlowService` da galeria, que dormia 300 ms de relógio de parede: sob ASan os frames são mais lentos e a resposta caía dentro da janela medida. Agora o trabalho é feito logo e a entrega espera 300 ms do relógio da aplicação (`deliverWhenDue`). Num teste que corre frames mais depressa do que o tempo real, a ordem fica sempre a mesma. Passou 4 vezes seguidas sob ASan.
+- **Hash do desenho:** a diferença nos charts (`aef36a…` contra `41c426…` em `draw.hash`) também aparece no `main` sem a G7. Deixei-a como está.
+
+### API
+
+- **Nova:**
+  - `syntax::RecentList`;
+  - `CompletionModel::noteAccepted` e `recent()`;
+  - `TextEdit::topInset_` (protegido).
+- **Removidas:** as funções globais `syntax::noteAccepted` e `syntax::recentRank`, acrescentadas na ronda 1 e ainda sem merge.
+- **Sem alteração:** o valor por omissão dos pares automáticos continua ligado e fica para decisão do utilizador.
+
+### Testes
+
+- **Release**: 90/90.
+- **ASan/UBSan** (árvore de `check.sh`, refeita): 12/12 nos testes do editor (code_editor, code_outline, code_editor_keys, retained_idle, g5, g7, g3_monkey, g3_monkey_reduce, zen_driver, zen_idle e os dois refuses).

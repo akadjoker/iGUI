@@ -81,12 +81,6 @@ unsigned& nextHandle()
     return next;
 }
 
-ct::Vector<String>& recentList()
-{
-    static ct::Vector<String>* list = new ct::Vector<String>();
-    return *list;
-}
-
 } // namespace
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -582,9 +576,9 @@ int fuzzyScore(StringView pattern, StringView word, unsigned long long* matched)
     return best < 1 ? 1 : best;
 }
 
-void noteAccepted(StringView label)
+void RecentList::note(StringView label)
 {
-    ct::Vector<String>& list = recentList();
+    ct::Vector<String>& list = list_;
     for (size_t i = 0; i < list.size(); ++i)
         if (list[i].size() == label.size() && memcmp(list[i].c_str(), label.data(), label.size()) == 0)
         {
@@ -595,9 +589,9 @@ void noteAccepted(StringView label)
     list.push_back(String(label.data(), label.size()));
 }
 
-int recentRank(StringView label)
+int RecentList::rank(StringView label) const
 {
-    const ct::Vector<String>& list = recentList();
+    const ct::Vector<String>& list = list_;
     for (size_t i = list.size(); i-- > 0;)
         if (list[i].size() == label.size() && memcmp(list[i].c_str(), label.data(), label.size()) == 0)
             return static_cast<int>(i) + 1;
@@ -641,7 +635,7 @@ void CompletionModel::filter(StringView prefix)
         if (s < 0) continue;
         if (!prefix.empty())
         {
-            const int r = recentRank(StringView(item.text.c_str(), item.text.size()));
+            const int r = recent_.rank(StringView(item.text.c_str(), item.text.size()));
             if (r > 0) s += 12 + r;
         }
         if (!item.filterText.empty() && !(item.filterText == item.text)) mask = 0;

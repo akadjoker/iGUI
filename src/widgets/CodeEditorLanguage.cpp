@@ -625,13 +625,21 @@ bool CodeEditor::acceptCompletion()
     const CompletionItem item = completionItems_[static_cast<size_t>(completionSelected_)];
     const CompletionContext ctx = completionContext_;
     closeCompletion();
-    syntax::noteAccepted(StringView(item.text.c_str(), item.text.size()));
+    completionModel_.noteAccepted(StringView(item.text.c_str(), item.text.size()));
     const String& insert = item.insertText.empty() ? item.text : item.insertText;
-    // With extra cursors a plain word is typed at each, as before.
+    // With extra cursors a plain item replaces the word before every cursor.
     if (!extraCursors_.empty() && !item.snippet && !item.hasRange && item.additionalEdits.empty())
     {
-        if (insert.size() >= ctx.prefix.size() && strncmp(insert.c_str(), ctx.prefix.c_str(), ctx.prefix.size()) == 0)
-            typeText(insert.c_str() + ctx.prefix.size());
+        auto wordStart = [&](TextPos p) -> TextPos
+        {
+            const String& text = lineAt(p.line);
+            size_t at = utf8ByteOffset(text, p.col);
+            while (at > 0 && identChar(text[at - 1])) --at;
+            return posOf(p.line, utf8Length(String(text.c_str(), at)));
+        };
+        selAnchor_ = wordStart(cursor_);
+        for (CursorState& c: extraCursors_) c.anchor = wordStart(c.pos);
+        typeText(insert.c_str());
         markDirty();
         return true;
     }
@@ -664,10 +672,18 @@ bool CodeEditor::acceptCompletion()
         start.line += shift;
         end.line += shift;
     }
+    // A choice of a snippet field: the fields follow the replacement.
+    const bool inField = snippetActive() && !item.snippet && item.additionalEdits.empty() && start.line == end.line &&
+                         !strchr(insert.c_str(), '\n');
     if (item.snippet)
         insertSnippetAt(start, end, insert);
     else
         replaceRange(start, end, insert);
+    if (inField)
+    {
+        snippetEdited(start, end, utf8Length(insert));
+        mirrorSnippetField();
+    }
     if (own) endUndoGroup();
     markDirty();
     return true;
@@ -1029,9 +1045,8 @@ bool CodeEditor::insertSnippetAt(TextPos start, TextPos end, const String& body)
     const TextPos after = cursor_;
     auto at = [&](int byte) -> TextPos
     {
-        // A stop right after a newline sits after the indentation too.
-        int b = mapped[static_cast<size_t>(byte)];
-        if (byte > 0 && sn.text[static_cast<size_t>(byte - 1)] == '\n') b += static_cast<int>(indent.size());
+        // mapped already puts a stop right after a newline after the indentation.
+        const int b = mapped[static_cast<size_t>(byte)];
         return advance(start, String(text.c_str(), static_cast<size_t>(b)));
     };
     ct::Vector<SnippetField> fields;
@@ -1071,8 +1086,14 @@ bool CodeEditor::insertSnippetAt(TextPos start, TextPos end, const String& body)
             });
     snippetFields_.clear();
     for (int i: idx) snippetFields_.push_back(fields[static_cast<size_t>(i)]);
+    snippetVersion_ = docVersion_;
     selectSnippetField(0);
     return true;
+}
+
+void CodeEditor::dropStaleSnippet()
+{
+    if (snippetActive() && snippetVersion_ != docVersion_) endSnippet();
 }
 
 void CodeEditor::endSnippet()
@@ -1152,6 +1173,7 @@ void CodeEditor::selectSnippetField(int index)
 
 bool CodeEditor::nextSnippetField()
 {
+    dropStaleSnippet();
     if (!snippetActive()) return false;
     const int number = snippetFieldNumber();
     // The next field with another number.
@@ -1171,6 +1193,7 @@ bool CodeEditor::nextSnippetField()
 
 bool CodeEditor::previousSnippetField()
 {
+    dropStaleSnippet();
     if (!snippetActive()) return false;
     const int number = snippetFieldNumber();
     for (int i = snippetActive_ - 1; i >= 0; --i)
@@ -1241,6 +1264,7 @@ void CodeEditor::snippetEdited(TextPos a, TextPos b, int inserted)
             else e.col = active ? a.col + inserted : a.col;
         }
     }
+    snippetVersion_ = docVersion_;
 }
 
 void CodeEditor::mirrorSnippetField()
@@ -1455,10 +1479,24 @@ void CodeEditor::moveDiagnostics(int line, int removed, int inserted)
             (void)isEnd;
         }
     };
+    const int last = lineCount() - 1;
     for (Diagnostic& d: diagnostics_)
     {
         move(d.range.startLine, d.range.startCol, false);
         move(d.range.endLine, d.range.endCol, true);
+        // Never past the end of the text.
+        auto clamp = [&](int& l, int& c)
+        {
+            if (l > last)
+            {
+                l = last;
+                c = lineColCount(last);
+            }
+            if (l < 0) l = 0;
+            c = imax(0, imin(c, lineColCount(l)));
+        };
+        clamp(d.range.startLine, d.range.startCol);
+        clamp(d.range.endLine, d.range.endCol);
         if (d.range.endLine < d.range.startLine || (d.range.endLine == d.range.startLine && d.range.endCol < d.range.startCol))
         {
             d.range.endLine = d.range.startLine;
@@ -2275,6 +2313,8 @@ void CodeEditor::updateSticky()
 {
     stickyLines_.clear();
     stickyHeight_ = 0.0f;
+    // The band can hold up to 4 lines: the cursor keeps clear of it.
+    topInset_ = stickyScroll_ ? 4.0f * lineHeight() : 0.0f;
     if (!stickyScroll_ || lineHeight() <= 0.0f || scrollY_ <= 0.0f) return;
     const ct::Vector<syntax::Symbol>& list = symbols();
     if (list.empty()) return;
@@ -2396,6 +2436,7 @@ void CodeEditor::onTextInput(KeyEvent& e)
 {
     WidgetApp::DeletionHold hold;
     dismissHover();
+    dropStaleSnippet();
     if (bar_ != Bar::None && !e.ctrl && !e.alt)
     {
         clearPreEdit();
@@ -2479,6 +2520,7 @@ void CodeEditor::onKeyPress(KeyEvent& e)
     WidgetApp::DeletionHold hold;
     namespace Key = ig::retained::Key;
     dismissHover();
+    dropStaleSnippet();
     if (bar_ != Bar::None && barKey(e)) return;
     if ((renameActive_ || peekVisible_ || referencesVisible_) && navigationKey(e)) return;
     if (e.key == Key::Escape && sigVisible_ && !completionVisible_ && extraCursors_.empty() && !snippetActive())
@@ -2558,9 +2600,19 @@ void CodeEditor::onKeyPress(KeyEvent& e)
     // Alt+Shift+arrows: the column selection grows from where it started.
     if (e.alt && e.shift && !e.ctrl && (e.key == Key::Up || e.key == Key::Down || e.key == Key::Left || e.key == Key::Right))
     {
-        if (extraCursors_.empty() && !hasSelection())
+        // The stored column is only used while the cursors still are what it made.
+        bool live = columnHead_.line >= 0 && columnHead_.line < lineCount() && columnAnchor_.line >= 0 &&
+                    columnAnchor_.line < lineCount() &&
+                    static_cast<int>(extraCursors_.size()) == imax(columnHead_.line - columnAnchor_.line, columnAnchor_.line - columnHead_.line);
+        if (live)
         {
-            columnAnchor_ = cursor_;
+            const int len = lineColCount(columnHead_.line);
+            live = cursor_ == posOf(columnHead_.line, imin(columnHead_.col, len)) &&
+                   selAnchor_ == posOf(columnHead_.line, imin(columnAnchor_.col, len));
+        }
+        if (!live)
+        {
+            columnAnchor_ = hasSelection() ? selAnchor_ : cursor_;
             columnHead_ = cursor_;
         }
         TextPos head = columnHead_;
@@ -2568,6 +2620,11 @@ void CodeEditor::onKeyPress(KeyEvent& e)
         else if (e.key == Key::Down && head.line < lineCount() - 1) ++head.line;
         else if (e.key == Key::Left && head.col > 0) --head.col;
         else if (e.key == Key::Right) ++head.col;
+        // The head goes no further right than the longest line of the column.
+        int widest = 0;
+        const int lo = imin(columnAnchor_.line, head.line), hi = imax(columnAnchor_.line, head.line);
+        for (int l = lo; l <= hi; ++l) widest = imax(widest, lineColCount(l));
+        head.col = imin(head.col, widest);
         const TextPos anchor = columnAnchor_;
         setColumnSelection(anchor, head);
         columnHead_ = head;

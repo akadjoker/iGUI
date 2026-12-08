@@ -1680,7 +1680,8 @@ void TextEdit::ensureCursorVisible()
     int cursorVRow = logicalToVisualRow(cursor_.line, cursorRowInLine);
     float cy = cursorVRow * lineHeight();
 
-    if (cy < scrollY_) scrollY_ = cy;
+    const float inset = fminf(topInset_, rect_.h * 0.5f);
+    if (cy < scrollY_ + inset) scrollY_ = cy - inset;
     else if (cy + lineHeight() > scrollY_ + rect_.h)
         scrollY_ = cy + lineHeight() - rect_.h;
 

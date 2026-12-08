@@ -127,11 +127,19 @@ void testFuzzy()
     bool hasTarget = false;
     for (int i = 0; i < model.size(); ++i) hasTarget = hasTarget || model.at(i).text == "target";
     check(!hasTarget, "target is out: its g is not a word start");
-    sx::noteAccepted("GetValues");
+    model.noteAccepted("GetValues");
     model.filter("gv");
     check(model.size() > 0 && model.at(0).text == "GetValues", "the item accepted lately goes first");
     model.filter("");
     check(model.size() == 7 && model.at(0).text == "GetValues" && model.at(6).text == "target", "an empty prefix keeps all, by sortText");
+    // Recency belongs to the model: another editor's list does not see it.
+    sx::CompletionModel other;
+    ct::Vector<sx::CompletionItem> same = model.items();
+    other.setItems(same, false);
+    other.filter("gv");
+    check(other.size() == 5 && other.at(0).text == "get_value", "another model ranks without that recency");
+    model.clear();
+    check(model.recent().rank("GetValues") > 0, "clear() keeps the recency");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -673,6 +681,162 @@ void testNavigation()
 //  Editing
 // ═════════════════════════════════════════════════════════════════════════════
 
+// ═════════════════════════════════════════════════════════════════════════════
+//  Round 2
+// ═════════════════════════════════════════════════════════════════════════════
+
+void testSnippetIndent()
+{
+    printf("-- a stop right after a newline on an indented line\n");
+    Bench b("t.cs", "    \n");
+    b.ed->setCursorPos(0, 4);
+    b.ed->insertSnippet("x\n${1:y}z");
+    check(b.line(0) == "    x" && b.line(1) == "    yz", "the new line takes the indentation");
+    TextEdit::TextPos s, e;
+    check(b.ed->snippetFieldRange(0, s, e) && s.line == 1 && s.col == 4 && e.col == 5, "the field covers y");
+    check(b.ed->selectedText() == "y", "y selected");
+    b.ed->setText("        \n");
+    b.ed->setCursorPos(0, 8);
+    b.ed->insertSnippet("a\n$0");
+    check(b.line(1) == "        " && b.ed->cursorPos().line == 1 && b.ed->cursorPos().col == 8, "$0 after the newline: after the indentation");
+}
+
+void testSnippetStale()
+{
+    printf("-- edits the snippet fields do not follow end the snippet\n");
+    Bench b("t.cs", "\n");
+    // Paste over the first field.
+    b.ed->insertSnippet("f(${1:alpha}, ${2:beta})");
+    b.h.io().setClipboardText("QQQQQQQ");
+    b.key(Key::V, false, true);
+    b.h.frame();
+    check(!b.ed->snippetActive(), "paste: the snippet ends");
+    b.key(Key::Tab);
+    check(b.line(0).find("QQQQQQQ") != String::npos && b.ed->selectedText() != "a, beta" && b.ed->selectedText() != "QQQQ",
+            "paste: Tab does not select a stale range");
+    // Undo inside a field.
+    b.ed->setText("\n");
+    b.ed->insertSnippet("g(${1:one}, ${2:two})");
+    b.type("longer");
+    b.ed->undo();
+    b.h.frame();
+    check(!b.ed->snippetActive(), "undo: the snippet ends");
+    // Ctrl+Backspace inside a field.
+    b.ed->setText("\n");
+    b.ed->insertSnippet("h(${1:word}, ${2:next})");
+    b.key(Key::Right);
+    b.key(Key::Backspace, false, true);
+    check(!b.ed->snippetActive() || b.ed->snippetFieldCount() == 0, "Ctrl+Backspace: the snippet ends");
+    // A choice picked keeps the fields where they are.
+    b.ed->setText("\n");
+    b.ed->insertSnippet("${1|public,protected|} int ${2:x};");
+    b.key(Key::Down);
+    b.key(Key::Return);
+    check(b.line(0) == "protected int x;" && b.ed->snippetActive(), "a choice picked: still in the snippet");
+    b.key(Key::Tab);
+    check(b.ed->selectedText() == "x", "and Tab selects the next field where it now is");
+}
+
+void testAcceptAtCursors()
+{
+    printf("-- accepting with extra cursors\n");
+    Bench b("t.cs", "int FooBar = 0;\nfb\nfb\n");
+    b.ed->setCursorPos(1, 2);
+    b.ed->addCursor(2, 2);
+    b.ed->requestCompletion();
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(b.ed->completionItems().size()); ++i)
+        if (b.ed->completionItems()[static_cast<size_t>(i)].text == "FooBar") at = i;
+    check(at >= 0, "fb finds FooBar");
+    b.ed->selectCompletion(at);
+    b.key(Key::Tab);
+    check(b.line(1) == "FooBar" && b.line(2) == "FooBar", "the typed word is replaced at every cursor");
+}
+
+void testDiagnosticsAtEnd()
+{
+    printf("-- diagnostics stay inside the text after a delete at the end\n");
+    Bench b("t.cs", "a\nb\nc\nd");
+    ct::Vector<sx::Diagnostic> list;
+    list.push_back(diag(3, 0, 3, 1, sx::Severity::Error, "last"));
+    list.push_back(diag(2, 0, 3, 1, sx::Severity::Warning, "two lines"));
+    b.ed->setDiagnostics(list);
+    b.ed->replaceRange({ 1, 1 }, { 3, 1 }, "");
+    bool inside = true;
+    for (const sx::Diagnostic& d: b.ed->diagnostics())
+        inside = inside && d.range.startLine < b.ed->lineCount() && d.range.endLine < b.ed->lineCount() &&
+                 d.range.startCol <= static_cast<int>(b.line(d.range.startLine).size()) &&
+                 d.range.endCol <= static_cast<int>(b.line(d.range.endLine).size());
+    check(b.ed->lineCount() == 2 && inside, "every range inside the text");
+    b.ed->setCursorPos(0, 0);
+    b.key(Key::F8);
+    check(b.ed->cursorPos().line < b.ed->lineCount(), "F8 lands on a line that exists");
+}
+
+void testColumnKeys()
+{
+    printf("-- Alt+Shift+arrows: clamped head, fresh anchor\n");
+    Bench b("t.cs", "ab\ncd\nef\ngh\n");
+    b.ed->setCursorPos(0, 0);
+    for (int i = 0; i < 50; ++i) b.key(Key::Right, true, false, true);
+    b.key(Key::Left, true, false, true);
+    check(b.ed->cursorPos().col == 1, "after many Rights one Left moves back at once");
+    // A plain selection made after a column one: the column starts from it.
+    b.ed->setColumnSelection({ 0, 0 }, { 2, 1 });
+    b.ed->clearExtraCursors();
+    b.ed->setSelection({ 1, 0 }, { 1, 2 });
+    b.key(Key::Down, true, false, true);
+    check(b.ed->cursorCount() == 2 && b.ed->cursorPos().line == 2, "the column grows from the current selection, not the old one");
+}
+
+void testStickyCursor()
+{
+    printf("-- the cursor never hides under the sticky band\n");
+    String text = "namespace N\n{\n    class C\n    {\n        void M()\n        {\n";
+    for (int i = 0; i < 60; ++i) text.append("            x = 1;\n");
+    text.append("        }\n    }\n}\n");
+    Bench b("t.cs", text.c_str(), 600.0f, 300.0f);
+    b.ed->setStickyScroll(true);
+    b.ed->scrollToLine(20);
+    b.h.frame();
+    const int band = static_cast<int>(b.ed->stickyLines().size());
+    const int top = b.ed->firstVisibleLine();
+    check(band == 3, "three sticky lines");
+    b.ed->setCursorPos(top + band + 2, 12);
+    b.h.frame();
+    b.key(Key::Up);
+    b.key(Key::Up);
+    b.key(Key::Up);
+    b.h.frame();
+    const int line = b.ed->cursorPos().line;
+    char what[128];
+    snprintf(what, sizeof what, "Up: line %d below the band (top %d, %d sticky)", line, b.ed->firstVisibleLine(),
+            static_cast<int>(b.ed->stickyLines().size()));
+    check(line >= b.ed->firstVisibleLine() + static_cast<int>(b.ed->stickyLines().size()), what);
+    b.ed->reveal(40, 0);
+    b.h.frame();
+    snprintf(what, sizeof what, "reveal: line 40 below the band (top %d, %d sticky)", b.ed->firstVisibleLine(),
+            static_cast<int>(b.ed->stickyLines().size()));
+    check(40 >= b.ed->firstVisibleLine() + static_cast<int>(b.ed->stickyLines().size()), what);
+}
+
+void testStickyRevealShort()
+{
+    // A short editor: a third of it is less than the band.
+    String text = "namespace N\n{\n    class C\n    {\n        void M()\n        {\n";
+    for (int i = 0; i < 60; ++i) text.append("            x = 1;\n");
+    text.append("        }\n    }\n}\n");
+    char what[128];
+    Bench small("t.cs", text.c_str(), 600.0f, 130.0f);
+    small.ed->setStickyScroll(true);
+    small.h.frame();
+    small.ed->reveal(40, 0);
+    small.h.frame();
+    snprintf(what, sizeof what, "reveal in a short editor: below the band (top %d, %d sticky)", small.ed->firstVisibleLine(),
+            static_cast<int>(small.ed->stickyLines().size()));
+    check(40 >= small.ed->firstVisibleLine() + static_cast<int>(small.ed->stickyLines().size()), what);
+}
+
 void testColumnSelection()
 {
     printf("-- column selection\n");
@@ -987,6 +1151,13 @@ int main()
     testDiagnostics();
     testRename();
     testNavigation();
+    testSnippetIndent();
+    testSnippetStale();
+    testAcceptAtCursors();
+    testDiagnosticsAtEnd();
+    testColumnKeys();
+    testStickyCursor();
+    testStickyRevealShort();
     testColumnSelection();
     testAutoPairs();
     testSticky();

@@ -861,19 +861,19 @@ public:
     /// @brief requestFrame() from any thread (a worker that finished, a network callback, a timer thread): the next update() on the
     ///        thread that drives the window sees it, and the loop is woken if it is asleep: it calls IO::wakeLoop (the zen adapter
     ///        sets it to platform_wake(), which ends the platform's wait for events at once), so a loop that sleeps with nothing to do
-    ///        and no time limit still paints within a frame of this call. This is the ONLY function of the library that may be called
-    ///        from another thread (requestFrame(), requestFrameIn() and every widget call are for the thread that drives the window:
+    ///        and no time limit still paints within a frame of this call. With post() below, this is the only function of the library that may
+    ///        be called from another thread (requestFrame(), requestFrameIn() and every widget call are for the thread that drives the window:
     ///        write the data first, then call this; the loop reads it on its next frame). Not before the first update() (the hook is
     ///        read there; the first frame is painted anyway), not after the application is destroyed.
-    /// @brief Runs @p fn on the thread that drives the window, at the start of the next update(), in the order posted. May be called
-    ///        from any thread (the loop is woken as by requestFrameFromAnyThread): how a worker hands a result to the widgets.
-    void post(ct::Function<void()> fn);
     void requestFrameFromAnyThread()
     {
         __atomic_store_n(&wakeFromThread_, 1, __ATOMIC_RELEASE);
         void (*const wake)() = __atomic_load_n(&wakeLoop_, __ATOMIC_ACQUIRE);
         if (wake) wake();
     }
+    /// @brief Runs @p fn on the thread that drives the window, at the start of the next update(), in the order posted. May be called
+    ///        from any thread (the loop is woken as by requestFrameFromAnyThread): how a worker hands a result to the widgets.
+    void post(ct::Function<void()> fn);
     /// @brief The application's clock, in seconds: the time update() has been given (the sum of the delta times), which keeps
     ///        running while frames are skipped. What a blink is counted by.
     double clockSeconds() const

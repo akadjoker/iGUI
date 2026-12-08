@@ -334,8 +334,17 @@ String snippetPlainText(StringView source);
 int fuzzyScore(StringView pattern, StringView word, unsigned long long* matched = nullptr);
 
 // Items accepted lately rank higher (shared by every editor).
-void noteAccepted(StringView label);
-int recentRank(StringView label); // 0 for none, higher for later
+// The labels accepted lately, the last 32: they rank higher in the list.
+class RecentList
+{
+public:
+    void note(StringView label);
+    int rank(StringView label) const; // 0 for none, higher for later
+    void clear() { list_.clear(); }
+
+private:
+    ct::Vector<String> list_;
+};
 
 // The filtered view of a completion list, best first: both editors' popups.
 class CompletionModel
@@ -351,6 +360,9 @@ public:
     int indexAt(int i) const { return order_[static_cast<size_t>(i)]; } // in the list as given
     unsigned long long matchedAt(int i) const { return masks_[static_cast<size_t>(i)]; }
     bool incomplete() const { return incomplete_; }
+    // Recency is per model (per editor): clear() keeps it.
+    void noteAccepted(StringView label) { recent_.note(label); }
+    RecentList& recent() { return recent_; }
     const ct::Vector<CompletionItem>& items() const { return items_; }
     ct::Vector<CompletionItem>& items() { return items_; }
 
@@ -360,6 +372,7 @@ private:
     ct::Vector<int> scores_;
     ct::Vector<unsigned long long> masks_;
     bool incomplete_ = false;
+    RecentList recent_;
 };
 
 // ── The built-in service ─────────────────────────────────────────────────────
