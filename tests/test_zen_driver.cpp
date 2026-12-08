@@ -188,6 +188,31 @@ void composition(ZenDriver& driver, TextInput& single, TextEdit& multi)
     preEdit(driver, "");
 }
 
+void focusBatch(ZenDriver& driver)
+{
+    auto& widgets = driver.app.widgets();
+    auto* stage = widgets.addStage("focus batch");
+    auto* body = stage->createChild<BoxLayout>(LayoutDir::Vertical);
+    body->setStretch(1);
+    auto* first = body->createChild<TextInput>("");
+    auto* second = body->createChild<TextInput>("");
+    widgets.setStage("focus batch");
+    widgets.setFocused(first);
+    driver.frames();
+    driver.key(KEY_TAB);
+    driver.type("abc");
+    driver.frames();
+    assert(widgets.focused() == second && second->text() == "abc" && first->text().empty());
+    driver.click(driver.find(*first));
+    driver.type("xyz");
+    driver.frames();
+    assert(widgets.focused() == first && first->text() == "xyz" && second->text() == "abc");
+    driver.key(KEY_TAB, KEYMOD_SHIFT);
+    driver.type("é");
+    driver.frames();
+    assert(widgets.focused() == second && second->text() == "abcé" && first->text() == "xyz");
+}
+
 void hostInput(ZenDriver& driver)
 {
     auto& widgets = driver.app.widgets();
@@ -785,6 +810,7 @@ void checks(ZenDriver& driver)
     driver.frames(32);
     assert(gAllocs == focusedAllocs);
 #endif
+    focusBatch(driver);
     hostInput(driver);
     splitters(driver);
     dockDrops(driver);

@@ -44,3 +44,10 @@ A fonte de origem mostra alguns caracteres japoneses do exemplo como pontos de i
 - As setas movem o dia no calendário e Enter escolhe-o. No seletor de cor a roda e as setas verticais mudam o brilho e as setas horizontais mudam o matiz. O teste de raster verifica margens transparentes e o atlas recorta todos os ícones à sua própria célula.
 - As três sementes novas da primeira ronda foram construídas à mão a partir dos casos de regressão da G3. Cada uma abre uma das cenas dedicadas 20–22. O gerador aleatório continua a escolher as cenas da galeria.
 - Release fake passou 74 testes e saltou os três testes OpenGL. O driver de escrita confirmou 64 caracteres no frame de chegada num campo de 4 224 bytes, com 2,51 ms de média e 3,37 ms de máximo nessa execução local.
+
+## Terceira ronda
+
+- Os seis pontos obrigatórios e a lista menor tinham correção e teste. Faltava um teste de Tab no modo retido com o texto na mesma fila. `focusBatch` cobre Tab, clique e Shift+Tab sem frames pelo meio. Sem a correção do ponto 1 o teste aborta.
+- Os ícones de 8 px já não deixam tinta na borda da célula. O teste de raster falha com o desenho antigo e passa com o atual.
+- Em aberto: o teste do `ColorPicker` destruído depois do `App` só verifica a fuga sob ASan. A corrida de `build/` ainda tem de o confirmar. Os testes de IME continuam a injetar o pre-edit pelo handler do adaptador, não pela fila de zen_plataform.
+
