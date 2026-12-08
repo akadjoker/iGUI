@@ -11,6 +11,10 @@
 
 #include "ThrowawayDisplay.hpp"
 
+#ifdef IGUI_ZEN_FAKE_PLATFORM
+#error "XTEST requires the throwaway X11 backend"
+#endif
+
 #include <igui_zen/ZenApp.hpp>
 
 #include <igui/widgets/BasicWidgets.hpp>

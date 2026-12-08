@@ -114,6 +114,7 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    bool wantsTextInput() const override { return true; }
 
     // The clipboard and the right click menu (TextClip.hpp): the field has no selection, so Copy, Cut and Delete work on the whole text.
     bool ownsContextMenu() const override

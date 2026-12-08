@@ -3405,6 +3405,7 @@ void CodeEditor::onTextInput(KeyEvent& e)
     dismissHover();
     if (bar_ != Bar::None && !e.ctrl && !e.alt)
     {
+        clearPreEdit();
         barInput(e.text);
         e.consumed = true;
         return;
@@ -3418,6 +3419,15 @@ void CodeEditor::onTextInput(KeyEvent& e)
         updateCompletion(false);
     else
         closeCompletion();
+}
+
+void CodeEditor::onPreEdit(const String& text, int cursor)
+{
+    if (bar_ != Bar::None)
+    {
+        if (isEnabledInTree() || text.empty()) setPreEdit(text, cursor);
+    }
+    else TextEdit::onPreEdit(text, cursor);
 }
 
 void CodeEditor::onKeyPress(KeyEvent& e)

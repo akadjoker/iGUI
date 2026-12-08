@@ -679,6 +679,7 @@ public:
     bool wantsPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    Rect textInputRect() const { return textInputRect_; }
     // True while a menu bar dropdown or context menu (beginMenu/
     // beginContextMenu) is open, from the frame it opens through the frame
     // it closes (inclusive - same snapshot pointerBlockedByOpenPopup and
@@ -3047,6 +3048,7 @@ private:
     DrawList dialogScrimDrawList_;
     bool wantsKeyboard_;
     bool wantsTextInput_;
+    Rect textInputRect_;
     bool backspacePressed_;
     bool enterPressed_;
     bool homePressed_;
@@ -3075,6 +3077,7 @@ private:
     // (indent, accept an autocomplete suggestion) rather than leaving it for
     // advanceFocus() to move focus with. Reset every frame in consumeEvents.
     bool tabConsumedByWidget_;
+    bool textInputTakesTab_ = false;
     // True while an undo callback is pushing history of its own: undo()/redo()
     // then must not also push the entry the callback just superseded.
     bool historyTouched_ = false;
@@ -3266,6 +3269,7 @@ private:
     // all get the same keys. Returns whether value changed.
     // Os flags são os do inputText (o filtro do que se escreve e o ReadOnly); o
     // inputTextMultiline e o campo do combo não os usam.
+    void releaseTextFocusOutside(WidgetId id, const Rect& bounds);
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,
             unsigned flags = 0u);
     // Corpo comum de plotLines/plotHistogram: histogram escolhe barras em vez de

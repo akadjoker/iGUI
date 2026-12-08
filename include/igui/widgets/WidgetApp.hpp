@@ -742,6 +742,7 @@ public:
     {
         return s_.focused_;
     }
+    Widget* textInputWidget() const;
     /// @brief Focus @p target while @p holder is open; when @p holder closes
     ///        or goes away, the focus goes back to the widget that had it.
     void lendFocus(Widget* holder, Widget* target);

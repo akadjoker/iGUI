@@ -2,6 +2,10 @@
 #include <igui_zen/ZenApp.hpp>
 #include <stdlib.h>
 
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+#include <igui/Gui.hpp>
+#endif
+
 #include <platform.h>
 
 #include <stdio.h>
@@ -16,6 +20,104 @@ namespace rt = ig::retained;
 
 namespace
 {
+
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+ig::KeyCode immediateKey(int key)
+{
+    switch (key)
+    {
+        case KEY_BACKSPACE: return KeyCode::Backspace;
+        case KEY_ENTER:
+        case KEY_KP_ENTER: return KeyCode::Enter;
+        case KEY_DELETE: return KeyCode::Delete;
+        case KEY_INSERT: return KeyCode::Insert;
+        case KEY_TAB: return KeyCode::Tab;
+        case KEY_LEFT: return KeyCode::Left;
+        case KEY_RIGHT: return KeyCode::Right;
+        case KEY_UP: return KeyCode::Up;
+        case KEY_DOWN: return KeyCode::Down;
+        case KEY_HOME: return KeyCode::Home;
+        case KEY_END: return KeyCode::End;
+        case KEY_PAGE_UP: return KeyCode::PageUp;
+        case KEY_PAGE_DOWN: return KeyCode::PageDown;
+        case KEY_ESCAPE: return KeyCode::Escape;
+        case KEY_A: return KeyCode::A;
+        case KEY_C: return KeyCode::C;
+        case KEY_D: return KeyCode::D;
+        case KEY_F: return KeyCode::F;
+        case KEY_H: return KeyCode::H;
+        case KEY_N: return KeyCode::N;
+        case KEY_O: return KeyCode::O;
+        case KEY_S: return KeyCode::S;
+        case KEY_V: return KeyCode::V;
+        case KEY_X: return KeyCode::X;
+        case KEY_Y: return KeyCode::Y;
+        case KEY_Z: return KeyCode::Z;
+        case KEY_F4: return KeyCode::F4;
+        case KEY_F5: return KeyCode::F5;
+        case KEY_SPACE: return KeyCode::Space;
+        default: return KeyCode::None;
+    }
+}
+
+ig::Event immediateEvent(const ::Event& e, float scale, ig::Vec2 origin, const rt::IO& io)
+{
+    switch (e.type)
+    {
+        case EVENT_KEY:
+        {
+            const auto key = immediateKey(e.data.key.key);
+            if (!e.data.key.down || key == KeyCode::None) return {};
+            return ig::Event::keyDown(key, (e.data.key.mods & KEYMOD_CTRL) != 0, (e.data.key.mods & KEYMOD_SHIFT) != 0);
+        }
+        case EVENT_CHAR:
+        {
+            uint32_t cp = e.data.codepoint;
+            if (cp < 32u || cp == 127u || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu)) return {};
+            char text[4];
+            const int size = cp < 0x80u ? 1 : cp < 0x800u ? 2 : cp < 0x10000u ? 3 : 4;
+            for (int i = size - 1; i > 0; --i)
+            {
+                text[i] = static_cast<char>(0x80u | (cp & 0x3fu));
+                cp >>= 6;
+            }
+            const uint32_t lead[] = {0, 0xc0u, 0xe0u, 0xf0u};
+            text[0] = static_cast<char>(lead[size - 1] | cp);
+            return ig::Event::textInput(StringView(text, size));
+        }
+        case EVENT_TEXT_EDIT:
+            return ig::Event::textEditing(StringView(e.data.edit.text), e.data.edit.cursor > 0 ? e.data.edit.cursor : 0);
+        case EVENT_MOUSE_MOVE:
+            return ig::Event::pointerMove(e.data.mouse.x / scale - origin.x, e.data.mouse.y / scale - origin.y);
+        case EVENT_MOUSE_BUTTON:
+        {
+            const int button = e.data.mouse.button;
+            PointerButton pointer;
+            if (button == MOUSE_LEFT) pointer = PointerButton::Left;
+            else if (button == MOUSE_MIDDLE) pointer = PointerButton::Middle;
+            else if (button == MOUSE_RIGHT) pointer = PointerButton::Right;
+            else return {};
+            const float x = e.data.mouse.x / scale - origin.x;
+            const float y = e.data.mouse.y / scale - origin.y;
+            return e.data.mouse.down ? ig::Event::pointerDown(pointer, x, y, io.keyCtrl, io.keyShift)
+                                     : ig::Event::pointerUp(pointer, x, y, io.keyCtrl, io.keyShift);
+        }
+        case EVENT_MOUSE_WHEEL:
+        {
+            ig::Event wheel;
+            wheel.type = EventType::PointerWheel;
+            wheel.wheelX = e.data.wheel.x;
+            wheel.wheelY = e.data.wheel.y;
+            wheel.control = io.keyCtrl;
+            wheel.shift = io.keyShift;
+            return wheel;
+        }
+        case EVENT_WINDOW_FOCUS:
+            return e.data.focus.gained ? ig::Event{} : ig::Event::focusLost();
+        default: return {};
+    }
+}
+#endif
 
 // The retained widgets use SDL keycodes, so keys are translated to those.
 int sdlKey(int key)
@@ -116,6 +218,9 @@ App::~App()
     // Dialogs first, the main window last: the GL context lives in the main window.
     for (int i = static_cast<int>(windows_.size()) - 1; i >= 0; --i)
         destroyWindow(windows_[static_cast<size_t>(i)]);
+    widgets().setTextureUpload(nullptr);
+    widgets().setTextureUpdate(nullptr);
+    widgets().setTextureDestroy(nullptr);
     windows_.clear();
     main_ = current_ = nullptr;
     rt::DestroyContext(context_);
@@ -149,7 +254,8 @@ bool App::create(const Config &config)
     // silent fall back to the software rasteriser. Unset or "soft": as before.
     const char* shotBackend = getenv("ZEN_SCREENSHOT") ? getenv("ZEN_SCREENSHOT_BACKEND") : nullptr;
     const bool shotGl = shotBackend && !strcmp(shotBackend, "gl");
-    const bool preferGl = config.preferOpenGL || shotGl;
+    const bool shotSoft = shotBackend && !strcmp(shotBackend, "soft");
+    const bool preferGl = shotGl || (config.preferOpenGL && !shotSoft);
 
     WindowConfig cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -315,12 +421,23 @@ bool App::create(const Config &config)
 
     rt::WidgetApp& app = widgets();
     app.setTextureUpload(
-            [this](const unsigned char* p, int w, int h) { return createTexture(w, h, p); });
+            [this](const unsigned char* p, int w, int h) {
+                const auto texture = createTexture(w, h, p);
+                if (texture) uploadedTextures_.push_back(texture);
+                return texture;
+            });
     app.setTextureUpdate([this](rt::TextureHandle t, const unsigned char* p, int w, int h)
             { return updateTexture(t, p, w, h); });
-    app.setTextureDestroy([this](rt::TextureHandle t) { destroyTexture(t); });
+    app.setTextureDestroy([this](rt::TextureHandle t) {
+        for (auto it = uploadedTextures_.begin(); it != uploadedTextures_.end(); ++it)
+        {
+            if (it->value != t.value) continue;
+            uploadedTextures_.erase(it);
+            break;
+        }
+        destroyTexture(t);
+    });
 
-    window_text_input_start(pw);
     applyPlacement(main_, config.placement);
     return true;
 }
@@ -383,7 +500,6 @@ App::Window *App::openWindow(const WindowDesc &desc)
     PlatformWindow *pw = window_create(&cfg);
     if (!pw)
         return nullptr;
-    window_text_input_start(pw);
 
     Window *w = new Window();
     w->platform = pw;
@@ -435,9 +551,12 @@ bool App::blockedByModal(const Window *w) const
 void App::destroyWindow(Window *w)
 {
     makeCurrent(w);
+    if (useGl_) window_make_current_on(w->platform, main_->platform);
     widgets().releaseSurface();
     if (w == main_)
     {
+        for (auto texture : uploadedTextures_) destroyTexture(texture);
+        uploadedTextures_.clear();
         destroyTexture(atlas_.texture());
         if (atlas_.dynamicEnabled())
             destroyTexture(atlas_.dynamicTexture());
@@ -507,8 +626,32 @@ bool App::pump(bool skipBlocked)
             w->closing = true;
             continue;
         }
-        if (skipBlocked && blockedByModal(w))
+        const bool blocked = blockedByModal(w);
+        if (window_text_input_active(w->platform) == blocked)
+        {
+            if (blocked) window_text_input_stop(w->platform);
+            else window_text_input_start(w->platform);
+        }
+        if (skipBlocked && blocked)
+        {
+            window_begin_frame(w->platform);
+            ::Event ignored;
+            while (poll_event(w->platform, &ignored)) {}
+            if (w->composing_ && w->textInputWidget_)
+            {
+                makeCurrent(w);
+                if (auto* focused = widgets().focused()) focused->onPreEdit({}, 0);
+            }
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+            if (w == main_ && immediateInput_ && w->immediateTextInput_)
+                immediateInput_->pushEvent(ig::Event::focusLost());
+#endif
+            w->composing_ = w->immediateTextInput_ = false;
+            w->discardPreEdit_ = w->resetIme_ = false;
+            w->textInputWidget_ = nullptr;
+            w->textInputRect_ = {};
             continue;
+        }
         if (probe_ && w == main_)
             probe_(0, probeUser_);
         window_begin_frame(w->platform);
@@ -588,63 +731,172 @@ void App::feedInput(PlatformWindow *pw)
     io.keyAlt = key_down(pw, KEY_LEFT_ALT) || key_down(pw, KEY_RIGHT_ALT);
     io.keySuper = key_down(pw, KEY_LEFT_SUPER) || key_down(pw, KEY_RIGHT_SUPER);
 
-    Event e;
+    ::Event e;
     while (poll_event(pw, &e))
+        handleEvent(pw, e, io);
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+    if (pw == main_->platform && immediateInput_ && immediateInput_->enabled() && immediateButtons_)
+        for (int i = 0; i < 3; ++i)
+            if (immediateButtons_ & (1u << i)) io.mouseDown[i] = false;
+#endif
+}
+
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+void App::bindImmediateInput(ig::Context* context, ig::Rect region)
+{
+    if (context == immediateInput_ && region.x == immediateRegion_.x && region.y == immediateRegion_.y &&
+            region.w == immediateRegion_.w && region.h == immediateRegion_.h) return;
+    if (context != immediateInput_)
     {
-        if (eventHook_) eventHook_(e);
-        if (e.type == EVENT_MOUSE_WHEEL)
+        immediateInput_ = context;
+        immediateKeyboard_ = context && (region.w <= 0.0f || region.h <= 0.0f);
+        immediateButtons_ = 0;
+        if (immediateKeyboard_ && main_ && current_ == main_) widgets().setFocused(nullptr);
+    }
+    immediateRegion_ = region;
+    if (main_) main_->textInputRect_ = {};
+}
+#endif
+
+void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
+{
+    if (eventHook_) eventHook_(e);
+    auto& w = *current_;
+    if (e.type == EVENT_KEY && e.data.key.down)
+    {
+        if (e.data.key.key == KEY_ESCAPE && w.composing_)
         {
-            io.mouseWheelX += e.data.wheel.x;
-            io.mouseWheelY += e.data.wheel.y;
+            w.composing_ = false;
+            w.discardPreEdit_ = w.resetIme_ = true;
+            io.setPreEdit("", 0);
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+            if (&w == main_ && immediateInput_ && immediateKeyboard_)
+                immediateInput_->pushEvent(ig::Event::textEditing({}, 0));
+#endif
+            return;
         }
-        else if (e.type == EVENT_WINDOW_DROP)
+        if (e.data.key.key != KEY_ESCAPE) w.discardPreEdit_ = false;
+    }
+    else if (e.type == EVENT_TEXT_EDIT)
+    {
+        if (w.discardPreEdit_ && e.data.edit.text[0]) return;
+        w.discardPreEdit_ = false;
+        w.composing_ = e.data.edit.text[0] != '\0';
+    }
+    else if (e.type == EVENT_CHAR)
+        w.composing_ = w.discardPreEdit_ = false;
+    else if (e.type == EVENT_WINDOW_FOCUS && !e.data.focus.gained)
+        w.composing_ = w.discardPreEdit_ = false;
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+    if (immediateInput_ && immediateInput_->enabled() && pw == main_->platform)
+    {
+        const float scale = scaleOf(pw);
+        const bool pointer = e.type == EVENT_MOUSE_MOVE || e.type == EVENT_MOUSE_BUTTON || e.type == EVENT_MOUSE_WHEEL;
+        const bool whole = immediateRegion_.w <= 0.0f || immediateRegion_.h <= 0.0f;
+        const bool positioned = e.type == EVENT_MOUSE_MOVE || e.type == EVENT_MOUSE_BUTTON;
+        int mx = 0, my = 0;
+        if (e.type == EVENT_MOUSE_WHEEL && !whole) mouse_position(pw, &mx, &my);
+        const float x = (positioned ? e.data.mouse.x : mx) / scale;
+        const float y = (positioned ? e.data.mouse.y : my) / scale;
+        const bool inside = pointer && (whole || immediateRegion_.contains(x, y));
+        unsigned buttonBit = 0;
+        if (e.type == EVENT_MOUSE_BUTTON)
+            buttonBit = e.data.mouse.button == MOUSE_LEFT ? 1u : e.data.mouse.button == MOUSE_RIGHT ? 2u
+                                                                   : e.data.mouse.button == MOUSE_MIDDLE ? 4u : 0u;
+        if (e.type == EVENT_MOUSE_BUTTON && e.data.mouse.down && immediateKeyboard_ != inside)
         {
-            ct::Vector<rt::String> paths;
-            for (int i = 0; i < e.data.drop.count; ++i)
-                paths.push_back(rt::String(e.data.drop.paths[i]));
-            int dx = 0, dy = 0;
-            mouse_position(pw, &dx, &dy);
-            io.addDropEvent(static_cast<float>(dx) / scaleOf(pw), static_cast<float>(dy) / scaleOf(pw), paths);
+            immediateKeyboard_ = inside;
+            if (inside) widgets().setFocused(nullptr);
+            else immediateInput_->pushEvent(ig::Event::focusLost());
         }
-        else if (e.type == EVENT_MOUSE_MOVE)
+        const bool release = buttonBit && !e.data.mouse.down;
+        bool route = immediateKeyboard_ || e.type == EVENT_WINDOW_FOCUS;
+        if (pointer)
+            route = release ? (immediateButtons_ & buttonBit) != 0
+                            : inside || (e.type == EVENT_MOUSE_MOVE && immediateButtons_);
+        if (e.type == EVENT_MOUSE_MOVE && !route)
+            immediateInput_->pushEvent(immediateEvent(e, scale, {immediateRegion_.x, immediateRegion_.y}, io));
+        if (route)
         {
-            // the pointer's way across the frame: a press is where the pointer was, not where the frame ends
-            io.addMouseMoveEvent(static_cast<float>(e.data.mouse.x) / scaleOf(pw), static_cast<float>(e.data.mouse.y) / scaleOf(pw));
-        }
-        else if (e.type == EVENT_MOUSE_BUTTON)
-        {
-            // a press and a release between two frames are both here (the polled state holds the press for a
-            // frame, so a tap was a click a frame late)
-            const int button = e.data.mouse.button == MOUSE_LEFT ? 0 : (e.data.mouse.button == MOUSE_RIGHT ? 1 : (e.data.mouse.button == MOUSE_MIDDLE ? 2 : -1));
-            if (button >= 0)
-                io.addMouseButtonEvent(static_cast<float>(e.data.mouse.x) / scaleOf(pw), static_cast<float>(e.data.mouse.y) / scaleOf(pw), button,
-                        e.data.mouse.down);
-        }
-        else if (e.type == EVENT_CHAR)
-        {
-            const uint32_t c = e.data.codepoint;
-            if (c >= 32u && c != 127u) io.addInputCharacter(c);
-        }
-        else if (e.type == EVENT_TEXT_EDIT)
-        {
-            io.setPreEdit(e.data.edit.text, e.data.edit.cursor);
-        }
-        else if (e.type == EVENT_KEY)
-        {
-            if (e.data.key.down && e.data.key.key == KEY_F2 && !useGl_)
+            const auto event = immediateEvent(e, scale, {immediateRegion_.x, immediateRegion_.y}, io);
+            if (event.type != EventType::None) immediateInput_->pushEvent(event);
+            if (buttonBit)
             {
-                raster_.setSamples(raster_.samples() % 4 + 1);
-                continue;
+                if (e.data.mouse.down) immediateButtons_ |= buttonBit;
+                else immediateButtons_ &= ~buttonBit;
             }
-            const int key = sdlKey(e.data.key.key);
-            if (key == 0) continue;
-            const int scancode = key == rt::Key::F1 ? 58 : e.data.key.scancode;
-            // the modifiers the key was pressed with (the event's own): the ones read at the start of the frame
-            // miss a Ctrl+A whose Ctrl was pressed and released inside it
-            const int keyMods = e.data.key.mods;
-            io.addKeyEvent(key, scancode, (keyMods & KEYMOD_SHIFT) != 0, (keyMods & KEYMOD_CTRL) != 0, (keyMods & KEYMOD_ALT) != 0,
-                    e.data.key.down, (keyMods & KEYMOD_SUPER) != 0);
+            if (e.type == EVENT_WINDOW_FOCUS && !e.data.focus.gained) immediateButtons_ = 0;
+            if (e.type != EVENT_WINDOW_FOCUS && event.type != EventType::None)
+            {
+                widgets().requestFrame();
+                if (pointer)
+                {
+                    io.mouseX = io.mouseY = -1.0f;
+                    if (buttonBit)
+                        for (int i = 0; i < 3; ++i)
+                            if (buttonBit & (1u << i)) io.mouseDown[i] = false;
+                }
+                return;
+            }
         }
+    }
+#endif
+    if (e.type == EVENT_MOUSE_WHEEL)
+    {
+        io.mouseWheelX += e.data.wheel.x;
+        io.mouseWheelY += e.data.wheel.y;
+    }
+    else if (e.type == EVENT_WINDOW_DROP)
+    {
+        ct::Vector<rt::String> paths;
+        for (int i = 0; i < e.data.drop.count; ++i)
+            paths.push_back(rt::String(e.data.drop.paths[i]));
+        int dx = 0, dy = 0;
+        mouse_position(pw, &dx, &dy);
+        io.addDropEvent(static_cast<float>(dx) / scaleOf(pw), static_cast<float>(dy) / scaleOf(pw), paths);
+    }
+    else if (e.type == EVENT_MOUSE_MOVE)
+    {
+        // the pointer's way across the frame: a press is where the pointer was, not where the frame ends
+        io.addMouseMoveEvent(static_cast<float>(e.data.mouse.x) / scaleOf(pw), static_cast<float>(e.data.mouse.y) / scaleOf(pw));
+    }
+    else if (e.type == EVENT_MOUSE_BUTTON)
+    {
+        // a press and a release between two frames are both here (the polled state holds the press for a
+        // frame, so a tap was a click a frame late)
+        const int button = e.data.mouse.button == MOUSE_LEFT ? 0 : (e.data.mouse.button == MOUSE_RIGHT ? 1 : (e.data.mouse.button == MOUSE_MIDDLE ? 2 : -1));
+        if (button >= 0)
+            io.addMouseButtonEvent(static_cast<float>(e.data.mouse.x) / scaleOf(pw), static_cast<float>(e.data.mouse.y) / scaleOf(pw), button,
+                    e.data.mouse.down);
+    }
+    else if (e.type == EVENT_CHAR)
+    {
+        const uint32_t c = e.data.codepoint;
+        if (c >= 32u && c != 127u) io.addInputCharacter(c);
+    }
+    else if (e.type == EVENT_TEXT_EDIT)
+    {
+        io.setPreEdit(e.data.edit.text, e.data.edit.cursor);
+    }
+    else if (e.type == EVENT_WINDOW_FOCUS && !e.data.focus.gained)
+    {
+        io.setPreEdit("", 0);
+    }
+    else if (e.type == EVENT_KEY)
+    {
+        if (e.data.key.down && e.data.key.key == KEY_F2 && !useGl_)
+        {
+            raster_.setSamples(raster_.samples() % 4 + 1);
+            return;
+        }
+        const int key = sdlKey(e.data.key.key);
+        if (key == 0) return;
+        const int scancode = key == rt::Key::F1 ? 58 : e.data.key.scancode;
+        // the modifiers the key was pressed with (the event's own): the ones read at the start of the frame
+        // miss a Ctrl+A whose Ctrl was pressed and released inside it
+        const int keyMods = e.data.key.mods;
+        io.addKeyEvent(key, scancode, (keyMods & KEYMOD_SHIFT) != 0, (keyMods & KEYMOD_CTRL) != 0, (keyMods & KEYMOD_ALT) != 0,
+                e.data.key.down, (keyMods & KEYMOD_SUPER) != 0);
     }
 }
 
@@ -663,6 +915,51 @@ void App::idleWait(int ms)
 void App::wake()
 {
     platform_wake();
+}
+
+void App::updateTextInput(Window& w, bool blocked)
+{
+    const rt::Widget* target = blocked ? nullptr : widgets().textInputWidget();
+    bool immediate = false;
+    ig::Rect rect;
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+    immediate = !blocked && &w == main_ && immediateKeyboard_ && immediateInput_ && immediateInput_->enabled() &&
+            immediateInput_->wantsTextInput();
+    if (immediate)
+    {
+        target = nullptr;
+        rect = immediateInput_->textInputRect();
+        rect.x += immediateRegion_.x;
+        rect.y += immediateRegion_.y;
+    }
+#endif
+    if (!blocked && w.resetIme_)
+    {
+        window_text_input_stop(w.platform);
+        window_text_input_start(w.platform);
+        w.resetIme_ = false;
+        w.textInputRect_ = {};
+    }
+    if (target != w.textInputWidget_ || immediate != w.immediateTextInput_)
+    {
+        w.textInputWidget_ = target;
+        w.immediateTextInput_ = immediate;
+        w.textInputRect_ = {};
+    }
+
+    if (target) rect = target->textInputRect();
+    else if (!immediate) return;
+    const float scale = useGl_ && w.scale > 0.0f ? w.scale : 1.0f;
+    const int x = static_cast<int>(rect.x * scale);
+    const int y = static_cast<int>(rect.y * scale);
+    const int width = static_cast<int>(rect.w * scale + 0.5f);
+    const int height = static_cast<int>(rect.h * scale + 0.5f);
+    if (rect.h > 0.0f && (x != w.textInputRect_.x || y != w.textInputRect_.y ||
+            width != w.textInputRect_.w || height != w.textInputRect_.h))
+    {
+        window_set_text_input_rect(w.platform, x, y, width > 0 ? width : 1, height > 0 ? height : 1);
+        w.textInputRect_ = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height)};
+    }
 }
 
 static int shotFrameWanted();
@@ -712,10 +1009,16 @@ bool App::frameWindow(Window *w, bool driven)
     {
         // A modal child has the input: drop this window's events, no buttons,
         // and the mouse out of reach so nothing hovers.
-        Event e;
+        ::Event e;
         while (poll_event(pw, &e))
         {
         }
+        if (w->textInputWidget_) io.setPreEdit("", 0);
+        w->composing_ = w->discardPreEdit_ = w->resetIme_ = false;
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+        if (w->immediateTextInput_ && immediateInput_)
+            immediateInput_->pushEvent(ig::Event::focusLost());
+#endif
         io.mouseX = -1.0f;
         io.mouseY = -1.0f;
         io.mouseDown[0] = io.mouseDown[1] = io.mouseDown[2] = false;
@@ -750,6 +1053,7 @@ bool App::frameWindow(Window *w, bool driven)
     const bool skippable = skipIdle_ && !systemLoop_ && !capture_ && !shotWanted && (skipWithCallbacks_ || (!frameCallback_ && !afterRenderCallback_));
     if (skippable && !widgets().needsFrame())
     {
+        updateTextInput(*w, blockedByModal(w));
         rt::Render(); // (it clears what the frame consumed of the input: the wheel, the typed text)
         // when time alone needs the next frame (-1: nothing does: pump() may wait for an event without a limit)
         idleWaitMs_ = widgets().nextFrameInMs();
@@ -757,6 +1061,7 @@ bool App::frameWindow(Window *w, bool driven)
         return false;
     }
     widgets().paint(*rt::GetDrawData(), font_, nullptr);
+    updateTextInput(*w, blockedByModal(w));
     if (atlas_.dynamicDirty())
     {
         // A glyph was rasterised while painting: the page goes up before the frame is drawn.

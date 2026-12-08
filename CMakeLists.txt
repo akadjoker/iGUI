@@ -863,14 +863,28 @@ option(IGUI_BUILD_ZEN_DEMO "Build the retained widgets demo on zen_plataform" OF
 set(IGUI_ZEN_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../zen_plataform" CACHE PATH
     "Path to the zen_plataform checkout (used when the parent has no platform target)")
 if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
-    # The adapter needs zen_plataform a62dd5c or newer (the version this was tested against, docs/ROUND11.md): platform_wait_events and
-    # platform_wake (the loop sleeps in them), clipboard_has_primary_support / clipboard_get_primary / clipboard_set_primary (the PRIMARY
-    # selection), and the rule that Ctrl or Super held makes no text. The checkout is not a submodule (IGUI_ZEN_PLATFORM_DIR, ../zen_plataform
-    # by default), so an older one is told here and not by a compiler error.
     if(EXISTS "${IGUI_ZEN_PLATFORM_DIR}/include/platform.h")
         file(READ "${IGUI_ZEN_PLATFORM_DIR}/include/platform.h" _igui_zp_header)
-        if(NOT _igui_zp_header MATCHES "platform_wait_events" OR NOT _igui_zp_header MATCHES "clipboard_has_primary_support")
-            message(FATAL_ERROR "igui_zen needs zen_plataform a62dd5c or newer (platform_wait_events, clipboard_has_primary_support): "
+        set(_igui_zp_version_ok TRUE)
+        if(EXISTS "${IGUI_ZEN_PLATFORM_DIR}/.git")
+            find_package(Git QUIET)
+            if(Git_FOUND)
+                execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --is-shallow-repository
+                    WORKING_DIRECTORY "${IGUI_ZEN_PLATFORM_DIR}"
+                    OUTPUT_VARIABLE _igui_zp_shallow OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+                if(_igui_zp_shallow STREQUAL "false")
+                    execute_process(COMMAND "${GIT_EXECUTABLE}" merge-base --is-ancestor de50186 HEAD
+                        WORKING_DIRECTORY "${IGUI_ZEN_PLATFORM_DIR}"
+                        RESULT_VARIABLE _igui_zp_ancestor ERROR_QUIET)
+                    if(NOT _igui_zp_ancestor EQUAL 0)
+                        set(_igui_zp_version_ok FALSE)
+                    endif()
+                endif()
+            endif()
+        endif()
+        if(NOT _igui_zp_version_ok OR NOT _igui_zp_header MATCHES "window_inject_drop"
+                OR NOT _igui_zp_header MATCHES "platform_wait_events" OR NOT _igui_zp_header MATCHES "clipboard_has_primary_support")
+            message(FATAL_ERROR "igui_zen needs zen_plataform de50186 or newer (window_inject_* and X11 text input during platform_wait_events): "
                 "${IGUI_ZEN_PLATFORM_DIR} is older. Update it (git -C ${IGUI_ZEN_PLATFORM_DIR} pull) or point IGUI_ZEN_PLATFORM_DIR at a newer checkout.")
         endif()
     endif()
@@ -884,6 +898,10 @@ if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
     target_compile_features(igui_zen PUBLIC cxx_std_17)
     target_include_directories(igui_zen PUBLIC adapters/zen/include)
     target_link_libraries(igui_zen PUBLIC igui_widgets platform)
+    if(TARGET igui)
+        target_link_libraries(igui_zen PRIVATE igui)
+        target_compile_definitions(igui_zen PUBLIC IGUI_ZEN_IMMEDIATE_INPUT=1)
+    endif()
 
     # The tests that open windows or inject keyboard and mouse events must never do it on the display of whoever
     # runs ctest (a bare `ctest` in a desktop session would click and type on the desktop). On Linux they are
@@ -918,6 +936,27 @@ if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
     # PLATFORM_USE_FAKE=ON it runs headless; on X11/Wayland it needs a display
     # and is skipped (exit 77) without one.
     if(IGUI_BUILD_TESTS)
+        add_executable(igui_zen_driver_tests tests/test_zen_driver.cpp)
+        target_link_libraries(igui_zen_driver_tests PRIVATE igui_zen)
+        if(TARGET igui)
+            target_link_libraries(igui_zen_driver_tests PRIVATE igui)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_options(igui_zen_driver_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        endif()
+        igui_test_keep_asserts(igui_zen_driver_tests)
+        igui_add_window_test(igui_zen_driver igui_zen_driver_tests)
+
+        if(UNIX)
+            add_executable(igui_zen_dialogs_tests tests/test_zen_dialogs.cpp)
+            target_link_libraries(igui_zen_dialogs_tests PRIVATE igui_zen)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                target_link_options(igui_zen_dialogs_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+            endif()
+            igui_test_keep_asserts(igui_zen_dialogs_tests)
+            igui_add_window_test(igui_zen_dialogs igui_zen_dialogs_tests)
+        endif()
+
         add_executable(igui_zen_sidetabs_tests tests/test_zen_sidetabs.cpp)
         target_link_libraries(igui_zen_sidetabs_tests PRIVATE igui_zen)
         igui_add_window_test(igui_zen_sidetabs igui_zen_sidetabs_tests)
@@ -968,7 +1007,7 @@ if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
 
     # Mouse and keyboard through the adapter, with real events made by the XTEST extension of an X server
     # (Linux): clicks, drags, typing, auto-repeat, the wheel; the delays and what is lost are printed.
-    if(IGUI_BUILD_TESTS AND UNIX AND NOT APPLE)
+    if(IGUI_BUILD_TESTS AND UNIX AND NOT APPLE AND NOT PLATFORM_USE_FAKE)
         find_library(IGUI_X11_LIBRARY X11)
         find_library(IGUI_XTEST_LIBRARY Xtst)
         find_path(IGUI_XTEST_INCLUDE_DIR X11/extensions/XTest.h)
@@ -1007,6 +1046,12 @@ if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
     endif()
 
     if(IGUI_BUILD_ZEN_DEMO)
+        add_executable(igui_zen_text_input examples/zen_text_input/main.cpp)
+        target_link_libraries(igui_zen_text_input PRIVATE igui_zen)
+        if(TARGET igui)
+            target_link_libraries(igui_zen_text_input PRIVATE igui)
+        endif()
+
         add_executable(igui_zen_windows examples/zen_windows/main.cpp)
         target_link_libraries(igui_zen_windows PRIVATE igui_zen)
         # a time-series chart that zooms, pans, selects a range and shows statistics (PlotChart)

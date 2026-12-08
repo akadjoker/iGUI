@@ -15,6 +15,7 @@
 
 #define IGUI_ALLOC_COUNTER_LIVE 1
 #include "AllocCounter.hpp"
+#include "G3IdleFixtures.hpp"
 #include "RetainedHarness.hpp"
 #include "ScratchDir.hpp"
 
@@ -89,6 +90,18 @@ double now()
 const char* const kStages[] = {"demo", "menu", "basic", "controls", "scroll", "inputs", "menus", "dialogs", "dock", "properties", "editor", "nodes",
         "timeline", "gizmos", "tools", "gallery", "specialty", "video", "sidetabs", "collapsible"};
 constexpr int kStageCount = static_cast<int>(sizeof kStages / sizeof kStages[0]);
+
+struct IdleStage
+{
+    const char* name;
+    void (*build)(Widget&);
+};
+
+const IdleStage kIdleStages[] = {
+    {"idle code editor", g3::idleCodeEditor},
+    {"idle timeline", g3::idleTimeline},
+    {"idle property grid", g3::idlePropertyGrid},
+};
 
 // ---- the events ---------------------------------------------------------------------------------------------------
 
@@ -328,7 +341,16 @@ private:
                 break;
             case EvStage:
             {
-                const char* name = kStages[static_cast<unsigned>(e.n) % kStageCount];
+                const int fixture = e.n >= kStageCount ? e.n - kStageCount : -1;
+                const char* name = nullptr;
+                if (fixture >= 0 && static_cast<size_t>(fixture) < sizeof kIdleStages / sizeof kIdleStages[0])
+                {
+                    const auto& stage = kIdleStages[fixture];
+                    name = stage.name;
+                    if (!h_.app.stage(name))
+                        stage.build(*h_.app.addStage(name));
+                }
+                else name = kStages[static_cast<unsigned>(e.n) % kStageCount];
                 if (h_.app.stage(name))
                     h_.app.setStage(name, static_cast<TransitionType>(e.b0 % 15));
                 h_.frame();

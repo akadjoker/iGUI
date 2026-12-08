@@ -12,6 +12,8 @@
 
 namespace ig
 {
+class Context;
+
 namespace zen
 {
 
@@ -175,10 +177,15 @@ public:
     }
     // Sees every platform event as it is read, before the widgets get it: an application running a
     // game inside the interface feeds its own input from here.
-    void setEventHook(ct::Function<void(const Event&)> hook)
+    void setEventHook(ct::Function<void(const ::Event&)> hook)
     {
         eventHook_ = std::move(hook);
     }
+#ifdef IGUI_ZEN_IMMEDIATE_INPUT
+    // An empty region gives the immediate context the whole main window.
+    // Otherwise events and the caret are translated between window and view coordinates.
+    void bindImmediateInput(ig::Context* context, ig::Rect region = {});
+#endif
     /// Called after the interface is drawn and before the swap or the present: the place to read the
     /// window.
     void setAfterRenderCallback(ct::Function<void()> callback)
@@ -254,9 +261,20 @@ public:
         ig::retained::WidgetApp::Surface surface;
         // Set when the user asks the window to close (close button, Alt+F4).
         bool closeRequested() const;
+
+    private:
+        friend class App;
+        friend struct AppTestAccess;
+        const ig::retained::Widget* textInputWidget_ = nullptr;
+        bool immediateTextInput_ = false;
+        bool composing_ = false;
+        bool discardPreEdit_ = false;
+        bool resetIme_ = false;
+        ig::Rect textInputRect_;
     };
 
 private:
+    friend struct AppTestAccess;
     static void frameThunk(PlatformWindow *w, void *user);
     bool frameWindow(Window *w, bool driven); // false: nothing changed, the frame was not painted
     void idleWait(int ms);                    // where pump() waits when no window painted (ZenApp.cpp: the one place the adapter sleeps)
@@ -269,6 +287,8 @@ private:
     bool updateTexture(ig::retained::TextureHandle t, const unsigned char *rgba, int w, int h);
     void saveScreenshot(const uint32_t *pixels, int width, int height, int stride);
     void feedInput(PlatformWindow *pw);
+    void handleEvent(PlatformWindow *pw, const ::Event& event, ig::retained::IO& io);
+    void updateTextInput(Window& w, bool blocked);
     float scaleOf(PlatformWindow *pw) const;
     void updateStats();
 
@@ -278,6 +298,7 @@ private:
     Window *current_ = nullptr;
     ig::retained::Context *context_ = nullptr;
     ig::retained::FontAtlas atlas_;
+    ct::Vector<ig::retained::TextureHandle> uploadedTextures_;
     const ig::retained::Font* font_ = nullptr;
     SoftRaster raster_;
     GlRaster gl_;
@@ -297,7 +318,11 @@ private:
     int pixelsHeight_ = 0;
     int pixelsStride_ = 0;
     ct::Function<void(int, ig::retained::IO&)> inputHook_;
-    ct::Function<void(const Event&)> eventHook_;
+    ct::Function<void(const ::Event&)> eventHook_;
+    ig::Context* immediateInput_ = nullptr;
+    ig::Rect immediateRegion_;
+    bool immediateKeyboard_ = false;
+    unsigned immediateButtons_ = 0;
     int frameIndex_ = 0;
     bool skipIdle_ = true;
     bool skipWithCallbacks_ = false;

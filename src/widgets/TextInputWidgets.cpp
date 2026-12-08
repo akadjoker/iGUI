@@ -7,6 +7,15 @@
 #include <cmath>
 #include <cstring>
 
+static int compositionCursor(const String& text, int cursor)
+{
+    const int size = static_cast<int>(text.size());
+    int byte = max2(0, min2(cursor, size));
+    while (byte > 0 && byte < size && (static_cast<unsigned char>(text[byte]) & 0xC0) == 0x80)
+        --byte;
+    return byte;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  TextInput - single-line text input
 // ─────────────────────────────────────────────────────────────────────────────
@@ -85,10 +94,11 @@ void TextInput::clearPreEdit()
 
 void TextInput::onPreEdit(const String& text, int cursor)
 {
-    if (mode_ == Mode::ReadOnly || !isEnabledInTree()) return;
+    if (!text.empty() && (mode_ == Mode::ReadOnly || !isEnabledInTree())) return;
+    cursor = compositionCursor(text, cursor);
     if (preEdit_ == text && preEditCursor_ == cursor) return;
     preEdit_ = text;
-    preEditCursor_ = cursor < 0 ? 0 : cursor > static_cast<int>(text.size()) ? static_cast<int>(text.size()) : cursor;
+    preEditCursor_ = cursor;
     blinkTimer_ = 0;
     markDirty();
 }
@@ -182,7 +192,8 @@ int TextInput::hitTestChar(const ig::retained::Font* font, float localX) const
 float TextInput::preEditCaretWidth(const ig::retained::Font* font) const
 {
     if (preEdit_.empty() || !isFocused()) return 0.0f;
-    return WidgetApp::instance().textWidth(preEdit_.substr(0, static_cast<size_t>(preEditCursor_)).c_str(), font);
+    measureScratch_.assign(preEdit_.data(), static_cast<size_t>(preEditCursor_));
+    return WidgetApp::instance().textWidth(measureScratch_.c_str(), font);
 }
 
 float TextInput::cursorXOffset(const ig::retained::Font* font, int pos) const
@@ -225,12 +236,10 @@ void TextInput::insertText(const String& t, ig::detail::TextHistory::Kind kind)
     textChanged.emit(text_);
 }
 
-void TextInput::ensureCursorVisible(const ig::retained::Font* font)
+void TextInput::ensureCursorVisible(float cx)
 {
-    if (!font) return;
     float pad = Theme::instance().padding;
     float fieldW = rect_.w - pad * 2;
-    float cx = cursorXOffset(font, cursor_) + preEditCaretWidth(font);
     if (cx - scrollX_ < 0) scrollX_ = cx;
     else if (cx - scrollX_ > fieldW)
         scrollX_ = cx - fieldW;
@@ -291,7 +300,9 @@ void TextInput::paint(PaintContext& ctx)
     if (overrideFont_) ctx.pushFont(overrideFont_);
 
     const ig::retained::Font* font = ctx.buFont;
-    ensureCursorVisible(font);
+    const float cursorWidth = font ? cursorXOffset(font, cursor_) : 0.0f;
+    const float compositionWidth = font ? preEditCaretWidth(font) : 0.0f;
+    if (font) ensureCursorVisible(cursorWidth + compositionWidth);
 
     Rect textArea = { abs.x + pad, abs.y, abs.w - pad * 2, abs.h };
     float textX = textArea.x - scrollX_;
@@ -341,7 +352,7 @@ void TextInput::paint(PaintContext& ctx)
 
         if (composing)
         {
-            const float from = textArea.x + cursorXOffset(font, cursor_) - scrollX_;
+            const float from = textX + cursorWidth;
             const float to = from + WidgetApp::instance().textWidth(preEdit_.c_str(), font);
             const int underline = static_cast<int>(textY + 2.0f);
             ctx.line.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
@@ -349,10 +360,12 @@ void TextInput::paint(PaintContext& ctx)
         }
 
         // Cursor
-        if (isFocused() && (blinkTimer_ < 0.5f || composing) && mode_ != Mode::ReadOnly && font)
+        if (isFocused() && mode_ != Mode::ReadOnly && font)
         {
-            float cx = textArea.x + cursorXOffset(font, cursor_) + preEditCaretWidth(font) - scrollX_;
-            if (cx >= textArea.x && cx <= textArea.x + textArea.w)
+            float cx = textX + cursorWidth + compositionWidth;
+            caretRect_ = { max2(textArea.x, min2(cx, textArea.x + textArea.w)), abs.y + 3.0f,
+                1.0f, max2(1.0f, abs.h - 6.0f) };
+            if ((blinkTimer_ < 0.5f || composing) && cx >= textArea.x && cx <= textArea.x + textArea.w)
             {
                 ctx.line.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
                 ctx.line.Line2D(static_cast<int>(cx), static_cast<int>(abs.y + 3),
@@ -574,6 +587,12 @@ void TextInput::onKeyPress(KeyEvent& e)
             break;
 
         case ig::retained::Key::Escape:
+            if (!preEdit_.empty())
+            {
+                clearPreEdit();
+                e.consumed = true;
+                break;
+            }
             clearSelection();
             break;
 
@@ -654,6 +673,7 @@ bool TextEdit::hasMarker(int line, MarkerType type) const
 
 void TextEdit::setText(const String& text)
 {
+    clearPreEdit();
     const int oldCount = static_cast<int>(lines_.size());
     if (!restoring_) history_.clear();
     lines_.clear();
@@ -1030,15 +1050,18 @@ int TextEdit::lineColCount(int line) const
 
 int TextEdit::visColAt(int line, int col) const
 {
-    if (line < 0 || line >= static_cast<int>(lines_.size())) return 0;
+    if (col <= 0 || line < 0 || line >= static_cast<int>(lines_.size())) return 0;
+    const String& text = lines_[line];
     int visCol = 0;
-    int len = std::min(col, lineColCount(line));
-    for (int i = 0; i < len; ++i)
+    if (tabSize_ <= 1 || text.find('\t') == String::npos)
+        return min2(col, utf8Length(text));
+    const char* byte = text.data();
+    const char* end = byte + text.size();
+    for (int i = 0; i < col && byte < end; ++i)
     {
-        String ch = utf8Substr(lines_[line], i, i + 1);
-        if (ch[0] == '\t') visCol += tabSize_ - (visCol % tabSize_);
-        else
-            visCol++;
+        if (*byte == '\t') visCol += tabSize_ - (visCol % tabSize_);
+        else ++visCol;
+        byte += utf8CharLen(byte);
     }
     return visCol;
 }
@@ -1819,6 +1842,8 @@ void TextEdit::paint(PaintContext& ctx)
     ctx.popClip();
 
     ctx.pushClip(textArea);
+    const bool composing = isFocused() && enabled && !readOnly_ && !preEdit_.empty() && paintsDocumentPreEdit();
+    float compositionAdvance = 0.0f;
 
     for (int vr = firstVRow; vr <= lastVRow; ++vr)
     {
@@ -1895,7 +1920,23 @@ void TextEdit::paint(PaintContext& ctx)
 
         // Row text (with optional syntax highlighting)
         float tx = textArea.x + pad - scrollX_;
-        if ((syntaxSpanCb_ || syntaxCb_) && rowIdx == 0 && !lines_[i].empty())
+        if (composing && vr == cursorVRow)
+        {
+            const String& before = expandRange(i, startCol, cursor_.col, startVisCol, rangeScratch_[0]);
+            const String& after = expandRange(i, cursor_.col, endCol, visColAt(i, cursor_.col), rangeScratch_[1]);
+            ctx.font.SetColor(textColor);
+            ctx.font.Print(before.c_str(), tx, lty);
+            const float from = tx + ctx.font.GetTextWidth(before.c_str());
+            const float to = from + ctx.font.GetTextWidth(preEdit_.c_str());
+            ctx.font.Print(preEdit_.c_str(), from, lty);
+            ctx.font.Print(after.c_str(), to, lty);
+            rangeScratch_[1].assign(preEdit_.data(), static_cast<size_t>(preEditCursor_));
+            compositionAdvance = ctx.font.GetTextWidth(rangeScratch_[1].c_str());
+            const int underline = static_cast<int>(lty + 2.0f);
+            ctx.line.SetColor(textColor.r, textColor.g, textColor.b, textColor.a);
+            ctx.line.Line2D(static_cast<int>(from), underline, static_cast<int>(to), underline);
+        }
+        else if ((syntaxSpanCb_ || syntaxCb_) && rowIdx == 0 && !lines_[i].empty())
         {
             ct::Vector<ColorSpan> ownedSpans;
             const ct::Vector<ColorSpan>* spanList = syntaxSpanCb_ ? syntaxSpanCb_(i, lines_[i]) : nullptr;
@@ -1955,7 +1996,7 @@ void TextEdit::paint(PaintContext& ctx)
     }
 
     // Cursor line
-    if (isFocused() && blinkTimer_ < 0.5f && !readOnly_)
+    if (isFocused() && enabled && !readOnly_)
     {
         float cy = abs.y + cursorVRow * lineHeight() - scrollY_;
         int rowStart = 0;
@@ -1965,9 +2006,11 @@ void TextEdit::paint(PaintContext& ctx)
 
         int rowStartVisCol = visColAt(cursor_.line, rowStart);
         const String& pre = expandRange(cursor_.line, rowStart, cursor_.col, rowStartVisCol, rangeScratch_[0]);
-        float cx = textArea.x + pad + ctx.font.GetTextWidth(pre.c_str()) - scrollX_;
+        float cx = textArea.x + pad + ctx.font.GetTextWidth(pre.c_str()) - scrollX_ + compositionAdvance;
+        caretRect_ = {max2(textArea.x, min2(cx, textArea.x + textArea.w)),
+            max2(abs.y, min2(cy, abs.y + abs.h - lineHeight())), 1.0f, lineHeight()};
 
-        if (cx >= textArea.x && cx <= textArea.x + textArea.w && cy >= abs.y &&
+        if ((blinkTimer_ < 0.5f || composing) && cx >= textArea.x && cx <= textArea.x + textArea.w && cy >= abs.y &&
                 cy + lineHeight() <= abs.y + abs.h)
         {
             ctx.line.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
@@ -2374,6 +2417,7 @@ void TextEdit::onKeyPress(KeyEvent& e)
             break;
 
         case ig::retained::Key::Escape:
+            clearPreEdit();
             clearSelection();
             e.consumed = true;
             break;
@@ -2393,12 +2437,42 @@ void TextEdit::onTextInput(KeyEvent& e)
     }
     String t(e.text);
     if (t.empty()) return;
+    clearPreEdit();
     blinkTimer_ = 0;
     e.consumed = true;
     const uint32_t seen = WidgetApp::instance().deletions();
     insertTextAtCursor(t, ig::detail::TextHistory::Kind::Type);
     if (WidgetApp::instance().hasGone(this, seen)) return; // (a handler of textChanged took the editor out of the tree)
     ensureCursorVisible();
+}
+
+void TextEdit::onPreEdit(const String& text, int cursor)
+{
+    if (!text.empty() && (readOnly_ || !isEnabledInTree())) return;
+    setPreEdit(text, cursor);
+}
+
+void TextEdit::setPreEdit(const String& text, int cursor)
+{
+    cursor = compositionCursor(text, cursor);
+    if (preEdit_ == text && preEditCursor_ == cursor) return;
+    preEdit_ = text;
+    preEditCursor_ = cursor;
+    blinkTimer_ = 0.0f;
+    markDirty();
+}
+
+void TextEdit::onFocusLost()
+{
+    clearPreEdit();
+}
+
+void TextEdit::clearPreEdit()
+{
+    if (preEdit_.empty()) return;
+    preEdit_.clear();
+    preEditCursor_ = 0;
+    markDirty();
 }
 
 void TextEdit::layout()

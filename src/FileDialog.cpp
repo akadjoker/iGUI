@@ -315,6 +315,9 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     const WidgetId cancelId = combineIds(id, 0x43414e43454cull);
     const WidgetId previewPanId = combineIds(id, 0x50524556494557ull);
     const WidgetId searchClearId = combineIds(id, 0x534541524348434cull);
+    const WidgetId fileFieldId = combineIds(id, 0x46494c454e414d45ull);
+    const WidgetId searchFieldId = combineIds(id, 0x534541524348ull);
+    const WidgetId folderFieldId = combineIds(id, 0x464f4c444552ull);
     ct::Vector<String> breadcrumbPaths;
     ct::Vector<String> breadcrumbLabels;
     ct::Vector<Rect> breadcrumbButtons;
@@ -482,10 +485,14 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
         state.path = path;
         refresh = true;
     };
+    const auto focusText = [&](WidgetId field) {
+        if (textInputWidget_ != field) preEdit_.clear();
+        textInputWidget_ = focusedWidget_ = field;
+        wantsKeyboard_ = wantsTextInput_ = true;
+    };
     if (options.mode == FileDialogMode::SaveFile && !state.creatingFolder)
     {
-        wantsKeyboard_ = true;
-        wantsTextInput_ = true;
+        focusText(fileFieldId);
         if (editTextBuffer(state.fileName, state.fileNameCursor, false))
         {
             state.overwritePath.clear();
@@ -494,8 +501,7 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     }
     if (state.searchFocused && !state.creatingFolder && options.mode != FileDialogMode::SaveFile)
     {
-        wantsKeyboard_ = true;
-        wantsTextInput_ = true;
+        focusText(searchFieldId);
         if (editTextBuffer(state.searchQuery, state.searchCursor, false)) searchChanged = true;
         if (escapePressed_)
         {
@@ -512,8 +518,7 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     }
     if (state.creatingFolder)
     {
-        wantsKeyboard_ = true;
-        wantsTextInput_ = true;
+        focusText(folderFieldId);
         if (editTextBuffer(state.newFolderName, state.newFolderCursor, false))
             state.newFolderError.clear();
         if (escapePressed_)
@@ -1234,23 +1239,44 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
         drawText(modalDrawList_, theme_.font, state.directoryError,
                 Vec2(newFolderInput.x, newFolderInput.y - theme_.fontSize - 3.0f),
                 theme_.fontSize * 0.8f, theme_.dialogBtnDanger, viewport);
+    const auto drawField = [&](WidgetId field, const String& value, size_t cursor,
+                                   StringView hint, float left, float right) {
+        const bool focused = open && textInputWidget_ == field && focusedWidget_ == field;
+        const bool composing = focused && !preEdit_.empty();
+        if (cursor > value.size()) cursor = value.size();
+        String composed;
+        StringView shown = value;
+        if (composing)
+        {
+            composed.append(value.data(), cursor);
+            composed.append(preEdit_.data(), preEdit_.size());
+            composed.append(value.data() + cursor, value.size() - cursor);
+            shown = composed;
+        }
+        const float prefix = focused ? measureText(theme_.font, StringView(value.data(), cursor), theme_.fontSize).width : 0.0f;
+        const float advance = composing ? measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), theme_.fontSize).width : 0.0f;
+        const float available = right > left ? right - left : 0.0f;
+        const float offset = prefix + advance > available ? prefix + advance - available : 0.0f;
+        const float y = newFolderInput.y + 5.0f;
+        const Rect textClip = intersect(newFolderInput, {left, newFolderInput.y, available + 1.0f, newFolderInput.h});
+        drawText(modalDrawList_, theme_.font, shown.empty() ? hint : shown, {left - offset, y},
+                theme_.fontSize, shown.empty() ? theme_.textDisabled : theme_.dialogText, textClip);
+        if (!focused) return;
+        if (composing)
+        {
+            const float width = measureText(theme_.font, preEdit_, theme_.fontSize).width;
+            modalDrawList_.addRectFilled({left - offset + prefix, y + theme_.fontSize - 1.0f, width, 1.0f},
+                    theme_.dialogText, textClip);
+        }
+        textInputRect_ = {left - offset + prefix + advance, y, 1.0f, newFolderInput.h - 10.0f};
+        modalDrawList_.addRectFilled(textInputRect_, theme_.dialogText, textClip);
+    };
     if (options.mode == FileDialogMode::SaveFile && !state.creatingFolder)
     {
         modalDrawList_.addRectFilled(newFolderInput, theme_.inputBg, viewport);
         modalDrawList_.addRect(newFolderInput, theme_.inputBorderHover, viewport);
-        const StringView prefix(state.fileName.data(), state.fileNameCursor);
-        const float cursorWidth = measureText(theme_.font, prefix, theme_.fontSize).width;
-        const float textOffset = cursorWidth > newFolderInput.width - 20.0f
-                                         ? cursorWidth - newFolderInput.width + 20.0f
-                                         : 0.0f;
-        drawText(modalDrawList_, theme_.font,
-                state.fileName.empty() ? StringView("File name...") : StringView(state.fileName),
-                Vec2(newFolderInput.x + 8.0f - textOffset, newFolderInput.y + 5.0f),
-                theme_.fontSize, theme_.dialogText, newFolderInput);
-        modalDrawList_.addRectFilled(Rect(newFolderInput.x + 8.0f + cursorWidth - textOffset,
-                                             newFolderInput.y + 5.0f, 1.0f,
-                                             newFolderInput.height - 10.0f),
-                theme_.dialogText, newFolderInput);
+        drawField(fileFieldId, state.fileName, state.fileNameCursor, "File name...",
+                newFolderInput.x + 8.0f, newFolderInput.right() - 8.0f);
         if (!state.fileError.empty())
             drawText(modalDrawList_, theme_.font, state.fileError,
                     Vec2(newFolderInput.x, newFolderInput.y - theme_.fontSize - 3.0f),
@@ -1261,24 +1287,8 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
         modalDrawList_.addRectFilled(newFolderInput, theme_.inputBg, viewport);
         modalDrawList_.addRect(newFolderInput,
                 state.searchFocused ? theme_.inputBorderHover : theme_.dialogBorder, viewport);
-        const StringView value(state.searchQuery);
-        const StringView display =
-                value.empty() ? StringView("Search files and folders...") : value;
-        const Color textColor = value.empty() ? theme_.textDisabled : theme_.dialogText;
-        const StringView prefix(state.searchQuery.data(), state.searchCursor);
-        const float cursorWidth = measureText(theme_.font, prefix, theme_.fontSize).width;
-        const float textOffset =
-                cursorWidth > newFolderInput.width - newFolderInput.height - 20.0f
-                        ? cursorWidth - newFolderInput.width + newFolderInput.height + 20.0f
-                        : 0.0f;
-        drawText(modalDrawList_, theme_.font, display,
-                Vec2(newFolderInput.x + 8.0f - textOffset, newFolderInput.y + 5.0f),
-                theme_.fontSize, textColor, newFolderInput);
-        if (state.searchFocused)
-            modalDrawList_.addRectFilled(Rect(newFolderInput.x + 8.0f + cursorWidth - textOffset,
-                                                 newFolderInput.y + 5.0f, 1.0f,
-                                                 newFolderInput.height - 10.0f),
-                    theme_.dialogText, newFolderInput);
+        drawField(searchFieldId, state.searchQuery, state.searchCursor, "Search files and folders...",
+                newFolderInput.x + 8.0f, searchClearButton.x - 4.0f);
         if (!state.searchQuery.empty())
         {
             const Color clearColor = contains(searchClearButton, pointer_.position)
@@ -1305,34 +1315,8 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                         newFolderInput.y + (newFolderInput.height - promptMetrics.height) * 0.5f),
                 theme_.fontSize * 0.85f, theme_.dialogText, newFolderInput);
         const float textX = newFolderInput.x + promptMetrics.width + 18.0f;
-        const StringView value(state.newFolderName.data(), state.newFolderName.size());
-        const TextMetrics valueMetrics = measureText(theme_.font, value, theme_.fontSize);
-        if (value.empty())
-        {
-            const StringView placeholder("Type a name and press Enter");
-            drawText(modalDrawList_, theme_.font, placeholder,
-                    Vec2(textX, newFolderInput.y +
-                                        (newFolderInput.height - valueMetrics.height) * 0.5f),
-                    theme_.fontSize, theme_.textDisabled, newFolderInput);
-        }
-        else
-        {
-            drawText(modalDrawList_, theme_.font, value,
-                    Vec2(textX, newFolderInput.y +
-                                        (newFolderInput.height - valueMetrics.height) * 0.5f),
-                    theme_.fontSize, theme_.dialogText, newFolderInput);
-        }
-        const StringView prefix(state.newFolderName.data(), state.newFolderCursor);
-        const TextMetrics prefixMetrics = measureText(theme_.font, prefix, theme_.fontSize);
-        modalDrawList_.addRectFilled(Rect(textX + prefixMetrics.width, newFolderInput.y + 6.0f,
-                                             1.0f, newFolderInput.height - 12.0f),
-                theme_.buttonText, newFolderInput);
-        if (!state.newFolderError.empty())
-        {
-            drawText(modalDrawList_, theme_.font, state.newFolderError,
-                    Vec2(newFolderInput.x, newFolderInput.y - theme_.fontSize - 3.0f),
-                    theme_.fontSize * 0.8f, theme_.dialogBtnDanger, viewport);
-        }
+        drawField(folderFieldId, state.newFolderName, state.newFolderCursor, "Type a name and press Enter",
+                textX, newFolderInput.right() - 8.0f);
     }
     const Color acceptColor =
             canAccept ? (contains(acceptButton, pointer_.position) ? theme_.dialogBtnPrimaryHover
@@ -1365,7 +1349,17 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 Vec2(dialog.right() - 3.0f, dialog.bottom() - 6.0f - offset), resizeColor, viewport,
                 1.25f);
     }
-    if (result.kind != FileDialogResultKind::None) state.reset();
+    if (result.kind != FileDialogResultKind::None)
+    {
+        state.reset();
+        if (textInputWidget_ == fileFieldId || textInputWidget_ == searchFieldId || textInputWidget_ == folderFieldId)
+        {
+            focusedWidget_ = textInputWidget_ = InvalidWidgetId;
+            wantsTextInput_ = false;
+            textInputRect_ = {};
+            preEdit_.clear();
+        }
+    }
     return result;
 }
 

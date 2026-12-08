@@ -414,8 +414,6 @@ void testAtlas()
         check(img && img->IsValid() && img->width == 8 * size, "the atlas image is eight cells wide");
         if (!img) continue;
         check(!atlas.ready(), "an atlas without a texture is not ready");
-            int used = 0;
-        const int drawnByTheAtlas = static_cast<int>(IconId::Magnet); // the later icons are vector paths of the painter, this old path never had them
         const int count = static_cast<int>(IconId::COUNT) - 1;
         for (int i = 0; i < count; ++i)
         {
@@ -424,10 +422,25 @@ void testAtlas()
             for (int y = 0; y < size && !any; ++y)
                 for (int x = 0; x < size && !any; ++x)
                     if (img->GetPixelColor(static_cast<u32>(ox + x), static_cast<u32>(oy + y)).a != 0) any = true;
-            if (any) ++used;
-            else if (size >= 16 && i < drawnByTheAtlas) check(false, "an icon of the atlas draws nothing in its cell");
+            if (size >= 16 || i >= static_cast<int>(IconId::MarkIn) - 1)
+                check(any, "the icon is rasterized inside its cell");
+            if (i >= static_cast<int>(IconId::MarkIn) - 1)
+            {
+                bool clear = true;
+                for (int p = 0; p < size; ++p)
+                    clear = clear && img->GetPixelColor(ox + p, oy).a == 0 &&
+                            img->GetPixelColor(ox + p, oy + size - 1).a == 0 &&
+                            img->GetPixelColor(ox, oy + p).a == 0 &&
+                            img->GetPixelColor(ox + size - 1, oy + p).a == 0;
+                if (!clear)
+                    for (int y = 0; y < size; ++y)
+                        for (int x = 0; x < size; ++x)
+                            if ((x == 0 || y == 0 || x == size - 1 || y == size - 1) &&
+                                    img->GetPixelColor(ox + x, oy + y).a != 0)
+                                printf("icon %d at %d px has ink at (%d,%d) on its border\n", i + 1, size, x, y);
+                check(clear, "the tool icon leaves a transparent border on every side");
+            }
         }
-        if (size >= 16) check(used >= drawnByTheAtlas, "every icon the atlas draws has something in its cell");
         atlas.setTexture(TextureHandle{7}, img->width, img->height);
         check(atlas.ready() && atlas.textureWidth() == img->width && atlas.textureHeight() == img->height, "setTexture is what the atlas reports");
         check(atlas.texture().value == 7 && atlas.cellSize() == size, "the texture handle and the cell size");

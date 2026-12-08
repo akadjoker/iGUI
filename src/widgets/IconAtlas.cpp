@@ -2,6 +2,76 @@
 
 using BuImage = ig::retained::BuImage;
 
+namespace
+{
+
+void drawToolIcon(BuImage& image, IconId id, int ox, int oy, int size)
+{
+    const Color ink(200, 200, 210, 255);
+    auto coordinate = [size](int n) { return max2(1, min2(size - 2, n * size / 16)); };
+    auto x = [&](int n) { return ox + coordinate(n); };
+    auto y = [&](int n) { return oy + coordinate(n); };
+    auto line = [&](int x0, int y0, int x1, int y1) {
+        image.DrawLine(x(x0), y(y0), x(x1), y(y1), ink);
+    };
+    switch (id)
+    {
+        case IconId::MarkIn:
+        case IconId::MarkOut:
+        {
+            const int spine = id == IconId::MarkIn ? 4 : 12;
+            line(spine, 3, spine, 13);
+            line(spine, 3, 8, 3);
+            line(spine, 13, 8, 13);
+            break;
+        }
+        case IconId::PaintBrush:
+            line(7, 9, 13, 3);
+            line(8, 9, 13, 4);
+            line(6, 8, 9, 11);
+            line(6, 8, 3, 13);
+            line(9, 11, 3, 13);
+            break;
+        case IconId::Eraser:
+            line(3, 9, 10, 2);
+            line(10, 2, 14, 6);
+            line(14, 6, 7, 13);
+            line(7, 13, 3, 9);
+            line(6, 6, 10, 10);
+            line(7, 13, 14, 13);
+            break;
+        case IconId::PaintBucket:
+            line(2, 7, 7, 2);
+            line(7, 2, 12, 7);
+            line(12, 7, 7, 12);
+            line(7, 12, 2, 7);
+            line(2, 7, 12, 7);
+            line(12, 7, 13, 9);
+            image.DrawCircle(x(11), y(12), size / 16, ink, true);
+            break;
+        case IconId::SelectRect:
+            for (int p = 2; p < 14; p += 5)
+            {
+                const int end = p == 12 ? 13 : p + 2;
+                line(p, 2, end, 2);
+                line(p, 13, end, 13);
+                line(2, p, 2, end);
+                line(13, p, 13, end);
+            }
+            break;
+        case IconId::Eyedropper:
+            line(3, 13, 10, 6);
+            line(4, 13, 11, 6);
+            line(7, 5, 11, 9);
+            image.DrawCircle(x(11), y(4), size / 8, ink, true);
+            break;
+        default:
+            break;
+    }
+}
+
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  IconAtlas
 // ─────────────────────────────────────────────────────────────────────────────
@@ -43,15 +113,13 @@ FloatRect IconAtlas::srcRect(IconId id) const
 
 void IconAtlas::drawAllIcons(BuImage& pm)
 {
-    int count = static_cast<int>(IconId::COUNT) - 1;
+    BuImage cell(cellSize_, cellSize_, 4);
+    const int count = static_cast<int>(IconId::COUNT) - 1;
     for (int i = 0; i < count; ++i)
     {
-        int col = i % cols_;
-        int row = i / cols_;
-        int ox = col * cellSize_;
-        int oy = row * cellSize_;
-        auto id = static_cast<IconId>(i + 1);
-        drawIcon(pm, id, ox, oy, cellSize_);
+        cell.Fill(0, 0, 0, 0);
+        drawIcon(cell, static_cast<IconId>(i + 1), 0, 0, cellSize_);
+        pm.DrawPixmap(cell, (i % cols_) * cellSize_, (i / cols_) * cellSize_);
     }
 }
 
@@ -191,8 +259,16 @@ void IconAtlas::drawIcon(BuImage& pm, IconId id, int ox, int oy, int sz)
         case IconId::Magnet:
             drawMagnet(pm, ox, oy, sz);
             break;
-        default:
+        case IconId::MarkIn:
+        case IconId::MarkOut:
+        case IconId::PaintBrush:
+        case IconId::Eraser:
+        case IconId::PaintBucket:
+        case IconId::SelectRect:
+        case IconId::Eyedropper:
+            drawToolIcon(pm, id, ox, oy, sz);
             break;
+        default: break;
     }
 }
 

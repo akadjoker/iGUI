@@ -487,6 +487,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    bool wantsTextInput() const override { return editing_; }
 
     // Public for ColorPickerPopup_ internal access
     enum class PropType
@@ -688,6 +689,8 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseScroll(MouseEvent& e) override;
+    void onKeyPress(KeyEvent& e) override;
 
 private:
     enum DragTarget
@@ -710,6 +713,7 @@ private:
     void updateFromWheel(float mx, float my, const Rect& abs);
     void updateFromValueBar(float my, const Rect& abs);
     void updateFromAlphaBar(float my, const Rect& abs);
+    void adjustColor(float hue, float value);
 
     static Color hsvToRgb(float h, float s, float v, float a);
     static void rgbToHsv(const Color& c, float& h, float& s, float& v);

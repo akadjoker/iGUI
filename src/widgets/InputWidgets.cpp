@@ -830,7 +830,7 @@ public:
             float gx = abs.x + pad + col * cellW;
             float cy2 = gy + row * cellH;
             bool isSel = (d == selected_.day && viewMonth_ == selected_.month && viewYear_ == selected_.year);
-            if (!isSel && d == hoverDay_) {
+            if (!isSel && d == (hoverDay_ ? hoverDay_ : keyboardDay_)) {
                 // The day under the pointer: the accent colour, filled and outlined.
                 Rect hoverR = {gx, cy2, cellW, cellH};
                 Rect hr;
@@ -1004,26 +1004,14 @@ public:
         // Left arrow
         if (arrowLeftRect_.contains(e.x, e.y))
         {
-            viewMonth_--;
-            if (viewMonth_ < 1)
-            {
-                viewMonth_ = 12;
-                viewYear_--;
-            }
-            markDirty();
+            stepMonth(-1);
             e.consumed = true;
             return;
         }
         // Right arrow
         if (arrowRightRect_.contains(e.x, e.y))
         {
-            viewMonth_++;
-            if (viewMonth_ > 12)
-            {
-                viewMonth_ = 1;
-                viewYear_++;
-            }
-            markDirty();
+            stepMonth(1);
             e.consumed = true;
             return;
         }
@@ -1087,6 +1075,19 @@ public:
         e.consumed = true;
     }
 
+    void onMouseScroll(MouseEvent& e) override
+    {
+        if (e.scrollY == 0.0f) return;
+        const int direction = e.scrollY > 0.0f ? -1 : 1;
+        if (mode_ == YearPick)
+        {
+            yearPageStart_ += direction * 12;
+            markDirty();
+        }
+        else stepMonth(direction);
+        e.consumed = true;
+    }
+
     void onKeyPress(KeyEvent& e) override
     {
         if (e.key == ig::retained::Key::Escape)
@@ -1101,12 +1102,65 @@ public:
                 owner_->closeCalendar();
             }
             e.consumed = true;
+            return;
         }
+        if (mode_ != Calendar) return;
+        if (e.key == Key::Return || e.key == Key::KPEnter)
+        {
+            const int day = keyboardDay_ ? keyboardDay_ : min2(selected_.day, daysInMonth(viewYear_, viewMonth_));
+            owner_->setDate({viewYear_, viewMonth_, day});
+            owner_->closeCalendar();
+            e.consumed = true;
+            return;
+        }
+        int delta = 0;
+        switch (e.key)
+        {
+            case Key::Left: delta = -1; break;
+            case Key::Right: delta = 1; break;
+            case Key::Up: delta = -7; break;
+            case Key::Down: delta = 7; break;
+            default: return;
+        }
+        int day = (keyboardDay_ ? keyboardDay_ : min2(selected_.day, daysInMonth(viewYear_, viewMonth_))) + delta;
+        if (day < 1)
+        {
+            stepMonth(-1);
+            day += daysInMonth(viewYear_, viewMonth_);
+        }
+        else if (day > daysInMonth(viewYear_, viewMonth_))
+        {
+            day -= daysInMonth(viewYear_, viewMonth_);
+            stepMonth(1);
+        }
+        keyboardDay_ = day;
+        hoverDay_ = 0;
+        markDirty();
+        e.consumed = true;
     }
 
 private:
+    void stepMonth(int direction)
+    {
+        viewMonth_ += direction;
+        if (viewMonth_ < 1)
+        {
+            viewMonth_ = 12;
+            --viewYear_;
+        }
+        else if (viewMonth_ > 12)
+        {
+            viewMonth_ = 1;
+            ++viewYear_;
+        }
+        hoverDay_ = 0;
+        keyboardDay_ = 0;
+        markDirty();
+    }
+
     DatePicker* owner_;
     int hoverDay_ = 0;
+    int keyboardDay_ = 0;
     int  viewYear_, viewMonth_;
     Date selected_;
 
@@ -1327,7 +1381,9 @@ void DatePicker::openCalendar()
         popY = (abs.y - popH >= 0.f) ? abs.y - popH : io.displayHeight - popH;
     if (popY < 0.f) popY = 0.f;
     popup->setRect({ popX, popY, popW, popH });
-    WidgetApp::instance().showPopup(popup, this);
+    auto& app = WidgetApp::instance();
+    app.showPopup(popup, this);
+    app.lendFocus(popup, popup);
     markDirty();
 }
 
