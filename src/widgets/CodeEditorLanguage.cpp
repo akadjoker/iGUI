@@ -2447,8 +2447,10 @@ void CodeEditor::onTextInput(KeyEvent& e)
         startCompletion(true, trigger);
         return;
     }
-    const char c = e.text[0];
-    if (identChar(c) && !e.text[1])
+    // Letters typed in one batch (a fast typist, a remote session) count like one by one.
+    bool word = true;
+    for (const char* p = e.text; *p; ++p) word = word && identChar(*p);
+    if (word)
     {
         if (completionVisible_ || pendingCompletion_)
         {

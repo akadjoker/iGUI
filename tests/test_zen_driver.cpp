@@ -275,6 +275,56 @@ void hostInput(ZenDriver& driver)
     preEdit(driver, "");
 }
 
+// G7: completion, a snippet and F8 from the keyboard of a real window.
+void completionKeys(ZenDriver& driver)
+{
+    auto& widgets = driver.app.widgets();
+    auto* stage = widgets.addStage("completion keys");
+    auto* code = stage->createChild<CodeEditor>();
+    code->setStretch(1);
+    code->setHighlighterForFile("keys.cs");
+    code->setAutoClosingPairs(false);
+    code->setText("int counter = 0;\n\n");
+    widgets.setStage("completion keys");
+    driver.frames();
+    driver.click(driver.find(*code));
+    driver.frames();
+    code->setCursorPos(1, 0);
+    driver.type("co");
+    driver.frames();
+    assert(code->completionVisible());
+    driver.key(KEY_SPACE, KEYMOD_CTRL);
+    driver.frames();
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(code->completionItems().size()); ++i)
+        if (code->completionItems()[static_cast<size_t>(i)].text == "counter") at = i;
+    assert(at >= 0);
+    code->selectCompletion(at);
+    driver.key(KEY_TAB);
+    driver.frames();
+    assert(code->lineAt(1) == "counter");
+    // A snippet: Tab goes through its fields, typing fills them.
+    driver.key(KEY_ENTER);
+    driver.frames();
+    code->insertSnippet("for (int ${1:i} = 0; $1 < ${2:n}; $1++) {$0}");
+    driver.type("k");
+    driver.key(KEY_TAB);
+    driver.type("9");
+    driver.key(KEY_TAB);
+    driver.frames();
+    assert(code->lineAt(2) == "for (int k = 0; k < 9; k++) {}" && !code->snippetActive());
+    // F8 goes to the diagnostic.
+    ct::Vector<ig::syntax::Diagnostic> list;
+    ig::syntax::Diagnostic d;
+    d.range = { 0, 4, 0, 11 };
+    d.message = "unused";
+    list.push_back(d);
+    code->setDiagnostics(list);
+    driver.key(KEY_F8);
+    driver.frames();
+    assert(code->cursorPos().line == 0 && code->cursorPos().col == 4 && code->hoverVisible());
+}
+
 void splitters(ZenDriver& driver)
 {
     auto& widgets = driver.app.widgets();
@@ -812,6 +862,7 @@ void checks(ZenDriver& driver)
 #endif
     focusBatch(driver);
     hostInput(driver);
+    completionKeys(driver);
     splitters(driver);
     dockDrops(driver);
     widgets.setFocused(nullptr);
