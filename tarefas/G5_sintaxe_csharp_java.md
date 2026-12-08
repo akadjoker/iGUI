@@ -3,7 +3,7 @@
 One agent, branch `g5-sintaxe` from `main` (after G3 is merged), in this folder. Claude reviews and merges. Asked by
 the user on 2026-12-07. zenc is C#, so the editors that open `.cs` files (the zenc studio later, the animator) need
 C# coloured as well as C++ is. Java exists (`JavaHighlighter`, `src/Syntax.cpp`) but only as a keyword list. Code
-completion is **not** this task: it comes later, with the zenc compiler as a library.
+completion is **not** this task: it is G7 (the editor side), and the zenc compiler plugs in later.
 
 ## C# (`CSharpHighlighter`, a dedicated class like `CppHighlighter`, extensions `.cs`, `.csx`)
 - Keywords and contextual keywords coloured only where they are keywords (`var`, `value`, `get`, `set`, `init`,
