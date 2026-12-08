@@ -333,7 +333,6 @@ String snippetPlainText(StringView source);
 // exact case score higher. matched gets the word's matched bytes (the first 64).
 int fuzzyScore(StringView pattern, StringView word, unsigned long long* matched = nullptr);
 
-// Items accepted lately rank higher (shared by every editor).
 // The labels accepted lately, the last 32: they rank higher in the list.
 class RecentList
 {
