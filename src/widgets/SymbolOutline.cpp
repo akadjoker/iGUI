@@ -19,6 +19,7 @@ const char* iconFor(syntax::SymbolKind kind)
         case syntax::SymbolKind::Enum: return "star";
         case syntax::SymbolKind::Function: return "file_code";
         case syntax::SymbolKind::Method: return "gear";
+        case syntax::SymbolKind::Property: return "plus";
         case syntax::SymbolKind::Variable:
         case syntax::SymbolKind::Constant: return "minus";
         case syntax::SymbolKind::Label: return "arrow_right";

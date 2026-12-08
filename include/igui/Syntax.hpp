@@ -63,9 +63,10 @@ public:
         Bracket,        ///< Brackets and braces ({, }, (, ), [, ]).
         MatchedBracket, ///< Highlighted matching bracket pair.
         Error,          ///< Lexer error (unclosed string, etc.).
+        CommentTag,     ///< Markup in a doc comment (<summary>, @param).
     };
 
-    static constexpr int TokenTypeCount = 14;
+    static constexpr int TokenTypeCount = 15;
 
     /// @brief A colored span within a single line of text.
     struct Span
@@ -91,6 +92,13 @@ public:
     /// @return Colored spans and the new lexer state for the next line.
     virtual HighlightResult highlightLine(int lineIndex, const String& text,
             int prevState) const = 0;
+
+    /// @brief The state at the end of a line, without its spans: what the line caches need.
+    /// A lexer that can run without storing spans overrides it so that it does not allocate.
+    virtual int endState(int lineIndex, const String& text, int prevState) const
+    {
+        return highlightLine(lineIndex, text, prevState).state;
+    }
 
     /// @brief Compute the fold level delta for a line.
     ///
@@ -190,7 +198,26 @@ protected:
         { 220, 220, 220, 255 }, // Bracket       — same as default
         { 255, 210, 80, 255 },  // MatchedBracket — bright yellow
         { 244, 71, 71, 255 },   // Error         — bright red
+        { 120, 150, 140, 255 }, // CommentTag    — muted teal, softer than code
     };
+};
+
+// Receives the tokens of a line from a lexer that reports them (C#, Java): the colours, the
+// fold delta and the outline run the same pass. `nested` is above 0 inside an interpolated
+// string (its holes included).
+class TokenSink
+{
+public:
+    virtual void token(int start, int end, SyntaxHighlighter::TokenType type, int nested) = 0;
+    // `;` `,` `.` and other single characters that get no span.
+    virtual void punct(int at, int nested)
+    {
+        (void) at;
+        (void) nested;
+    }
+
+protected:
+    ~TokenSink() = default;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -350,14 +377,15 @@ public:
 
 /// @brief Java syntax highlighter.
 ///
-/// Handles: keywords, built-in types, annotations (@Override), single/multi-line
-/// comments, string/char literals (no triple/raw strings, no templates), numbers.
-/// Fold regions: `{` opens, `}` closes.
+/// Handles: keywords (contextual ones such as var, record, sealed, permits, yield only where
+/// they are keywords), annotations, text blocks over several lines, Javadoc with its tags,
+/// generics, numbers with `_` and suffixes. Fold regions: `{` opens, `}` closes.
 class JavaHighlighter : public SyntaxHighlighter
 {
 public:
     JavaHighlighter();
     HighlightResult highlightLine(int lineIndex, const String& text, int prevState) const override;
+    int endState(int lineIndex, const String& text, int prevState) const override;
     int foldDelta(int lineIndex, const String& text) const override;
     const char* languageName() const override
     {
@@ -367,6 +395,39 @@ public:
     {
         return { "java" };
     }
+    SymbolSyntax symbolSyntax() const override { return SymbolSyntax::Java; }
+    /// @brief Lexes one line into `sink` (may be null) and returns the state for the next one.
+    int lex(const String& text, int prevState, TokenSink* sink) const;
+};
+
+/// @brief C# syntax highlighter.
+///
+/// Handles: keywords, contextual keywords only where they are keywords (var, value, get, set,
+/// record, when, where, and/or/not, nameof, async/await...), verbatim, interpolated and raw
+/// strings over several lines with the code of their holes coloured as code, numbers with
+/// `_` and suffixes, `///` doc comments with their tags, preprocessor lines, attributes,
+/// generics. Fold regions: braces and `#region`...`#endregion`.
+class CSharpHighlighter : public SyntaxHighlighter
+{
+public:
+    CSharpHighlighter();
+    HighlightResult highlightLine(int lineIndex, const String& text, int prevState) const override;
+    int endState(int lineIndex, const String& text, int prevState) const override;
+    int foldDelta(int lineIndex, const String& text) const override;
+    const char* languageName() const override
+    {
+        return "C#";
+    }
+    ct::Vector<String> extensions() const override
+    {
+        return { "cs", "csx" };
+    }
+    SymbolSyntax symbolSyntax() const override { return SymbolSyntax::CSharp; }
+    /// @brief Lexes one line into `sink` (may be null) and returns the state for the next one.
+    int lex(const String& text, int prevState, TokenSink* sink) const;
+
+private:
+    ct::HashSet<String> contextual_;
 };
 
 /// @brief Blitz(Max/3D) BASIC-dialect syntax highlighter.
@@ -434,9 +495,8 @@ public:
         int state = 0;
         for (int i = 0; i < lineCount; ++i)
         {
-            auto result = highlighter_->highlightLine(i, lineAt(i), state);
-            lineStates_[i] = result.state;
-            state = result.state;
+            state = highlighter_->endState(i, lineAt(i), state);
+            lineStates_[i] = state;
         }
         dirty_ = false;
     }
@@ -456,11 +516,10 @@ public:
                             : 0;
         for (int i = line; i < lineCount; ++i)
         {
-            auto result = highlighter_->highlightLine(i, lineAt(i), state);
-            int oldState = lineStates_[i];
-            lineStates_[i] = result.state;
-            state = result.state;
-            if (i > line && oldState == result.state) break;
+            const int oldState = lineStates_[i];
+            state = highlighter_->endState(i, lineAt(i), state);
+            lineStates_[i] = state;
+            if (i > line && oldState == state) break;
         }
     }
 
@@ -508,7 +567,7 @@ void registerLanguage(const SyntaxLanguage& language);
 
 // Create the best highlighter for a file name's extension: first checks the
 // declarative registry (registerLanguage), then the built-in dedicated
-// lexers (C++, Python, JS/TS, Lua, GLSL, Java, Blitz). Returns nullptr (and
+// lexers (C++, Python, JS/TS, Lua, GLSL, Java, C#, Blitz). Returns nullptr (and
 // no allocation) when the extension is not recognized. Caller owns the result.
 SyntaxHighlighter* makeHighlighterForFile(const String& filename);
 

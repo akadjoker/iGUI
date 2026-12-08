@@ -33,7 +33,8 @@ enum class SymbolKind
     Enum,
     Interface,
     Function,   // free, or nested in another function
-    Method,     // a function inside a class, struct or interface
+    Method,     // a function inside a class, struct or interface (constructors and operators too)
+    Property,   // a C# property or indexer
     Variable,   // a field (Blitz Field, Python self.x), a Global
     Constant,
     Label,      // Blitz .label
@@ -55,11 +56,19 @@ struct Symbol
 enum class SymbolSyntax
 {
     None,     // no outline for this language
-    Braces,   // C, C++, Java, JavaScript, GLSL, C#, ...
+    Braces,   // C, C++, JavaScript, GLSL, ...
     Indent,   // Python and its relatives
     Lua,      // function ... end
     Blitz,    // Function ... End Function, Type ... End Type
+    CSharp,   // braces, with C#'s namespaces, records, properties, local functions
+    Java,     // braces, with Java's packages, records, annotations
 };
+
+// The languages that nest with braces (formatting, folding).
+inline bool usesBraces(SymbolSyntax syntax)
+{
+    return syntax == SymbolSyntax::Braces || syntax == SymbolSyntax::CSharp || syntax == SymbolSyntax::Java;
+}
 
 // One pass over the lines; symbols come in source order, a parent before
 // its children.

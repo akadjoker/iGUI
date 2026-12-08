@@ -1,4 +1,5 @@
 #include "igui/Symbols.hpp"
+#include "igui/Syntax.hpp"
 
 #include <string.h>
 
@@ -1053,6 +1054,628 @@ private:
     }
 };
 
+// ── C# and Java ─────────────────────────────────────────────────────────
+//
+// The tokens come from the language's own lexer (strings, comments and the holes of
+// interpolated strings already left out). The tokens of a declaration are gathered up to
+// what decides it: `{`, `;`, `=>` or `=`. Brackets inside it are kept as one item each.
+
+using LexType = SyntaxHighlighter::TokenType;
+
+struct LexToken
+{
+    int col = 0;
+    int len = 0;
+    char kind = 'p'; // w word, k keyword, t built-in type, c constant, a annotation, n number, p punctuation, g < > of a type
+};
+
+class LexCollector : public TokenSink
+{
+public:
+    ct::Vector<LexToken> tokens;
+    const String* line = nullptr;
+
+    void token(int start, int end, LexType type, int nested) override
+    {
+        if (nested > 0) return;
+        switch (type)
+        {
+        case LexType::String:
+        case LexType::Comment:
+        case LexType::CommentTag:
+        case LexType::Preprocessor: return;
+        case LexType::Operator: splitOperator(start, end); return;
+        case LexType::Bracket: add(start, 1, ((*line)[static_cast<size_t>(start)] == '<' || (*line)[static_cast<size_t>(start)] == '>') ? 'g' : 'p'); return;
+        case LexType::Number: add(start, end - start, 'n'); return;
+        case LexType::Keyword: add(start, end - start, 'k'); return;
+        case LexType::Type: add(start, end - start, 't'); return;
+        case LexType::Constant: add(start, end - start, 'c'); return;
+        case LexType::Attribute: add(start, end - start, 'a'); return;
+        default: add(start, end - start, 'w'); return;
+        }
+    }
+    void punct(int at, int nested) override
+    {
+        if (nested == 0) add(at, 1, 'p');
+    }
+
+private:
+    void add(int col, int len, char kind)
+    {
+        LexToken t;
+        t.col = col;
+        t.len = len;
+        t.kind = kind;
+        tokens.push_back(t);
+    }
+    void splitOperator(int start, int end)
+    {
+        static const char* const pairs[] = { "=>", "->", "::", "==", "!=", "<=", "&&", "||", "??", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
+        const char* s = line->c_str();
+        int i = start;
+        while (i < end)
+        {
+            int len = 1;
+            if (i + 1 < end)
+                for (size_t k = 0; k < sizeof(pairs) / sizeof(pairs[0]); ++k)
+                    if (s[i] == pairs[k][0] && s[i + 1] == pairs[k][1])
+                    {
+                        len = 2;
+                        break;
+                    }
+            add(i, len, 'p');
+            i += len;
+        }
+    }
+};
+
+const CSharpHighlighter& csharpLexer()
+{
+    static const CSharpHighlighter lexer;
+    return lexer;
+}
+
+const JavaHighlighter& javaLexer()
+{
+    static const JavaHighlighter lexer;
+    return lexer;
+}
+
+class ManagedScanner
+{
+public:
+    explicit ManagedScanner(bool java)
+            : java_(java)
+    {
+    }
+
+    ct::Vector<Symbol> run(const ct::Vector<String>& lines)
+    {
+        lines_ = &lines;
+        scopes_.push_back({ Scope::Namespace, -1, false, false });
+        LexCollector collector;
+        int state = 0;
+        for (size_t li = 0; li < lines.size(); ++li)
+        {
+            collector.tokens.clear();
+            collector.line = &lines[li];
+            state = java_ ? javaLexer().lex(lines[li], state, &collector) : csharpLexer().lex(lines[li], state, &collector);
+            for (size_t k = 0; k < collector.tokens.size(); ++k)
+            {
+                const LexToken& t = collector.tokens[k];
+                Item item;
+                item.kind = t.kind;
+                item.line = static_cast<int>(li);
+                item.col = t.col;
+                item.len = t.len;
+                feed(item);
+            }
+        }
+        const int last = static_cast<int>(lines.size()) - 1;
+        for (size_t s = 0; s < scopes_.size(); ++s)
+            if (scopes_[s].symbol >= 0) out_[static_cast<size_t>(scopes_[s].symbol)].endLine = last;
+        if (skipSymbol_ >= 0) out_[static_cast<size_t>(skipSymbol_)].endLine = last;
+        return out_;
+    }
+
+private:
+    enum class Scope
+    {
+        Namespace, // the file, a namespace: types (and C#'s top-level functions)
+        Type,      // a class, struct, interface, record: members
+        Enum,      // its constants (a Java enum has members after the first ';')
+        Body,      // a method, an accessor, a block: local functions (C#) and local types
+    };
+    struct Frame
+    {
+        Scope kind;
+        int symbol;
+        bool fileScoped; // namespace X; package x;: open to the end of the file
+        bool members;    // a Java enum past its constants
+    };
+    // A token of the declaration being gathered; a bracketed group is one item with
+    // kind '(', '[' or '<' and the position of its opening bracket.
+    struct Item
+    {
+        char kind = 'p';
+        int line = 0;
+        int col = 0;
+        int len = 0;
+    };
+    enum class Term
+    {
+        Brace,
+        Semicolon,
+        Arrow,
+        Assign,
+    };
+
+    bool java_;
+    const ct::Vector<String>* lines_ = nullptr;
+    ct::Vector<Symbol> out_;
+    ct::Vector<Frame> scopes_;
+    ct::Vector<Item> head_;
+    ct::Vector<int> view_; // head_ without attributes and modifiers
+    bool overflow_ = false;
+    int groupDepth_ = 0;
+    bool skipping_ = false; // an initializer or an expression body, up to its ';'
+    int skipDepth_ = 0;
+    int skipSymbol_ = -1;
+
+    StringView text(const Item& it) const
+    {
+        return StringView((*lines_)[static_cast<size_t>(it.line)].c_str() + it.col, static_cast<size_t>(it.len));
+    }
+    bool is(const Item& it, const char* s) const
+    {
+        return text(it) == s;
+    }
+    bool isPunct(const Item& it, char c) const
+    {
+        return it.kind == 'p' && it.len == 1 && text(it).data()[0] == c;
+    }
+
+    Frame& scope()
+    {
+        return scopes_.back();
+    }
+    int scopeSymbol() const
+    {
+        for (size_t s = scopes_.size(); s > 0; --s)
+            if (scopes_[s - 1].symbol >= 0) return scopes_[s - 1].symbol;
+        return -1;
+    }
+
+    void reset()
+    {
+        head_.clear();
+        overflow_ = false;
+        groupDepth_ = 0;
+    }
+
+    int declare(SymbolKind kind, const String& name, int line)
+    {
+        out_.push_back(make(kind, name, line, indentOf((*lines_)[static_cast<size_t>(line)]), scopeSymbol()));
+        return static_cast<int>(out_.size()) - 1;
+    }
+
+    void open(Scope kind, int symbol, bool fileScoped = false)
+    {
+        scopes_.push_back({ kind, symbol, fileScoped, false });
+    }
+
+    void close(int line)
+    {
+        reset();
+        if (scopes_.size() <= 1 || scope().fileScoped) return;
+        if (scope().symbol >= 0) out_[static_cast<size_t>(scope().symbol)].endLine = line;
+        scopes_.pop_back();
+    }
+
+    void skip(int symbol)
+    {
+        reset();
+        skipping_ = true;
+        skipDepth_ = 0;
+        skipSymbol_ = symbol;
+    }
+
+    void feed(const Item& t)
+    {
+        const bool punct = t.kind == 'p' || t.kind == 'g';
+        const bool generic = t.kind == 'g';
+        const char c = punct && t.len == 1 ? text(t).data()[0] : '\0';
+        if (skipping_)
+        {
+            if (c == '(' || c == '[' || c == '{')
+                ++skipDepth_;
+            else if (c == ')' || c == ']' || (c == '}' && skipDepth_ > 0))
+                --skipDepth_;
+            else if (c == '}' || (c == ';' && skipDepth_ <= 0))
+            {
+                skipping_ = false;
+                if (skipSymbol_ >= 0) out_[static_cast<size_t>(skipSymbol_)].endLine = t.line;
+                skipSymbol_ = -1;
+                if (c == '}') close(t.line);
+            }
+            return;
+        }
+        if (scope().kind == Scope::Enum && !scope().members)
+        {
+            if (c == '{')
+                open(Scope::Body, -1);
+            else if (c == '}')
+                close(t.line);
+            else if (c == ';' && java_)
+                scope().members = true;
+            return;
+        }
+        if (groupDepth_ > 0)
+        {
+            if (c == '(' || c == '[' || c == '{' || (c == '<' && generic))
+                ++groupDepth_;
+            else if (c == ')' || c == ']' || c == '}' || (c == '>' && generic))
+                --groupDepth_;
+            else if (c == ';' && scope().kind != Scope::Body)
+            {
+                groupDepth_ = 0;
+                decide(Term::Semicolon, t);
+            }
+            return;
+        }
+        if (c == '{')
+            decide(Term::Brace, t);
+        else if (c == '}')
+            close(t.line);
+        else if (c == ';')
+            decide(Term::Semicolon, t);
+        else if (punct && text(t) == "=>")
+            decide(Term::Arrow, t);
+        else if (c == '=')
+            decide(Term::Assign, t);
+        else if (c == '(' || c == '[' || (c == '<' && generic))
+        {
+            Item g = t;
+            g.kind = c;
+            add(g);
+            groupDepth_ = 1;
+        }
+        else
+            add(t);
+    }
+
+    void add(const Item& t)
+    {
+        if (head_.size() >= 256)
+        {
+            overflow_ = true;
+            return;
+        }
+        // operator +, operator ==: the symbol is one item
+        if (t.kind == 'g') return; // a stray > of a type list that opened on another line
+        if (t.kind == 'p' && !head_.empty() && head_.back().kind == 'k' && is(head_.back(), "operator"))
+        {
+            Item o = t;
+            o.kind = 'o';
+            head_.push_back(o);
+            return;
+        }
+        if (t.kind == 'p' && !head_.empty() && head_.back().kind == 'o' && head_.back().line == t.line && head_.back().col + head_.back().len == t.col)
+        {
+            head_.back().len += t.len;
+            return;
+        }
+        head_.push_back(t);
+    }
+
+    bool isModifier(const Item& it) const
+    {
+        if (it.kind != 'k' && it.kind != 'w') return false;
+        const StringView w = text(it);
+        static const char* const cs[] = { "public", "private", "protected", "internal", "static", "virtual", "override", "abstract",
+            "sealed", "readonly", "extern", "unsafe", "new", "async", "partial", "required", "volatile", "const", "fixed", "ref",
+            "file", "scoped" };
+        static const char* const java[] = { "public", "private", "protected", "static", "final", "abstract", "synchronized",
+            "native", "strictfp", "transient", "volatile", "default", "sealed", "non-sealed" };
+        if (it.kind == 'w' && !(w == "file" || w == "async" || w == "partial" || w == "required" || w == "scoped")) return false;
+        if (java_)
+        {
+            for (const char* m: java)
+                if (w == m) return true;
+            return false;
+        }
+        for (const char* m: cs)
+            if (w == m) return true;
+        return false;
+    }
+
+    // head_ without attributes ([...] at the start, Java's @Annotation(...)) and leading modifiers.
+    void buildView()
+    {
+        view_.clear();
+        bool leading = true;
+        for (size_t k = 0; k < head_.size(); ++k)
+        {
+            const Item& it = head_[k];
+            if (it.kind == 'a')
+            {
+                if (k + 1 < head_.size() && head_[k + 1].kind == '(') ++k;
+                continue;
+            }
+            if (!java_ && it.kind == '[' && view_.empty()) continue;
+            if (leading && isModifier(it)) continue;
+            leading = false;
+            view_.push_back(static_cast<int>(k));
+        }
+    }
+
+    const Item& v(size_t k) const
+    {
+        return head_[static_cast<size_t>(view_[k])];
+    }
+
+    // a.b.C, a.b.* (a word, then dot and word or star)
+    String joinName(size_t from, size_t to) const
+    {
+        String name;
+        bool wantWord = true;
+        for (size_t k = from; k < to; ++k)
+        {
+            const Item& it = v(k);
+            const bool word = it.kind == 'w' || it.kind == 'k' || it.kind == 't' || isPunct(it, '*');
+            if (word != wantWord || (!word && !isPunct(it, '.'))) break;
+            const StringView t = text(it);
+            name.append(t.data(), t.size());
+            wantWord = !wantWord;
+        }
+        if (!name.empty() && name[name.size() - 1] == '.') name.resize(name.size() - 1);
+        return name;
+    }
+
+    bool isTypeWord(const Item& it) const
+    {
+        return it.kind == 'w' || it.kind == 't';
+    }
+
+    // view_[from, to) is a type: Name, A.B, Name<...>, Name[], Name?, (tuple), int*; Java may open with <T>.
+    bool isType(size_t from, size_t to) const
+    {
+        if (from >= to) return false;
+        size_t k = from;
+        if (java_ && v(k).kind == '<') ++k;
+        if (k >= to) return false;
+        if (v(k).kind == '(')
+            ++k;
+        else if (isTypeWord(v(k)))
+            ++k;
+        else
+            return false;
+        while (k < to)
+        {
+            const Item& it = v(k);
+            if (isPunct(it, '.') && k + 1 < to && isTypeWord(v(k + 1)))
+                k += 2;
+            else if (it.kind == '<' || it.kind == '[' || isPunct(it, '?') || isPunct(it, '*'))
+                ++k;
+            else
+                return false;
+        }
+        return true;
+    }
+
+    SymbolKind containerKind(size_t& k) const
+    {
+        const StringView w = text(v(k));
+        if (w == "class") return SymbolKind::Class;
+        if (w == "struct") return SymbolKind::Struct;
+        if (w == "interface" || w == "@interface") return SymbolKind::Interface;
+        if (w == "enum") return SymbolKind::Enum;
+        // record, record class, record struct
+        if (k + 1 < view_.size() && (text(v(k + 1)) == "struct" || text(v(k + 1)) == "class"))
+            return text(v(++k)) == "struct" ? SymbolKind::Struct : SymbolKind::Class;
+        return SymbolKind::Class;
+    }
+
+    bool isContainerKeyword(const Item& it) const
+    {
+        if (it.kind != 'k') return false;
+        const StringView w = text(it);
+        return w == "class" || w == "struct" || w == "interface" || w == "enum" || w == "record" || w == "@interface";
+    }
+
+    void decide(Term term, const Item& t)
+    {
+        const Scope where = scope().kind == Scope::Enum ? Scope::Type : scope().kind; // a Java enum past its constants
+        if (overflow_)
+        {
+            reset();
+            if (term == Term::Brace) open(Scope::Body, -1);
+            else if (term != Term::Semicolon) skip(-1);
+            return;
+        }
+        buildView();
+        if (view_.empty())
+        {
+            reset();
+            if (term == Term::Brace) open(Scope::Body, -1);
+            else if (term != Term::Semicolon) skip(-1);
+            return;
+        }
+        const Item& first = v(0);
+        // imports: using X.Y; using static X.Y; using A = X.Y; import a.b.*; package a.b;
+        if (where == Scope::Namespace && (term == Term::Semicolon || term == Term::Assign))
+        {
+            size_t k = 0;
+            if (!java_ && is(first, "global")) ++k;
+            if (k < view_.size() && v(k).kind == 'k' && (is(v(k), java_ ? "import" : "using") || (java_ && is(v(k), "package"))))
+            {
+                const bool package = java_ && is(v(k), "package");
+                ++k;
+                if (k < view_.size() && is(v(k), "static")) ++k;
+                const String name = joinName(k, view_.size());
+                const bool alias = term == Term::Assign && view_.size() == k + 1;
+                if (!name.empty() && (term == Term::Semicolon || alias))
+                {
+                    if (package)
+                    {
+                        reset();
+                        const int s = declare(SymbolKind::Namespace, name, first.line);
+                        open(Scope::Namespace, s, true);
+                    }
+                    else
+                        declare(SymbolKind::Import, name, first.line);
+                }
+                if (term == Term::Assign)
+                    skip(-1);
+                else
+                    reset();
+                return;
+            }
+        }
+        if (!java_ && first.kind == 'k' && is(first, "namespace") && where == Scope::Namespace)
+        {
+            const String name = joinName(1, view_.size());
+            reset();
+            if (name.empty() || (term != Term::Brace && term != Term::Semicolon))
+            {
+                if (term == Term::Brace) open(Scope::Body, -1);
+                return;
+            }
+            const int s = declare(SymbolKind::Namespace, name, first.line);
+            open(Scope::Namespace, s, term == Term::Semicolon);
+            return;
+        }
+        if (isContainerKeyword(first))
+        {
+            size_t k = 0;
+            const SymbolKind kind = containerKind(k);
+            ++k;
+            if (k < view_.size() && (v(k).kind == 'w' || v(k).kind == 'k') && term != Term::Assign && term != Term::Arrow)
+            {
+                const StringView n = text(v(k));
+                const int s = declare(kind, String(n.data(), n.size()), first.line);
+                reset();
+                if (term == Term::Brace)
+                    open(kind == SymbolKind::Enum ? Scope::Enum : Scope::Type, s);
+                else
+                    out_[static_cast<size_t>(s)].endLine = t.line;
+                return;
+            }
+        }
+        if (declareFunction(term, t, where)) return;
+        if (where == Scope::Type && declareProperty(term, t)) return;
+        reset();
+        if (term == Term::Brace)
+            open(Scope::Body, -1);
+        else if (term != Term::Semicolon)
+            skip(-1);
+    }
+
+    // A method, a constructor, an operator, a local function.
+    bool declareFunction(Term term, const Item& t, Scope where)
+    {
+        size_t p = 1;
+        while (p < view_.size() && v(p).kind != '(') ++p;
+        if (p >= view_.size()) return false;
+        for (size_t k = 0; k < view_.size(); ++k)
+            if (is(v(k), "delegate") || is(v(k), "event")) return false;
+        size_t nameAt = p - 1;
+        if (v(nameAt).kind == '<' && nameAt > 0) --nameAt;
+        const Item& nameItem = v(nameAt);
+        String name;
+        bool needsType = true;
+        if (nameAt > 0 && is(v(nameAt - 1), "operator"))
+        {
+            if (where != Scope::Type) return false;
+            name = "operator ";
+            const StringView op = text(nameItem);
+            name.append(op.data(), op.size());
+            if (nameAt > 1 && (is(v(nameAt - 2), "implicit") || is(v(nameAt - 2), "explicit")))
+            {
+                const StringView how = text(v(nameAt - 2));
+                name = String(how.data(), how.size()) + " " + name;
+            }
+            needsType = false;
+        }
+        else if (nameItem.kind == 'o')
+        {
+            return false;
+        }
+        else
+        {
+            if (nameItem.kind != 'w') return false;
+            const StringView n = text(nameItem);
+            name = String(n.data(), n.size());
+            if (nameAt == 1 && isPunct(v(0), '~'))
+            {
+                name = "~" + name;
+                needsType = false;
+                if (where != Scope::Type) return false;
+            }
+            else if (nameAt == 0 || (java_ && nameAt == 1 && v(0).kind == '<'))
+            {
+                if (where != Scope::Type) return false; // a call, not a declaration
+                needsType = false;                      // a constructor
+            }
+        }
+        if (needsType && !isType(0, nameAt)) return false;
+        if (where != Scope::Type && java_) return false; // Java has no local functions
+        if (term == Term::Assign) return false;
+        if (term == Term::Semicolon && where != Scope::Type) return false;
+        const SymbolKind kind = where == Scope::Type ? SymbolKind::Method : SymbolKind::Function;
+        const Item paren = v(p);
+        const int s = declare(kind, name, nameItem.line);
+        out_[static_cast<size_t>(s)].signature = parenText((*lines_)[static_cast<size_t>(paren.line)], static_cast<size_t>(paren.col));
+        reset();
+        if (term == Term::Brace)
+            open(Scope::Body, s);
+        else if (term == Term::Arrow)
+            skip(s);
+        else
+            out_[static_cast<size_t>(s)].endLine = t.line;
+        return true;
+    }
+
+    // A C# property or indexer (Type X { ... }, Type X => ...;); Java's compact record constructor.
+    bool declareProperty(Term term, const Item& t)
+    {
+        if (term != Term::Brace && term != Term::Arrow) return false;
+        const size_t n = view_.size();
+        String name;
+        int line = 0;
+        SymbolKind kind = SymbolKind::Property;
+        if (java_)
+        {
+            if (term != Term::Brace || n != 1 || v(0).kind != 'w') return false;
+            kind = SymbolKind::Method;
+            const StringView w = text(v(0));
+            name = String(w.data(), w.size());
+            line = v(0).line;
+        }
+        else if (n >= 3 && v(n - 1).kind == '[' && is(v(n - 2), "this") && isType(0, n - 2))
+        {
+            name = "this[]";
+            line = v(n - 2).line;
+        }
+        else if (n >= 2 && v(n - 1).kind == 'w' && isType(0, n - 1))
+        {
+            const StringView w = text(v(n - 1));
+            name = String(w.data(), w.size());
+            line = v(n - 1).line;
+        }
+        else
+            return false;
+        const int s = declare(kind, name, line);
+        reset();
+        if (term == Term::Brace)
+            open(Scope::Body, s);
+        else
+            skip(s);
+        (void) t;
+        return true;
+    }
+};
+
 } // namespace
 
 // ── API ─────────────────────────────────────────────────────────────────
@@ -1065,6 +1688,8 @@ ct::Vector<Symbol> scanSymbols(const ct::Vector<String>& lines, SymbolSyntax syn
     case SymbolSyntax::Indent: return scanIndent(lines);
     case SymbolSyntax::Lua: return scanLua(lines);
     case SymbolSyntax::Blitz: return scanBlitz(lines);
+    case SymbolSyntax::CSharp: return ManagedScanner(false).run(lines);
+    case SymbolSyntax::Java: return ManagedScanner(true).run(lines);
     case SymbolSyntax::None: break;
     }
     return ct::Vector<Symbol>();
@@ -1127,6 +1752,7 @@ const char* symbolKindName(SymbolKind kind)
     case SymbolKind::Interface: return "interface";
     case SymbolKind::Function: return "function";
     case SymbolKind::Method: return "method";
+    case SymbolKind::Property: return "property";
     case SymbolKind::Variable: return "variable";
     case SymbolKind::Constant: return "constant";
     case SymbolKind::Label: return "label";

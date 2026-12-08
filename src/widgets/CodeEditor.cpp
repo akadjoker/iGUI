@@ -179,9 +179,8 @@ void CodeEditor::reHighlight() const
     int state = 0;
     for (int i = 0; i < lc; i++)
     {
-        auto result = highlighter_->highlightLine(i, lineAt(i), state);
-        lineStates_[i] = result.state;
-        state = result.state;
+        state = highlighter_->endState(i, lineAt(i), state);
+        lineStates_[i] = state;
     }
     hlStarts_.clear();
     hlDirty_ = false;
@@ -202,10 +201,9 @@ void CodeEditor::reHighlightStale() const
         for (; i < lc; ++i)
         {
             const int oldState = lineStates_[i];
-            auto result = highlighter_->highlightLine(i, lineAt(i), state);
-            lineStates_[i] = result.state;
-            state = result.state;
-            if (oldState == result.state) break;
+            state = highlighter_->endState(i, lineAt(i), state);
+            lineStates_[i] = state;
+            if (oldState == state) break;
         }
         done = i;
     }
