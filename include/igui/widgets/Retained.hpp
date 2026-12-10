@@ -729,6 +729,9 @@ class DrawList
 {
 public:
     void clear();
+    /// Exchanges what the two lists recorded (vertices, indices, commands, special commands) and nothing of their configuration: what
+    /// a renderer reads. KeepFrame uses it to keep a frame without copying it.
+    void swapRecorded(DrawList& other);
 
     void pushClip(const Rect& rect);
     /// Clips what follows to the rounded rectangle `rect` (radii: top-left, top-right,
@@ -1158,6 +1161,15 @@ void SetSolidAlternate(TextureHandle texture, Vec2 whiteUV);
 void NewFrame();
 void Render();
 DrawData* GetDrawData();
+
+/// The last frame that was rendered, kept to be drawn again with no widget code (a host presenting what changed outside the widgets, such as a
+/// video, while its frame callback is busy). KeepFrame, called after the renderer drew the frame the draw data holds, moves what its lists
+/// recorded into the kept frame (no copy; the lists the next frame records into start empty); it keeps the display size of that frame. The
+/// native draw callbacks and the textures in the kept lists are the ones of that frame: the host drops the kept frame (DropKeptFrame) when
+/// a widget that owns a callback goes away. GetKeptDrawData: the kept frame as draw data, nullptr when there is none.
+void KeepFrame();
+void DropKeptFrame();
+DrawData* GetKeptDrawData();
 
 
 } // namespace retained

@@ -16,6 +16,12 @@ struct Context
     DrawList transDrawList; // old-stage list (valid during transitions)
     DrawList overlayList;   // always rendered last, identity camera
     DrawData drawData;
+    // the last frame that was rendered (KeepFrame): the recorded commands of the three lists, and the draw data that points at them
+    DrawList keptDrawList;
+    DrawList keptTransDrawList;
+    DrawList keptOverlayList;
+    DrawData keptData;
+    bool keptValid = false;
 };
 
 namespace
@@ -1084,6 +1090,14 @@ void DrawList::clear()
     lastBoundsValid_ = false;
     lastSolidOnly_ = false;
     mergedClipValid_ = false;
+}
+
+void DrawList::swapRecorded(DrawList& other)
+{
+    vertices_.swap(other.vertices_);
+    indices_.swap(other.indices_);
+    commands_.swap(other.commands_);
+    specials_.swap(other.specials_);
 }
 
 void DrawList::pushTransform(const float matrix[6])
@@ -3154,6 +3168,49 @@ void Render()
 DrawData* GetDrawData()
 {
     return &current().drawData;
+}
+
+void KeepFrame()
+{
+    auto& ctx = current();
+    ctx.keptData.passes.clear();
+    ctx.keptValid = false;
+    for (const DrawPass& pass : ctx.drawData.passes)
+    {
+        DrawList* list = pass.list == &ctx.drawList ? &ctx.keptDrawList
+                       : pass.list == &ctx.transDrawList ? &ctx.keptTransDrawList
+                       : pass.list == &ctx.overlayList ? &ctx.keptOverlayList : nullptr;
+        if (!list)
+        {
+            ctx.keptData.passes.clear();
+            return;
+        }
+        ctx.keptData.passes.push_back({ list, pass.camera });
+    }
+    ctx.keptDrawList.swapRecorded(ctx.drawList);
+    ctx.keptTransDrawList.swapRecorded(ctx.transDrawList);
+    ctx.keptOverlayList.swapRecorded(ctx.overlayList);
+    ctx.keptData.displayWidth = ctx.drawData.displayWidth;
+    ctx.keptData.displayHeight = ctx.drawData.displayHeight;
+    ctx.keptData.framebufferScaleX = ctx.drawData.framebufferScaleX;
+    ctx.keptData.framebufferScaleY = ctx.drawData.framebufferScaleY;
+    ctx.keptValid = true;
+}
+
+void DropKeptFrame()
+{
+    auto& ctx = current();
+    ctx.keptValid = false;
+    ctx.keptData.passes.clear();
+    ctx.keptDrawList.clear();
+    ctx.keptTransDrawList.clear();
+    ctx.keptOverlayList.clear();
+}
+
+DrawData* GetKeptDrawData()
+{
+    auto& ctx = current();
+    return ctx.keptValid ? &ctx.keptData : nullptr;
 }
 
 } // namespace retained

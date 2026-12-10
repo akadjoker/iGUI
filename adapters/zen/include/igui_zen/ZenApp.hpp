@@ -144,6 +144,20 @@ public:
     {
         return paintedFrames_;
     }
+    /// Presents the main window's last rendered frame again, with no widget code and no new draw data: the draw lists of that frame (kept by
+    /// KeepFrame after each frame that was drawn) go to the renderer and the window is swapped. Its native draw callbacks run again (a host
+    /// that changed what one of them draws, such as a video texture, sees it), nothing else changes. For a host that must show something while
+    /// its frame callback is busy. OpenGL, the main window, with the context current and no frame being painted or rendered (the frame callback
+    /// is fine); false when it cannot (no kept frame, the window was resized since, a frame is being rendered). dropLastFrame: forget the kept
+    /// frame (a widget that owns a native callback in it is going away).
+    bool presentLastFrame(Window *w);
+    void dropLastFrame();
+    /// time_seconds() when a frame was last presented (swapped), by the loop or by presentLastFrame.
+    double lastPresentTime() const
+    {
+        return lastPresent_;
+    }
+    double secondsSinceLastPresent() const;
 
     ig::retained::WidgetApp& widgets()
     {
@@ -327,6 +341,9 @@ private:
     bool skipIdle_ = true;
     bool skipWithCallbacks_ = false;
     int paintedFrames_ = 0;
+    double lastPresent_ = 0.0;
+    bool rendering_ = false; // widgets paint, draw data and the renderer: no frame is presented again meanwhile
+    int keptWidth_ = 0, keptHeight_ = 0;
     int idleWaitMs_ = -1; // how long pump() may sleep, from what the window that was not painted said (-1: no time limit)
     int maxIdleMs_ = -1;  // setMaxIdleWait
     void (*probe_)(int, void *) = nullptr;

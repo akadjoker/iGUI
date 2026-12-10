@@ -671,7 +671,10 @@ bool App::pump(bool skipBlocked)
                 nextFrame += period;
             }
             else
+            {
                 window_swap(w->platform);
+                lastPresent_ = time_seconds();
+            }
             painted = true;
             if (probe_ && w == main_)
                 probe_(3, probeUser_);
@@ -1060,6 +1063,12 @@ bool App::frameWindow(Window *w, bool driven)
         (void)driven;
         return false;
     }
+    struct Rendering
+    {
+        bool &flag;
+        explicit Rendering(bool &f) : flag(f) { flag = true; }
+        ~Rendering() { flag = false; }
+    } rendering(rendering_);
     widgets().paint(*rt::GetDrawData(), font_, nullptr);
     updateTextInput(*w, blockedByModal(w));
     if (atlas_.dynamicDirty())
@@ -1084,7 +1093,14 @@ bool App::frameWindow(Window *w, bool driven)
     {
     }
     else if (useGl_)
+    {
         renderGl(w);
+        if (w == main_)
+        {
+            rt::KeepFrame();
+            window_get_framebuffer_size(pw, &keptWidth_, &keptHeight_);
+        }
+    }
     else
         framePixels();
     if (probe_ && w == main_)
@@ -1092,6 +1108,35 @@ bool App::frameWindow(Window *w, bool driven)
     ++paintedFrames_;
     (void)driven;
     return true;
+}
+
+double App::secondsSinceLastPresent() const
+{
+    return time_seconds() - lastPresent_;
+}
+
+bool App::presentLastFrame(Window *w)
+{
+    if (!useGl_ || systemLoop_ || !w || w != main_ || current_ != w || rendering_ || w->closing || noDrawFps() > 0)
+        return false;
+    rt::DrawData *kept = rt::GetKeptDrawData();
+    if (!kept)
+        return false;
+    int width = 0, height = 0;
+    window_get_framebuffer_size(w->platform, &width, &height);
+    if (width <= 0 || height <= 0 || width != keptWidth_ || height != keptHeight_)
+        return false;
+    window_make_current(w->platform);
+    gl_.render(*kept, width, height, w->background);
+    window_swap(w->platform);
+    lastPresent_ = time_seconds();
+    return true;
+}
+
+void App::dropLastFrame()
+{
+    if (current_)
+        rt::DropKeptFrame();
 }
 
 void App::updateStats()
