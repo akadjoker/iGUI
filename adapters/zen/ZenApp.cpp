@@ -1054,12 +1054,22 @@ bool App::frameWindow(Window *w, bool driven)
     // (ZEN_SCREENSHOT_FRAME=0 or less: no frame is ever saved, so none is waited for: a host that sets ZEN_SCREENSHOT for its other effects)
     static const bool shotWanted = getenv("ZEN_SCREENSHOT") != nullptr && shotFrameWanted() > 0;
     const bool skippable = skipIdle_ && !systemLoop_ && !capture_ && !shotWanted && (skipWithCallbacks_ || (!frameCallback_ && !afterRenderCallback_));
-    if (skippable && !widgets().needsFrame())
+    const bool wanted = widgets().needsFrame();
+    const bool held = skippable && wanted && noDrawFps() <= 0 && !frameReady(w);
+    if (held || (skippable && !wanted))
     {
         updateTextInput(*w, blockedByModal(w));
         rt::Render(); // (it clears what the frame consumed of the input: the wheel, the typed text)
         // when time alone needs the next frame (-1: nothing does: pump() may wait for an event without a limit)
         idleWaitMs_ = widgets().nextFrameInMs();
+        if (held)
+        {
+            // until the display takes a frame (it ends the wait) or the interval has passed
+            idleWaitMs_ = 1000;
+            const double left = w == main_ ? minFrameMs_ - (time_seconds() - lastPaintStart_) * 1000.0 : 0.0;
+            if (left > 0.0)
+                idleWaitMs_ = static_cast<int>(left) + 1;
+        }
         (void)driven;
         return false;
     }
@@ -1069,6 +1079,8 @@ bool App::frameWindow(Window *w, bool driven)
         explicit Rendering(bool &f) : flag(f) { flag = true; }
         ~Rendering() { flag = false; }
     } rendering(rendering_);
+    if (w == main_)
+        lastPaintStart_ = time_seconds();
     widgets().paint(*rt::GetDrawData(), font_, nullptr);
     updateTextInput(*w, blockedByModal(w));
     if (atlas_.dynamicDirty())
@@ -1110,6 +1122,13 @@ bool App::frameWindow(Window *w, bool driven)
     return true;
 }
 
+bool App::frameReady(const Window *w) const
+{
+    if (w == main_ && minFrameMs_ > 0.0 && (time_seconds() - lastPaintStart_) * 1000.0 < minFrameMs_)
+        return false;
+    return !useGl_ || window_frame_ready(w->platform);
+}
+
 double App::secondsSinceLastPresent() const
 {
     return time_seconds() - lastPresent_;
@@ -1120,7 +1139,7 @@ bool App::presentLastFrame(Window *w)
     if (!useGl_ || systemLoop_ || !w || w != main_ || current_ != w || rendering_ || w->closing || noDrawFps() > 0)
         return false;
     rt::DrawData *kept = rt::GetKeptDrawData();
-    if (!kept)
+    if (!kept || !window_frame_ready(w->platform))
         return false;
     int width = 0, height = 0;
     window_get_framebuffer_size(w->platform, &width, &height);

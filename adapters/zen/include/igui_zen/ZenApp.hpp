@@ -128,6 +128,15 @@ public:
     {
         skipWithCallbacks_ = on;
     }
+    /// Whether window `w` may be painted now: its display has taken the last frame (window_frame_ready) and, for the main window,
+    /// setMinFrameInterval has passed. A frame that may be skipped (skipIdleFrames) is not painted before: the loop goes on with the
+    /// callbacks and the events, and paints when the display asks.
+    bool frameReady(const Window *w) const;
+    /// The least time between two paints of the main window, in milliseconds (0, the default: the display alone sets the pace).
+    void setMinFrameInterval(double ms)
+    {
+        minFrameMs_ = ms;
+    }
     /// Wakes the loop from any thread, at any time (platform_wake): the pump() that is asleep waiting for an event returns and goes round once
     /// (it paints only if the widgets say a frame is needed: WidgetApp::requestFrameFromAnyThread() is this plus that, and is what a worker
     /// that has data for the interface calls). Before create() it is remembered and ends the first wait.
@@ -342,6 +351,8 @@ private:
     bool skipWithCallbacks_ = false;
     int paintedFrames_ = 0;
     double lastPresent_ = 0.0;
+    double lastPaintStart_ = 0.0; // the main window's
+    double minFrameMs_ = 0.0;
     bool rendering_ = false; // widgets paint, draw data and the renderer: no frame is presented again meanwhile
     int keptWidth_ = 0, keptHeight_ = 0;
     int idleWaitMs_ = -1; // how long pump() may sleep, from what the window that was not painted said (-1: no time limit)
