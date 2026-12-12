@@ -735,6 +735,13 @@ void App::feedInput(PlatformWindow *pw)
     io.keySuper = key_down(pw, KEY_LEFT_SUPER) || key_down(pw, KEY_RIGHT_SUPER);
 
     ::Event e;
+    if (pw == main_->platform && !early_.empty())
+    {
+        ct::Vector<::Event> early;
+        early.swap(early_);
+        for (const ::Event& kept : early)
+            handleEvent(pw, kept, io);
+    }
     while (poll_event(pw, &e))
         handleEvent(pw, e, io);
 #ifdef IGUI_ZEN_IMMEDIATE_INPUT
@@ -1150,6 +1157,32 @@ bool App::presentLastFrame(Window *w)
     window_swap(w->platform);
     lastPresent_ = time_seconds();
     return true;
+}
+
+float App::readInputEarly(float *pointerX, float *pointerY)
+{
+    if (!main_ || main_->closing || systemLoop_)
+        return 0;
+    PlatformWindow *pw = main_->platform;
+    const size_t before = early_.size();
+    window_begin_frame(pw);
+    ::Event e;
+    while (poll_event(pw, &e))
+        early_.push_back(e);
+    if (early_.size() != before)
+        wake(); // (the frame that takes them must come, whatever the loop would wait for)
+    int x = 0, y = 0;
+    mouse_position(pw, &x, &y);
+    *pointerX = static_cast<float>(x) / scaleOf(pw);
+    *pointerY = static_cast<float>(y) / scaleOf(pw);
+    if (key_down(pw, KEY_LEFT_SHIFT) || key_down(pw, KEY_RIGHT_SHIFT) || key_down(pw, KEY_LEFT_CONTROL) || key_down(pw, KEY_RIGHT_CONTROL) ||
+        key_down(pw, KEY_LEFT_ALT) || key_down(pw, KEY_RIGHT_ALT))
+        return 0;
+    float wheel = 0;
+    for (const ::Event& kept : early_)
+        if (kept.type == EVENT_MOUSE_WHEEL)
+            wheel += kept.data.wheel.y;
+    return wheel;
 }
 
 void App::dropLastFrame()

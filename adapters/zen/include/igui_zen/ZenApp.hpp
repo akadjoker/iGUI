@@ -160,6 +160,10 @@ public:
     /// is fine); false when it cannot (no kept frame, the window was resized since, a frame is being rendered). dropLastFrame: forget the kept
     /// frame (a widget that owns a native callback in it is going away).
     bool presentLastFrame(Window *w);
+
+    /// For a host whose script holds the loop: reads what the system has for the main window now and keeps it for the next frame, which
+    /// gets it all in order. Returns the wheel that waits (the sum of the events kept, 0 when a modifier key is down) and where the pointer is.
+    float readInputEarly(float *pointerX, float *pointerY);
     void dropLastFrame();
     /// time_seconds() when a frame was last presented (swapped), by the loop or by presentLastFrame.
     double lastPresentTime() const
@@ -354,6 +358,7 @@ private:
     double lastPaintStart_ = 0.0; // the main window's
     double minFrameMs_ = 0.0;
     bool rendering_ = false; // widgets paint, draw data and the renderer: no frame is presented again meanwhile
+    ct::Vector<::Event> early_; // the main window's, read by readInputEarly and not yet given to a frame
     int keptWidth_ = 0, keptHeight_ = 0;
     int idleWaitMs_ = -1; // how long pump() may sleep, from what the window that was not painted said (-1: no time limit)
     int maxIdleMs_ = -1;  // setMaxIdleWait
