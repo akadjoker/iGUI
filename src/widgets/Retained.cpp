@@ -510,6 +510,13 @@ const unsigned char* FontAtlas::dynamicPixels() const
     }
     return impl_->rgbaCache.data();
 }
+void FontAtlas::releaseDynamicPixels()
+{
+    if (!impl_ || impl_->color) return;
+    ct::Vector<unsigned char> none;
+    impl_->rgbaCache.swap(none);
+    impl_->rgbaFresh = false;
+}
 const unsigned char* FontAtlas::dynamicAlpha() const
 {
     return impl_ && !impl_->color && !impl_->alpha.empty() ? impl_->alpha.data() : nullptr;

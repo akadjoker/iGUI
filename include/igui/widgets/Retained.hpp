@@ -594,6 +594,10 @@ public:
     int dynamicWidth() const;
     int dynamicHeight() const;
     const unsigned char* dynamicPixels() const;
+    /// Lets go of the RGBA copy dynamicPixels() made of a one-byte page (the pointer it returned is
+    /// no longer valid). Does nothing for a colour page, where the RGBA form is the page. Call it
+    /// right after the copy has been uploaded.
+    void releaseDynamicPixels();
     /// The same page as one byte of coverage a pixel (the page is white wherever it is drawn), what it is kept as: an adapter that can
     /// make a one-byte texture (ig::zen::SoftRaster, GlRaster: createTextureA8) uses this, and the page costs a quarter of the memory
     /// (dynamicPixels() makes an RGBA copy of it only when it is asked for). null while there is no page.

@@ -220,6 +220,8 @@ App::~App()
         destroyWindow(windows_[static_cast<size_t>(i)]);
     widgets().setTextureUpload(nullptr);
     widgets().setTextureUpdate(nullptr);
+    widgets().setTextureUploadA8(nullptr);
+    widgets().setTextureUpdateA8(nullptr);
     widgets().setTextureDestroy(nullptr);
     windows_.clear();
     main_ = current_ = nullptr;
@@ -428,6 +430,19 @@ bool App::create(const Config &config)
             });
     app.setTextureUpdate([this](rt::TextureHandle t, const unsigned char* p, int w, int h)
             { return updateTexture(t, p, w, h); });
+    app.setTextureUploadA8(
+            [this](const unsigned char* p, int w, int h)
+            {
+                const auto texture =
+                        useGl_ ? gl_.createTextureA8(w, h, p) : raster_.createTextureA8(w, h, p);
+                if (texture) uploadedTextures_.push_back(texture);
+                return texture;
+            });
+    app.setTextureUpdateA8(
+            [this](rt::TextureHandle t, const unsigned char* p, int w, int h) {
+                return useGl_ ? gl_.updateTextureA8(t, p, w, h)
+                              : raster_.updateTextureA8(t, p, w, h);
+            });
     app.setTextureDestroy([this](rt::TextureHandle t) {
         for (auto it = uploadedTextures_.begin(); it != uploadedTextures_.end(); ++it)
         {

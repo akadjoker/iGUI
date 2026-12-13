@@ -302,6 +302,97 @@ int main()
         check(!app.addDynamicAtlas(b) && !b.dynamicEnabled(), "without an upload function the atlas keeps working as before");
     }
 
+    // With the one-byte hooks the page goes up as coverage and the RGBA form is never asked for.
+    {
+        WidgetApp& app = WidgetApp::instance();
+        int uploads = 0, updates = 0, uploadsA8 = 0, updatesA8 = 0;
+        bool alphaGiven = false, a8Refuses = false;
+        app.setTextureUpload(
+                [&](const unsigned char*, int, int)
+                {
+                    ++uploads;
+                    return handle(200 + static_cast<uintptr_t>(uploads));
+                });
+        app.setTextureUpdate(
+                [&](TextureHandle, const unsigned char* px, int w, int h)
+                {
+                    ++updates;
+                    return px != nullptr && w > 0 && h > 0;
+                });
+        app.setTextureUploadA8(
+                [&](const unsigned char* a, int, int)
+                {
+                    if (a8Refuses) return TextureHandle();
+                    ++uploadsA8;
+                    alphaGiven = a != nullptr && a[0] == 255;
+                    return handle(300 + static_cast<uintptr_t>(uploadsA8));
+                });
+        app.setTextureUpdateA8(
+                [&](TextureHandle, const unsigned char* a, int w, int h)
+                {
+                    ++updatesA8;
+                    return a != nullptr && w > 0 && h > 0;
+                });
+        FontAtlas a;
+        a.buildDefault();
+        a.setTexture(handle(1));
+        check(app.addDynamicAtlas(a) && a.dynamicEnabled(),
+                "the one-byte hooks: the atlas is added");
+        check(uploadsA8 == 1 && uploads == 0 && alphaGiven,
+                "its page goes up through the one-byte hook, as coverage, and not as RGBA");
+        check(a.dynamicTexture().value == 301 && a.dynamicAlpha() != nullptr,
+                "the texture is the one-byte one");
+        IO io;
+        io.displayWidth = 200.0f;
+        io.displayHeight = 100.0f;
+        io.deltaTime = 1.0f / 60.0f;
+        DrawData data;
+        app.update(io);
+        app.paint(data);
+        check(updatesA8 == 0 && updates == 0, "a paint that baked nothing uploads nothing");
+        a.defaultFont().atHeight(18.0f)->findGlyph('Q');
+        app.update(io);
+        app.paint(data);
+        check(updatesA8 == 1 && updates == 0 && !a.dynamicDirty(),
+                "a glyph drawn later updates through the one-byte hook only");
+        app.removeDynamicAtlas(a);
+
+        a8Refuses = true;
+        FontAtlas b;
+        b.buildDefault();
+        b.setTexture(handle(1));
+        check(app.addDynamicAtlas(b) && uploads == 1 && uploadsA8 == 1,
+                "a one-byte hook that gives no texture falls back to the RGBA upload");
+        check(b.dynamicTexture().value == 201, "the texture is the RGBA one");
+        b.defaultFont().atHeight(18.0f)->findGlyph('Q');
+        app.update(io);
+        app.paint(data);
+        check(updates == 1 && updatesA8 == 1 && !b.dynamicDirty(), "and its updates are RGBA");
+        const unsigned char* first = b.dynamicPixels();
+        check(first && first[0] == 255 && first[3] == 255,
+                "dynamicPixels still gives the page after the copy was let go");
+        b.releaseDynamicPixels();
+        const unsigned char* again = b.dynamicPixels();
+        check(again && again[0] == 255 && again[3] == 255 && again[7] == 0,
+                "... and makes it again after releaseDynamicPixels");
+        app.removeDynamicAtlas(b);
+
+        app.setTextureUploadA8(nullptr);
+        app.setTextureUpdateA8(nullptr);
+        FontAtlas c;
+        c.buildDefault();
+        c.setTexture(handle(1));
+        check(app.addDynamicAtlas(c) && uploads == 2 && uploadsA8 == 1,
+                "without the one-byte hooks it is the RGBA upload as before");
+        c.defaultFont().atHeight(18.0f)->findGlyph('Q');
+        app.update(io);
+        app.paint(data);
+        check(updates == 2 && updatesA8 == 1, "... and the RGBA update");
+        app.removeDynamicAtlas(c);
+        app.setTextureUpload(nullptr);
+        app.setTextureUpdate(nullptr);
+    }
+
     // A page of one face is cropped to the rows it uses, and its RAM copy can be released after the upload.
     {
         FontAtlas small;

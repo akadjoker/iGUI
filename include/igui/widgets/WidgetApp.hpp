@@ -443,6 +443,13 @@ public:
     using UpdateTextureFn = ct::Function<bool(ig::retained::TextureHandle,
             const unsigned char* rgba, int w, int h)>;
 
+    /// One-byte textures (white pixels with that alpha), for a page that is only coverage: a
+    /// quarter of the memory.
+    using UploadTextureA8Fn =
+            ct::Function<ig::retained::TextureHandle(const unsigned char* alpha, int w, int h)>;
+    using UpdateTextureA8Fn = ct::Function<bool(ig::retained::TextureHandle,
+            const unsigned char* alpha, int w, int h)>;
+
     /// @brief Register a texture upload function.
     void setTextureUpload(UploadTextureFn fn)
     {
@@ -458,6 +465,18 @@ public:
     void setTextureUpdate(UpdateTextureFn fn)
     {
         updateTex_ = std::move(fn);
+    }
+
+    /// @brief Optional: makes a one-byte texture, used for the dynamic pages of font atlases. A 0
+    /// handle makes addDynamicAtlas fall back to the RGBA upload.
+    void setTextureUploadA8(UploadTextureA8Fn fn)
+    {
+        uploadTexA8_ = std::move(fn);
+    }
+    /// @brief Optional: replaces the bytes of a texture made by the function above.
+    void setTextureUpdateA8(UpdateTextureA8Fn fn)
+    {
+        updateTexA8_ = std::move(fn);
     }
 
     /// @brief Upload RGBA pixels to GPU texture.
@@ -1025,7 +1044,14 @@ private:
     UploadTextureFn uploadTex_;
     DestroyTextureFn destroyTex_;
     UpdateTextureFn updateTex_;
-    ct::Vector<ig::retained::FontAtlas*> dynamicAtlases_; // see addDynamicAtlas
+    UploadTextureA8Fn uploadTexA8_;
+    UpdateTextureA8Fn updateTexA8_;
+    struct DynamicAtlas
+    {
+        ig::retained::FontAtlas* atlas = nullptr;
+        bool a8 = false; // its texture was made one-byte
+    };
+    ct::Vector<DynamicAtlas> dynamicAtlases_; // see addDynamicAtlas
     // Global event dispatcher: per event, the handlers by widget id and the
     // catch-all ones.
     struct EventHandlers

@@ -2245,13 +2245,23 @@ void WidgetApp::paintTreeInto(Widget* tree, ig::retained::DrawList& dl,
 
 bool WidgetApp::addDynamicAtlas(ig::retained::FontAtlas& atlas)
 {
-    for (auto* known: dynamicAtlases_)
-        if (known == &atlas) return atlas.dynamicEnabled();
+    for (const auto& known: dynamicAtlases_)
+        if (known.atlas == &atlas) return atlas.dynamicEnabled();
     if (!uploadTex_ || !atlas.prepareDynamic()) return false;
-    const ig::retained::TextureHandle page =
-            uploadTex_(atlas.dynamicPixels(), atlas.dynamicWidth(), atlas.dynamicHeight());
+    ig::retained::TextureHandle page;
+    bool a8 = false;
+    if (uploadTexA8_ && atlas.dynamicAlpha())
+    {
+        page = uploadTexA8_(atlas.dynamicAlpha(), atlas.dynamicWidth(), atlas.dynamicHeight());
+        a8 = static_cast<bool>(page);
+    }
+    if (!a8)
+    {
+        page = uploadTex_(atlas.dynamicPixels(), atlas.dynamicWidth(), atlas.dynamicHeight());
+        atlas.releaseDynamicPixels();
+    }
     if (!atlas.enableDynamic(page)) return false;
-    dynamicAtlases_.push_back(&atlas);
+    dynamicAtlases_.push_back({ &atlas, a8 });
     return true;
 }
 
@@ -2279,7 +2289,7 @@ void WidgetApp::forgetAtlas(const ig::retained::FontAtlas& atlas)
     if (font_ && atlas.owns(*font_)) font_ = nullptr;
     for (size_t i = 0; i < dynamicAtlases_.size(); ++i)
     {
-        if (dynamicAtlases_[i] != &atlas) continue;
+        if (dynamicAtlases_[i].atlas != &atlas) continue;
         dynamicAtlases_.erase(dynamicAtlases_.begin() + i);
         break;
     }
@@ -2289,7 +2299,7 @@ void WidgetApp::removeDynamicAtlas(ig::retained::FontAtlas& atlas)
 {
     for (size_t i = 0; i < dynamicAtlases_.size(); ++i)
     {
-        if (dynamicAtlases_[i] != &atlas) continue;
+        if (dynamicAtlases_[i].atlas != &atlas) continue;
         destroyTexture(atlas.dynamicTexture());
         atlas.disableDynamic();
         dynamicAtlases_.erase(dynamicAtlases_.begin() + static_cast<std::ptrdiff_t>(i));
@@ -2604,11 +2614,21 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
     }
 
     // A glyph rasterised while painting: its page goes up before the frame is drawn.
-    for (auto* atlas: dynamicAtlases_)
+    for (const auto& entry: dynamicAtlases_)
     {
+        ig::retained::FontAtlas* atlas = entry.atlas;
         if (!atlas->dynamicDirty()) continue;
-        updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(), atlas->dynamicWidth(),
-                atlas->dynamicHeight());
+        // a one-byte texture takes the coverage until a colour glyph makes the page RGBA; the same
+        // texture then takes four bytes a pixel
+        const bool sent = entry.a8 && !atlas->dynamicColor() && updateTexA8_ &&
+                          updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
+                                  atlas->dynamicWidth(), atlas->dynamicHeight());
+        if (!sent)
+        {
+            updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(), atlas->dynamicWidth(),
+                    atlas->dynamicHeight());
+            atlas->releaseDynamicPixels();
+        }
         atlas->clearDynamicDirty();
     }
 }

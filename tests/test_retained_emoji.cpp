@@ -271,6 +271,70 @@ void testSystemEmoji()
     check(!pages.atlas.systemEmoji() && !font->hasGlyph(0x1F9EE), "turned off, the emoji font is gone");
 }
 
+void testAppPageBecomesColor()
+{
+    printf("-- a one-byte page of the app becomes RGBA with the first emoji\n");
+    WidgetApp& app = WidgetApp::instance();
+    ig::zen::SoftRaster raster;
+    raster.setSamples(1);
+    int updates = 0, updatesA8 = 0;
+    app.setTextureUpload(
+            [&](const unsigned char* p, int w, int h) { return raster.createTexture(w, h, p); });
+    app.setTextureUpdate(
+            [&](TextureHandle t, const unsigned char* p, int w, int h)
+            {
+                ++updates;
+                return raster.updateTexture(t, p, w, h);
+            });
+    app.setTextureUploadA8(
+            [&](const unsigned char* p, int w, int h) { return raster.createTextureA8(w, h, p); });
+    app.setTextureUpdateA8(
+            [&](TextureHandle t, const unsigned char* p, int w, int h)
+            {
+                ++updatesA8;
+                return raster.updateTextureA8(t, p, w, h);
+            });
+    app.setTextureDestroy([&](TextureHandle t) { raster.destroyTexture(t); });
+    FontAtlas atlas;
+    atlas.buildDefault();
+    TextureHandle page1 = raster.createTexture(atlas.width(), atlas.height(), atlas.pixels());
+    atlas.setTexture(page1);
+    check(app.addDynamicAtlas(atlas) && atlas.dynamicAlpha() != nullptr,
+            "the app makes a one-byte page");
+    IO io;
+    io.displayWidth = 200.0f;
+    io.displayHeight = 100.0f;
+    io.deltaTime = 1.0f / 60.0f;
+    DrawData data;
+    const Font* font = atlas.defaultFont().atHeight(28.0f);
+    atlas.setSystemEmoji(true);
+    if (font && font->hasGlyph(kCompass))
+    {
+        font->findGlyph('W');
+        app.update(io);
+        app.paint(data);
+        check(updatesA8 == 1 && updates == 0, "a letter updates it as coverage");
+        const FontGlyph* compass = font->findGlyph(kCompass);
+        check(compass && compass->color && atlas.dynamicColor(), "the compass makes the page RGBA");
+        app.update(io);
+        app.paint(data);
+        check(updatesA8 == 1 && updates == 1 && !atlas.dynamicDirty(),
+                "from then on the same texture is updated with the RGBA bytes");
+        const unsigned char* px = atlas.dynamicPixels();
+        check(px && px[0] == 255 && px[3] == 255,
+                "and the page is still there (a colour page is not let go)");
+    }
+    else
+        printf("SKIP: no colour emoji font on this machine (IGUI_EMOJI_FONT names one)\n");
+    app.removeDynamicAtlas(atlas);
+    app.setTextureUpload(nullptr);
+    app.setTextureUpdate(nullptr);
+    app.setTextureUploadA8(nullptr);
+    app.setTextureUpdateA8(nullptr);
+    app.setTextureDestroy(nullptr);
+    raster.destroyTexture(page1);
+}
+
 void testBrokenBitmapTables()
 {
     printf("-- CBLC / CBDT with random bytes\n");
@@ -327,6 +391,7 @@ int main()
 {
     testColrLayers();
     testSystemEmoji();
+    testAppPageBecomesColor();
     testBrokenBitmapTables();
     if (failures() == 0) printf("PASS\n");
     return failures() == 0 ? 0 : 1;
