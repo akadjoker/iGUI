@@ -771,6 +771,72 @@ float FontAtlas::kerningOf(const Font& font, uint32_t left, uint32_t right) cons
            scale;
 }
 
+// The face that draws a code point in `font` and its glyph there: the font's own, the first fallback that has it, else the question mark
+// of the font's own face.
+const FontAtlas::Face* FontAtlas::faceOf(const Font& font, uint32_t codepoint, int& glyph) const
+{
+    glyph = 0;
+    if (!impl_ || font.face_ < 0 || font.face_ >= static_cast<int>(impl_->faces.size())) return nullptr;
+    const Face* own = impl_->faces[static_cast<size_t>(font.face_)];
+    if (!own->ok) return nullptr;
+    glyph = stbtt_FindGlyphIndex(&own->info, static_cast<int>(codepoint));
+    if (glyph != 0) return own;
+    if (impl_->enabled)
+    {
+        if (impl_->systemEmoji == 1) impl_->loadSystemEmoji();
+        for (const Face* face: impl_->fallbacks)
+        {
+            glyph = stbtt_FindGlyphIndex(&face->info, static_cast<int>(codepoint));
+            if (glyph != 0) return face;
+        }
+    }
+    glyph = stbtt_FindGlyphIndex(&own->info, '?');
+    return own;
+}
+
+bool Font::glyphOutline(uint32_t codepoint, float scale, ct::Vector<GlyphStep>& out) const
+{
+    out.clear();
+    int glyph = 0;
+    const FontAtlas::Face* face = atlas_ ? atlas_->faceOf(*this, codepoint, glyph) : nullptr;
+    if (!face || face->tables.bitmapOnly) return false;
+    const float size = stbtt_ScaleForPixelHeight(&face->info, pixelHeight_) * scale;
+    stbtt_vertex* vertices = nullptr;
+    const int count = stbtt_GetGlyphShape(&face->info, glyph, &vertices);
+    out.reserve(static_cast<size_t>(count > 0 ? count : 0));
+    for (int i = 0; i < count; ++i)
+    {
+        const stbtt_vertex& v = vertices[i];
+        GlyphStep step;
+        step.kind = v.type == STBTT_vmove ? GlyphStep::Kind::Move : v.type == STBTT_vcurve ? GlyphStep::Kind::Quadratic :
+            v.type == STBTT_vcubic ? GlyphStep::Kind::Cubic : GlyphStep::Kind::Line;
+        step.x = static_cast<float>(v.x) * size;
+        step.y = -static_cast<float>(v.y) * size;
+        step.cx = static_cast<float>(v.cx) * size;
+        step.cy = -static_cast<float>(v.cy) * size;
+        step.dx = static_cast<float>(v.cx1) * size;
+        step.dy = -static_cast<float>(v.cy1) * size;
+        out.push_back(step);
+    }
+    stbtt_FreeShape(&face->info, vertices);
+    return true;
+}
+
+bool Font::glyphPicture(uint32_t codepoint, float scale, GlyphPicture& out) const
+{
+    int glyph = 0;
+    const FontAtlas::Face* face = atlas_ ? atlas_->faceOf(*this, codepoint, glyph) : nullptr;
+    if (!face || !face->tables.hasColor()) return false;
+    fontcolor::Bitmap bitmap;
+    if (!fontcolor::render(face->info, face->tables, glyph, stbtt_ScaleForPixelHeight(&face->info, pixelHeight_) * scale, bitmap)) return false;
+    out.width = bitmap.width;
+    out.height = bitmap.height;
+    out.x = static_cast<float>(bitmap.x0);
+    out.y = static_cast<float>(bitmap.y0);
+    out.rgba.swap(bitmap.rgba);
+    return true;
+}
+
 const Font* Font::atHeight(float pixelHeight) const
 {
     if (!atlas_ || !atlas_->dynamicEnabled() || pixelHeight <= 0.0f) return this;

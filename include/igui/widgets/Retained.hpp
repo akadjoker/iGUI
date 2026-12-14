@@ -426,6 +426,23 @@ class FontAtlas;
 #define IGUI_FONTATLAS_FALLBACK 1 // FontAtlas::addFallbackFont / setSystemEmoji exist, FontGlyph::color too
 #define IGUI_FONTATLAS_RELEASE_PIXELS 1 // FontAtlas::releasePixels() exists
 
+/// One step of a glyph's outline (Font::glyphOutline): to (x, y), y down, the pen on the baseline at (0, 0). A Move starts a closed contour.
+struct GlyphStep
+{
+    enum class Kind : unsigned char { Move, Line, Quadratic, Cubic };
+    Kind kind = Kind::Move;
+    float x = 0, y = 0;
+    float cx = 0, cy = 0, dx = 0, dy = 0; // the control points: (cx, cy), and (dx, dy) of a cubic
+};
+
+/// A glyph that is a picture (an emoji): straight RGBA, its top-left corner at (x, y) from the pen, all in pixels of the size asked for.
+struct GlyphPicture
+{
+    int width = 0, height = 0;
+    float x = 0, y = 0;
+    ct::Vector<unsigned char> rgba;
+};
+
 class Font
 {
 public:
@@ -488,6 +505,12 @@ public:
         if (const float* k = kern_.find(key)) return *k;
         return pairKerningFromFace(key, left, right);
     }
+    /// What findGlyph draws for the code point (the same face, fallbacks included), as the outline of the glyph at this font's pixelHeight()
+    /// times `scale`: for a canvas, which draws text as any other shape. False (and `out` empty) for a glyph that is a picture or a font
+    /// made by hand; a space gives true and no steps.
+    bool glyphOutline(uint32_t codepoint, float scale, ct::Vector<GlyphStep>& out) const;
+    /// The picture of a glyph that is one, at pixelHeight() times `scale`. False: it is an outline.
+    bool glyphPicture(uint32_t codepoint, float scale, GlyphPicture& out) const;
     /// True for a font made by atHeight(): its glyphs come from the dynamic page, and it is kerned.
     bool isDynamic() const
     {
@@ -679,6 +702,7 @@ private:
     bool faceHasGlyph(int face, uint32_t codepoint) const;
     bool fallbackHasGlyph(uint32_t codepoint) const;
     float kerningOf(const Font& font, uint32_t left, uint32_t right) const;
+    const Face* faceOf(const Font& font, uint32_t codepoint, int& glyph) const;
 
     int width_ = 0;
     int height_ = 0;
