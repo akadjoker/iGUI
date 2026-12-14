@@ -245,6 +245,7 @@ struct FontAtlas::Impl
     TextureHandle texture;
     int width = 1024;
     int height = 1024;
+    int mostHeight = 1024;
     // The dynamic page: a byte of coverage for each pixel (it is white wherever it is drawn: a quarter of the memory of an RGBA page),
     // and the RGBA form of it, made only when something asks for it (dynamicPixels) and kept until the page changes. Once a colour
     // glyph is put on the page (color) the RGBA form is the page and the coverage bytes are gone.
@@ -459,6 +460,14 @@ bool FontAtlas::prepareDynamic()
     return true;
 }
 
+void FontAtlas::setDynamicPage(int width, int height, int mostHeight)
+{
+    if (!impl_ || impl_->hasPage() || width < 64 || height < 64) return;
+    impl_->width = width;
+    impl_->height = height;
+    impl_->mostHeight = std::max(height, mostHeight);
+}
+
 bool FontAtlas::enableDynamic(TextureHandle texture)
 {
     if (!impl_ || !impl_->hasPage() || !texture) return false;
@@ -617,39 +626,40 @@ bool reserveOnPage(int& penX, int& penY, int& rowHeight, int width, int height, 
 
 } // namespace
 
-bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint)
+bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint, int quarter)
 {
     if (!impl_ || !impl_->enabled || font.face_ < 0) return false;
     const Face& own = *impl_->faces[static_cast<size_t>(font.face_)];
     const int ownGlyph = stbtt_FindGlyphIndex(&own.info, static_cast<int>(codepoint));
     if (ownGlyph == 0 && codepoint != '?')
     {
-        if (bakeFallback(font, codepoint)) return true;
+        if (bakeFallback(font, codepoint, quarter)) return true;
         // Not in any face: what was always drawn, a question mark.
-        const FontGlyph* q = font.findGlyph('?');
+        const FontGlyph* q = font.findGlyphAt('?', quarter);
         if (!q) return false;
         FontGlyph copy = *q;
         copy.codepoint = codepoint;
-        font.storeGlyph(codepoint, copy);
+        font.storeGlyph(Font::glyphKey(codepoint, quarter), copy);
         return true;
     }
-    return bakeFrom(font, own, ownGlyph, codepoint);
+    return bakeFrom(font, own, ownGlyph, codepoint, quarter);
 }
 
-bool FontAtlas::bakeFallback(const Font& font, uint32_t codepoint)
+bool FontAtlas::bakeFallback(const Font& font, uint32_t codepoint, int quarter)
 {
     if (impl_->systemEmoji == 1) impl_->loadSystemEmoji();
     for (const Face* fc: impl_->fallbacks)
     {
         const int gi = stbtt_FindGlyphIndex(&fc->info, static_cast<int>(codepoint));
         if (gi == 0) continue;
-        if (bakeFrom(font, *fc, gi, codepoint)) return true;
+        if (bakeFrom(font, *fc, gi, codepoint, quarter)) return true;
     }
     return false;
 }
 
-bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t codepoint)
+bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t codepoint, int quarter)
 {
+    const float shift = static_cast<float>(quarter) * 0.25f;
     const float ps = font.pixelScale_ > 0.0f ? font.pixelScale_ : 1.0f;
     const float scale = stbtt_ScaleForPixelHeight(&fc.info, font.pixelHeight_ * ps);
 
@@ -672,7 +682,7 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
         int adv = 0, lsb = 0;
         stbtt_GetGlyphHMetrics(&fc.info, gi, &adv, &lsb);
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        stbtt_GetGlyphBitmapBox(&fc.info, gi, scale, scale, &x0, &y0, &x1, &y1);
+        stbtt_GetGlyphBitmapBoxSubpixel(&fc.info, gi, scale, scale, shift, 0, &x0, &y0, &x1, &y1);
         gw = x1 - x0;
         gh = y1 - y0;
         // the bitmap is in device pixels, the glyph is measured in units
@@ -687,6 +697,13 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
         if (!reserveOnPage(impl_->penX, impl_->penY, impl_->rowHeight, impl_->width, impl_->height, gw, gh, full)) return false;
         if (full)
         {
+            if (impl_->height * 2 <= impl_->mostHeight)
+            {
+                impl_->height *= 2;
+                const size_t pixels = static_cast<size_t>(impl_->width) * static_cast<size_t>(impl_->height);
+                if (impl_->color) impl_->rgbaCache.resize(pixels * 4u);
+                else impl_->alpha.resize(pixels);
+            }
             impl_->clearPage();
             for (Font* f: impl_->sized) f->clearGlyphs();
         }
@@ -729,7 +746,7 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
         else
         {
             ct::Vector<unsigned char> coverage(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
-            stbtt_MakeGlyphBitmap(&fc.info, coverage.data(), gw, gh, gw, scale, scale, gi);
+            stbtt_MakeGlyphBitmapSubpixel(&fc.info, coverage.data(), gw, gh, gw, scale, scale, shift, 0, gi);
             for (int y = 0; y < gh; ++y)
                 for (int x = 0; x < gw; ++x)
                 {
@@ -754,7 +771,23 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
         impl_->rowHeight = std::max(impl_->rowHeight, gh);
         impl_->dirty = true;
     }
-    font.storeGlyph(codepoint, glyph);
+    font.storeGlyph(Font::glyphKey(codepoint, quarter), glyph);
+    return true;
+}
+
+// What a glyph of a face that is not baked measures: nothing is drawn.
+bool FontAtlas::measureGlyph(const Font& font, uint32_t codepoint) const
+{
+    if (!impl_ || font.face_ < 0 || font.face_ >= static_cast<int>(impl_->faces.size())) return false;
+    const Face& fc = *impl_->faces[static_cast<size_t>(font.face_)];
+    const int glyph = fc.ok ? stbtt_FindGlyphIndex(&fc.info, static_cast<int>(codepoint)) : 0;
+    if (glyph == 0 && codepoint != '?') return false;
+    int advance = 0, bearing = 0;
+    stbtt_GetGlyphHMetrics(&fc.info, glyph, &advance, &bearing);
+    FontGlyph out;
+    out.codepoint = codepoint;
+    out.advanceX = static_cast<float>(advance) * stbtt_ScaleForPixelHeight(&fc.info, font.pixelHeight_);
+    font.storeGlyph(codepoint, out);
     return true;
 }
 
@@ -895,10 +928,37 @@ const FontGlyph* Font::findGlyph(uint32_t codepoint) const
         if (glyph) return glyph;
     }
 
+    if (measuresOnly_ && atlas_ && (atlas_->measureGlyph(*this, codepoint) || (!glyphs_.find('?') && atlas_->measureGlyph(*this, '?'))))
+    {
+        glyph = glyphs_.find(codepoint);
+        if (glyph) return glyph;
+    }
+
     glyph = glyphs_.find('?');
     if (glyph) return glyph;
 
     return nullptr;
+}
+
+const FontGlyph* Font::findGlyphAt(uint32_t codepoint, int quarter) const
+{
+    if (quarter <= 0 || quarter > 3 || !dynamic_ || !atlas_) return findGlyph(codepoint);
+    const uint32_t key = glyphKey(codepoint, quarter);
+    const FontGlyph* glyph = glyphs_.find(key);
+    if (!glyph && atlas_->bakeGlyph(*this, codepoint, quarter)) glyph = glyphs_.find(key);
+    return glyph ? glyph : findGlyph(codepoint);
+}
+
+bool Font::glyphBox(uint32_t codepoint, Rect& out) const
+{
+    out = Rect{};
+    int glyph = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    const FontAtlas::Face* face = atlas_ ? atlas_->faceOf(*this, codepoint, glyph) : nullptr;
+    if (!face || face->tables.bitmapOnly || !stbtt_GetGlyphBox(&face->info, glyph, &x0, &y0, &x1, &y1)) return false;
+    const float scale = stbtt_ScaleForPixelHeight(&face->info, pixelHeight_);
+    out = { static_cast<float>(x0) * scale, -static_cast<float>(y1) * scale, static_cast<float>(x1 - x0) * scale,
+        static_cast<float>(y1 - y0) * scale };
+    return out.w > 0 && out.h > 0;
 }
 
 // ── Multi-font: addFont / build ──────────────────────────────────────
@@ -1055,6 +1115,7 @@ bool FontAtlas::build()
         fnt.atlas_ = this;
         fnt.face_ = static_cast<int>(fi);
         fnt.pixelHeight_ = fp.pixelHeight;
+        fnt.measuresOnly_ = !fp.baked;
 
         Face* face = new Face;
         face->data = fp.data;

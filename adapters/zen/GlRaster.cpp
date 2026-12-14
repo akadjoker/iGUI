@@ -308,10 +308,15 @@ ig::retained::TextureHandle GlRaster::createTextureA8(int width, int height, con
 bool GlRaster::updateTextureA8(ig::retained::TextureHandle handle, const unsigned char* alpha, int width, int height)
 {
     Size* size = handle ? sizes_.find(handle.value) : nullptr;
-    if (!size || !size->alphaOnly || size->width != width || size->height != height) return false;
+    if (!size || !size->alphaOnly || width <= 0 || height <= 0) return false;
     glBindTexture(GL_TEXTURE_2D, static_cast<unsigned>(handle.value));
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, alpha);
+    if (size->width == width && size->height == height)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, alpha);
+    else
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, alpha);
+    size->width = width;
+    size->height = height;
     return true;
 }
 

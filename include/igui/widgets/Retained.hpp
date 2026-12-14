@@ -450,6 +450,17 @@ public:
     // into the atlas's dynamic page the first time it is asked for. The
     // pointer is good until the next findGlyph on the same font.
     const FontGlyph* findGlyph(uint32_t codepoint) const;
+    // The glyph drawn `quarter` (0 to 3) quarters of a device pixel right of a whole one, for a font made by atHeight(): put on whole
+    // pixels, the four of them keep the letters of a text at their places and sharp. Another font has one form of each glyph.
+    const FontGlyph* findGlyphAt(uint32_t codepoint, int quarter) const;
+    // True for a font whose face was added with FontConfig::baked false: findGlyph() gives what a glyph measures (its advance) and nothing
+    // to draw. Text is measured with it and drawn with atHeight().
+    bool measuresOnly() const
+    {
+        return measuresOnly_;
+    }
+    // The box of a glyph's outline at pixelHeight(), y down from the pen on the baseline. False: no outline (a space, a picture).
+    bool glyphBox(uint32_t codepoint, Rect& out) const;
     // True when the face has a glyph of its own for the code point (findGlyph would draw the
     // question mark otherwise). For a font of a FontAtlas that is the face's character map, so
     // it also answers for code points outside the baked ranges; a font made by hand answers from
@@ -530,7 +541,12 @@ private:
     FontAtlas* atlas_ = nullptr; // the atlas that holds the face; null for a Font made by hand
     int face_ = -1;              // its index there
     bool dynamic_ = false;       // glyphs come from the dynamic page, on demand
-    mutable ct::HashMap<uint32_t, FontGlyph> glyphs_;
+    bool measuresOnly_ = false;  // a face that is not baked: the metrics of its glyphs, on demand
+    mutable ct::HashMap<uint32_t, FontGlyph> glyphs_; // by code point, the quarter of a pixel above its 21 bits (glyphKey)
+    static uint32_t glyphKey(uint32_t codepoint, int quarter)
+    {
+        return codepoint | static_cast<uint32_t>(quarter) << 21;
+    }
     // The glyphs of the first 128 code points again, in a table, so that finding the glyph of a letter is a load and not a search of
     // the map (a text asks twice for every letter in it, once to measure it and once to draw it). Kept with glyphs_ by storeGlyph.
     mutable FontGlyph ascii_[128];
@@ -609,6 +625,9 @@ public:
     // true, dynamicAlpha() is null) and an adapter that made a one-byte texture
     // uploads dynamicPixels() into the same texture instead.
     bool prepareDynamic();
+    // The size of the dynamic page, 1024 x 1024 unless it is told before prepareDynamic(). Full, it starts again twice as high up to
+    // `mostHeight` (then at the same size): the adapter's texture update must take a page of another size, as GlRaster's and SoftRaster's.
+    void setDynamicPage(int width, int height, int mostHeight);
     bool enableDynamic(TextureHandle texture);
     // Stops rasterising on demand (the adapter calls it before it frees the texture).
     void disableDynamic();
@@ -696,9 +715,10 @@ private:
     struct Impl;
     Impl* impl_ = nullptr;
     const Font* fontAtHeight(int face, float pixelHeight);
-    bool bakeGlyph(const Font& font, uint32_t codepoint);
-    bool bakeFallback(const Font& font, uint32_t codepoint);
-    bool bakeFrom(const Font& font, const Face& face, int glyph, uint32_t codepoint);
+    bool bakeGlyph(const Font& font, uint32_t codepoint, int quarter = 0);
+    bool bakeFallback(const Font& font, uint32_t codepoint, int quarter);
+    bool bakeFrom(const Font& font, const Face& face, int glyph, uint32_t codepoint, int quarter);
+    bool measureGlyph(const Font& font, uint32_t codepoint) const;
     bool faceHasGlyph(int face, uint32_t codepoint) const;
     bool fallbackHasGlyph(uint32_t codepoint) const;
     float kerningOf(const Font& font, uint32_t left, uint32_t right) const;

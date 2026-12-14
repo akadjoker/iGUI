@@ -166,7 +166,10 @@ ig::retained::TextureHandle SoftRaster::createTextureA8(int width, int height, c
 bool SoftRaster::updateTextureA8(ig::retained::TextureHandle handle, const unsigned char* alpha, int width, int height)
 {
     Texture* texture = reinterpret_cast<Texture*>(handle.value);
-    if (!texture || texture->width != width || texture->height != height || !texture->alphaOnly) return false;
+    if (!texture || width <= 0 || height <= 0 || !texture->alphaOnly) return false;
+    texture->width = width;
+    texture->height = height;
+    texture->alpha.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
     memcpy(texture->alpha.data(), alpha, texture->alpha.size());
     ++texture->version;
     return true;
@@ -176,7 +179,9 @@ bool SoftRaster::updateTexture(ig::retained::TextureHandle handle, const unsigne
         int width, int height)
 {
     Texture* texture = reinterpret_cast<Texture*>(handle.value);
-    if (!texture || texture->width != width || texture->height != height) return false;
+    if (!texture || width <= 0 || height <= 0) return false;
+    texture->width = width;
+    texture->height = height;
     store(*texture, rgba);
     ++texture->version;
     return true;
