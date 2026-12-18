@@ -855,6 +855,8 @@ const char* kCSharpOutline =
     "import IO 4-4\n"
     "namespace Sim 8-120\n"
     "  struct Vec2 12-23\n"
+    "    variable X 14-14\n"
+    "    variable Y 14-14\n"
     "    method Vec2 15-15\n"
     "    method operator + 16-16\n"
     "    method operator == 17-17\n"
@@ -870,7 +872,11 @@ const char* kCSharpOutline =
     "  class Person 32-32\n"
     "  struct Pair 33-33\n"
     "  class Point 35-67\n"
+    "    variable v 38-38\n"
     "    method Old 39-39\n"
+    "    variable count 40-40\n"
+    "    variable X 42-42\n"
+    "    variable Y 42-42\n"
     "    method Point 43-47\n"
     "    method ~Point 48-48\n"
     "    property Count 49-53\n"
@@ -906,17 +912,24 @@ const char* kJavaOutline =
     "    method Circle 20-22\n"
     "    method area 24-24\n"
     "  class Square 27-31\n"
+    "    variable side 28-28\n"
     "    method Square 29-29\n"
     "    method area 30-30\n"
     "  interface Tag 34-36\n"
     "    method value 35-35\n"
     "  enum Op 38-44\n"
+    "    variable symbol 41-41\n"
     "    method Op 42-42\n"
     "    method apply 43-43\n"
     "  class Sample 46-85\n"
+    "    variable BIG 47-47\n"
+    "    variable D 48-48\n"
     "    method max 51-55\n"
     "    method describe 57-66\n"
     "    class Inner 68-72\n"
+    "      variable var 69-69\n"
+    "      variable yield 70-70\n"
+    "      variable record 71-71\n"
     "    method main 74-84\n";
 
 void testOutlines()
@@ -945,6 +958,34 @@ void testOutlines()
     for (size_t i = 0; i < symbols.size(); ++i)
         if (symbols[i].name == "Step") step = &symbols[i];
     check(step && step->signature == "()", "a method keeps its parameter list");
+}
+
+void testMembers()
+{
+    printf("c#: fields, constants, events and enum members\n");
+    const char* source =
+        "namespace Demo;\n"                                           // 1
+        "\n"
+        "enum Kind { A, [Obsolete] B = 2,\n"                          // 3
+        "    C }\n"
+        "class Item\n"                                                // 5
+        "{\n"
+        "    int local = 0;\n"
+        "    const int Max = 8;\n"                                    // 8
+        "    string Name = \"\";\n"
+        "    List<string> names = new List<string>();\n"              // 10
+        "    float X, Y;\n"
+        "    event Action Changed;\n"                                 // 12
+        "    int Count { get; set; }\n"
+        "    void Run() { int inner = 1; inner = 2; }\n"              // 14
+        "}\n";
+    const ct::Vector<Symbol> symbols = ig::syntax::scanSymbols(String(source), SymbolSyntax::CSharp);
+    const String got = outlineText(symbols);
+    if (gDump) printOutline(symbols);
+    check(got.find("variable inner") == String::npos, "a local is not a member");
+    check(got.find("constant B") != String::npos && got.find("constant C") != String::npos, "the members of an enum, with an attribute and the last one");
+    check(got.find("constant Max") != String::npos && got.find("variable X") != String::npos && got.find("variable Y") != String::npos, "a const and the names of one declaration");
+    check(got.find("variable Changed") != String::npos && got.find("variable names") != String::npos, "an event and a field with an initializer");
 }
 
 // ── pictures ────────────────────────────────────────────────────────────
@@ -1001,6 +1042,7 @@ int main(int argc, char** argv)
     testBrokenFiles();
     testAllocations();
     testOutlines();
+    testMembers();
     if (const char* dir = getenv("G5_SHOTS")) writeShots(dir);
     rh::shutdown();
     if (rh::failures())

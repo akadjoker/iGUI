@@ -1218,6 +1218,8 @@ private:
     ct::Vector<int> view_; // head_ without attributes and modifiers
     bool overflow_ = false;
     int groupDepth_ = 0;
+    bool enumExpect_ = false; // C#: the next word in an enum body is a member
+    int enumBracket_ = 0;     // inside the [attribute] of a member
     bool skipping_ = false; // an initializer or an expression body, up to its ';'
     int skipDepth_ = 0;
     int skipSymbol_ = -1;
@@ -1302,6 +1304,27 @@ private:
         }
         if (scope().kind == Scope::Enum && !scope().members)
         {
+            if (!java_)
+            {
+                if (c == '[')
+                    ++enumBracket_;
+                else if (c == ']')
+                {
+                    if (enumBracket_ > 0) --enumBracket_;
+                }
+                else if (enumBracket_ == 0)
+                {
+                    if (t.kind == 'w' && enumExpect_)
+                    {
+                        const StringView n = text(t);
+                        declare(SymbolKind::Constant, String(n.data(), n.size()), t.line);
+                        out_.back().endLine = t.line;
+                        enumExpect_ = false;
+                    }
+                    else if (c == ',')
+                        enumExpect_ = true;
+                }
+            }
             if (c == '{')
                 open(Scope::Body, -1);
             else if (c == '}')
@@ -1556,13 +1579,18 @@ private:
                 const int s = declare(kind, String(n.data(), n.size()), first.line);
                 reset();
                 if (term == Term::Brace)
+                {
                     open(kind == SymbolKind::Enum ? Scope::Enum : Scope::Type, s);
+                    enumExpect_ = kind == SymbolKind::Enum;
+                    enumBracket_ = 0;
+                }
                 else
                     out_[static_cast<size_t>(s)].endLine = t.line;
                 return;
             }
         }
         if (declareFunction(term, t, where)) return;
+        if (where == Scope::Type && declareField(term, t)) return;
         if (where == Scope::Type && declareProperty(term, t)) return;
         reset();
         if (term == Term::Brace)
@@ -1633,6 +1661,41 @@ private:
             skip(s);
         else
             out_[static_cast<size_t>(s)].endLine = t.line;
+        return true;
+    }
+
+    // A field, a constant or an event: Type name; Type name = value; const Type name = value; event Type name;
+    bool declareField(Term term, const Item& t)
+    {
+        if (term != Term::Semicolon && term != Term::Assign) return false;
+        const size_t n = view_.size();
+        size_t from = 0;
+        if (!java_ && n > 0 && is(v(0), "event")) from = 1;
+        size_t typeEnd = n - 1;
+        for (size_t k = from; k < n; ++k)
+            if (isPunct(v(k), ','))
+            {
+                typeEnd = k - 1;
+                break;
+            }
+        if (typeEnd < from + 1 || v(typeEnd).kind != 'w' || !isType(from, typeEnd)) return false;
+        for (size_t k = typeEnd + 1; k < n; k += 2)
+            if (!isPunct(v(k), ',') || k + 1 >= n || v(k + 1).kind != 'w') return false;
+        bool constant = false;
+        for (size_t k = 0; k < head_.size(); ++k)
+            if (head_[k].kind == 'k' && is(head_[k], "const")) constant = true;
+        const SymbolKind kind = constant ? SymbolKind::Constant : SymbolKind::Variable;
+        int last = -1;
+        for (size_t k = typeEnd; k < n; k += 2)
+        {
+            const StringView w = text(v(k));
+            last = declare(kind, String(w.data(), w.size()), v(k).line);
+            out_[static_cast<size_t>(last)].endLine = t.line;
+        }
+        if (term == Term::Assign)
+            skip(last);
+        else
+            reset();
         return true;
     }
 
