@@ -1,6 +1,6 @@
 #include "pch.hpp"
 
-#include "DejaVuSans_embedded.h"
+#include "stb/DejaVuSans_embedded.h"
 #include "stb_truetype.h"
 #include "FontColor.hpp"
 

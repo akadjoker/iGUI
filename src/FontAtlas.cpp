@@ -1,9 +1,12 @@
 #include "igui/FontAtlas.hpp"
 
 // Private to this file: the retained widgets build their own stb_truetype (third_party/stb/
-// stb_impl.cpp), and a program that links both modules must not see two copies.
+// stb_impl.cpp), and a program that links both modules must not see two copies. With
+// IGUI_STB_TARGET the host's stb is the one implementation of the program.
+#ifndef IGUI_EXTERNAL_STB
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
+#endif
 #include <stb_truetype.h>
 
 namespace ig

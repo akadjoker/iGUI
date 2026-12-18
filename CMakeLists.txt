@@ -14,6 +14,10 @@ endif()
 option(IGUI_BUILD_TESTS "Build iGUI core tests" ON)
 option(IGUI_FAIL_ON_SANITIZER_REPORT "A test whose output has a sanitizer report fails even when it exits with 0 (ctest hides the output of a test that passed, so a warning that does not stop the program is never seen; tools/check.sh turns it on for its sanitizer stage)" OFF)
 option(IGUI_BUILD_FONT "Build the optional embedded font atlas module" OFF)
+# A host that already builds stb names its target here, and iGUI uses it instead of its own copy (third_party/stb), so a
+# program has one stb. The target compiles the implementations of stb_image, stb_image_write, stb_rect_pack and
+# stb_truetype (stb_rect_pack before stb_truetype, so the font packer uses it) and puts their headers on its include path.
+set(IGUI_STB_TARGET "" CACHE STRING "A target with the host's stb implementation, used instead of third_party/stb")
 set(IGUI_FONT_INPUT "" CACHE FILEPATH
     "Optional TTF/OTF file embedded as iGUI's default font (defaults to Nuklear's Roboto)")
 option(IGUI_BUILD_SDL2_DEMO "Build the optional SDL2 integration example" OFF)
@@ -228,12 +232,19 @@ endif()
 # Retained widget toolkit: independent of both the immediate-mode Context
 # and of building any SDL2 demo - only needs the shared drawing engine.
 if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_impl.cpp")
-    add_library(igui_widgets_stb STATIC third_party/stb/stb_impl.cpp)
-    target_include_directories(igui_widgets_stb PUBLIC third_party/stb)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(igui_widgets_stb PRIVATE
-            -Wno-unused-function -Wno-unused-but-set-variable
-            -Wno-array-bounds)
+    if(IGUI_STB_TARGET)
+        add_library(igui_widgets_stb INTERFACE)
+        target_link_libraries(igui_widgets_stb INTERFACE ${IGUI_STB_TARGET})
+        set(_igui_stb_include "")
+    else()
+        add_library(igui_widgets_stb STATIC third_party/stb/stb_impl.cpp)
+        target_include_directories(igui_widgets_stb PUBLIC third_party/stb)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(igui_widgets_stb PRIVATE
+                -Wno-unused-function -Wno-unused-but-set-variable
+                -Wno-array-bounds)
+        endif()
+        set(_igui_stb_include third_party/stb)
     endif()
 
     add_library(igui_widgets_r128 STATIC third_party/r128/r128_impl.cpp)
@@ -293,7 +304,7 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
     target_compile_features(igui_widgets PUBLIC cxx_std_17)
     target_include_directories(igui_widgets
         PUBLIC include include/igui/widgets third_party
-        PRIVATE src/widgets third_party/stb)
+        PRIVATE src/widgets ${_igui_stb_include})
     # The retained widget headers expose ct containers, so propagate the
     # core target (and therefore ct's include directory) to consumers.
     target_link_libraries(igui_widgets PUBLIC igui_core PRIVATE igui_widgets_stb igui_widgets_r128)
@@ -747,13 +758,16 @@ if(IGUI_BUILD_FONT)
     )
     add_library(igui_font src/FontAtlas.cpp "${IGUI_DEFAULT_FONT_CPP}")
     add_library(igui::font ALIAS igui_font)
-    target_include_directories(igui_font
-        PUBLIC include
-        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
-    )
+    target_include_directories(igui_font PUBLIC include)
     # FontAtlas only uses Backend.hpp/ct::Vector (igui_core), not the
     # immediate-mode Context - it must not require IGUI_BUILD_IMMEDIATE.
     target_link_libraries(igui_font PUBLIC igui_core)
+    if(IGUI_STB_TARGET)
+        target_link_libraries(igui_font PRIVATE ${IGUI_STB_TARGET})
+        target_compile_definitions(igui_font PRIVATE IGUI_EXTERNAL_STB=1)
+    else()
+        target_include_directories(igui_font PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(igui_font PRIVATE -Wall -Wextra -Wpedantic)
     endif()
