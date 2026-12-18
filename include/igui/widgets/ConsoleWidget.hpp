@@ -107,6 +107,31 @@ public:
         return collapse_;
     }
 
+    /// @brief Show the bar of level filters and the clear button at the top (default true). A host that has
+    ///        its own bar for them (setFilter, clear) hides it.
+    void setShowToolbar(bool v)
+    {
+        showToolbar_ = v;
+        if (!v) searchMode_ = false;
+        markDirty();
+    }
+    bool showToolbar() const
+    {
+        return showToolbar_;
+    }
+    /// @brief Show the command line at the bottom (default true). Hidden, the console only shows the log and
+    ///        onCommand is never emitted.
+    void setShowInput(bool v)
+    {
+        showInput_ = v;
+        if (!v) inputFocused_ = false;
+        markDirty();
+    }
+    bool showInput() const
+    {
+        return showInput_;
+    }
+
     /// @brief Show or hide a log level in the output.
     void setFilter(LogLevel level, bool show);
     /// @brief Check if a log level is visible.
@@ -227,6 +252,16 @@ private:
     // ── Layout rects ─────────────────────────────────────────────────────
     static constexpr float kToolbarH = 24.f;
     static constexpr float kInputH = 26.f;
+    bool showToolbar_ = true;
+    bool showInput_ = true;
+    float toolbarHeight() const
+    {
+        return showToolbar_ ? kToolbarH : 0.0f;
+    }
+    float inputHeight() const
+    {
+        return showInput_ ? kInputH : 0.0f;
+    }
     static constexpr float kLineH = 18.f;
 
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the console colours' background

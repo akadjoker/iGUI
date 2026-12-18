@@ -312,13 +312,15 @@ void ConsoleWidget::paint(PaintContext& ctx)
     ctx.fillRect(r.x, r.y, r.w, r.h);
 
     // Sub-areas
-    Rect toolbar = { r.x, r.y, r.w, kToolbarH };
-    Rect input = { r.x, r.bottom() - kInputH, r.w, kInputH };
-    Rect logArea = { r.x, r.y + kToolbarH, r.w, r.h - kToolbarH - kInputH };
+    const float toolbarH = toolbarHeight();
+    const float inputH = inputHeight();
+    Rect toolbar = { r.x, r.y, r.w, toolbarH };
+    Rect input = { r.x, r.bottom() - inputH, r.w, inputH };
+    Rect logArea = { r.x, r.y + toolbarH, r.w, r.h - toolbarH - inputH };
 
-    paintToolbar(ctx, toolbar);
+    if (showToolbar_) paintToolbar(ctx, toolbar);
     paintLog(ctx, logArea);
-    paintInput(ctx, input);
+    if (showInput_) paintInput(ctx, input);
 
     ctx.popClip();
 
@@ -610,9 +612,11 @@ const LogEntry* ConsoleWidget::selectedEntry() const
 void ConsoleWidget::onMousePress(MouseEvent& e)
 {
     Rect r = absoluteRect();
-    Rect toolbar = { r.x, r.y, r.w, kToolbarH };
-    Rect input = { r.x, r.bottom() - kInputH, r.w, kInputH };
-    Rect logArea = { r.x, r.y + kToolbarH, r.w, r.h - kToolbarH - kInputH };
+    const float toolbarH = toolbarHeight();
+    const float inputH = inputHeight();
+    Rect toolbar = { r.x, r.y, r.w, toolbarH };
+    Rect input = { r.x, r.bottom() - inputH, r.w, inputH };
+    Rect logArea = { r.x, r.y + toolbarH, r.w, r.h - toolbarH - inputH };
 
     // Click in toolbar — check filter buttons & clear
     if (toolbar.contains(e.x, e.y))
@@ -706,7 +710,7 @@ void ConsoleWidget::onMouseRelease(MouseEvent& e)
 void ConsoleWidget::onMouseScroll(MouseEvent& e)
 {
     Rect r = absoluteRect();
-    Rect logArea = { r.x, r.y + kToolbarH, r.w, r.h - kToolbarH - kInputH };
+    Rect logArea = { r.x, r.y + toolbarHeight(), r.w, r.h - toolbarHeight() - inputHeight() };
 
     if (!logArea.contains(e.x, e.y)) return;
 
@@ -733,7 +737,7 @@ void ConsoleWidget::onMouseScroll(MouseEvent& e)
 void ConsoleWidget::onKeyPress(KeyEvent& e)
 {
     // Ctrl+F — toggle search
-    if (e.ctrl && e.key == ig::retained::Key::F)
+    if (e.ctrl && e.key == ig::retained::Key::F && showToolbar_)
     {
         searchMode_ = !searchMode_;
         if (!searchMode_)
@@ -741,7 +745,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
             searchBuf_.clear();
             searchText_.clear();
         }
-        inputFocused_ = !searchMode_;
+        inputFocused_ = showInput_ && !searchMode_;
         markDirty();
         e.consumed = true;
         return;
@@ -801,7 +805,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
         if (e.key == ig::retained::Key::Return)
         {
             searchMode_ = false;
-            inputFocused_ = true;
+            inputFocused_ = showInput_;
             markDirty();
             e.consumed = true;
             return;
@@ -911,7 +915,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
             return;
         }
         // Tab to focus input
-        if (e.key == ig::retained::Key::Tab)
+        if (e.key == ig::retained::Key::Tab && showInput_)
         {
             inputFocused_ = true;
             markDirty();
