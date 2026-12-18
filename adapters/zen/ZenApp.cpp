@@ -251,11 +251,11 @@ bool App::create(const Config &config)
 {
     if (!platform_init()) return false;
 
-    // ZEN_SCREENSHOT_BACKEND=gl (with ZEN_SCREENSHOT): the screenshot is drawn by the OpenGL backend into an offscreen framebuffer
+    // Config::hidden, or ZEN_SCREENSHOT_BACKEND=gl (with ZEN_SCREENSHOT): the interface is drawn by the OpenGL backend into an offscreen framebuffer
     // of a window that is created but never mapped, whatever Config::preferOpenGL says; no OpenGL context is an error, not a
     // silent fall back to the software rasteriser. Unset or "soft": as before.
     const char* shotBackend = getenv("ZEN_SCREENSHOT") ? getenv("ZEN_SCREENSHOT_BACKEND") : nullptr;
-    const bool shotGl = shotBackend && !strcmp(shotBackend, "gl");
+    const bool shotGl = config.hidden || (shotBackend && !strcmp(shotBackend, "gl"));
     const bool shotSoft = shotBackend && !strcmp(shotBackend, "soft");
     const bool preferGl = shotGl || (config.preferOpenGL && !shotSoft);
 
@@ -328,7 +328,7 @@ bool App::create(const Config &config)
     }
     if (shotGl && !useGl_)
     {
-        fprintf(stderr, "[ZenApp] ZEN_SCREENSHOT_BACKEND=gl: no OpenGL context could be made on a hidden window (no fall back to the software rasteriser)\n");
+        fprintf(stderr, "[ZenApp] hidden window: no OpenGL context could be made on it (no fall back to the software rasteriser)\n");
         platform_shutdown();
         return false;
     }
@@ -346,7 +346,7 @@ bool App::create(const Config &config)
         }
         if (!gl_.prepareOffscreen(fbW, fbH))
         {
-            fprintf(stderr, "[ZenApp] ZEN_SCREENSHOT_BACKEND=gl: the OpenGL driver cannot make the offscreen framebuffer (no fall back to the software rasteriser)\n");
+            fprintf(stderr, "[ZenApp] hidden window: the OpenGL driver cannot make the offscreen framebuffer (no fall back to the software rasteriser)\n");
             gl_.shutdown();
             window_destroy(pw);
             useGl_ = false;

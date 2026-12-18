@@ -83,6 +83,11 @@ public:
         // has a frame callback, an after-render callback or a capture pending (they change what is drawn without telling the widgets),
         // unless setIdleSkipWithCallbacks(true) says its callbacks call WidgetApp::requestFrame() (or mark widgets dirty) when they do.
         bool skipIdleFrames = true;
+        // The main window is made and never shown: the interface is drawn with OpenGL into a framebuffer of the window's size
+        // that readWindowPixels() and requestCapture() read (screenshots, tests, a run on a machine whose screen must not be
+        // touched). The same as ZEN_SCREENSHOT_BACKEND=gl without the environment; with no OpenGL create() fails, there is no
+        // software fall back.
+        bool hidden = false;
     };
 
     class Window;
