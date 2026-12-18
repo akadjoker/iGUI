@@ -367,6 +367,14 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         endif()
         add_test(NAME igui_code_hover COMMAND igui_code_hover_tests)
 
+        # The ToolBar's exclusive toggle groups and dropdown buttons, and the ConsoleWidget with its
+        # filter bar and command line hidden.
+        add_executable(igui_toolbar_groups_tests tests/test_toolbar_groups.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_toolbar_groups_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_toolbar_groups_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_toolbar_groups_tests PRIVATE igui_widgets)
+        add_test(NAME igui_toolbar_groups COMMAND igui_toolbar_groups_tests)
+
         # The NodeEditor sizes nodes from their texts and draws links as smooth bands that
         # start and end on the pins.
         add_executable(igui_node_editor_layout_tests tests/test_node_editor_layout.cpp adapters/zen/SoftRaster.cpp)

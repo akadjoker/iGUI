@@ -16,7 +16,11 @@ ToolBar::ToolBar()
 
 ToolBar::~ToolBar()
 {
-    for (auto& item : items_) disconnectAction(item);
+    for (auto& item : items_)
+    {
+        disconnectAction(item);
+        delete item.menu;
+    }
     if (gridTex_) WidgetApp::instance().destroyTexture(gridTex_);
     delete gridImg_;
 }
@@ -118,6 +122,30 @@ int ToolBar::addToggle(IconId icon, const String& tooltip, bool checked)
     return items_.back().id;
 }
 
+int ToolBar::addDropdown(IconId icon, const String& tooltip, Menu* menu)
+{
+    const int id = addButton(icon, tooltip);
+    findItem(id)->menu = menu;
+    return id;
+}
+
+Menu* ToolBar::itemMenu(int id) const
+{
+    const Item* it = findItem(id);
+    return it ? it->menu : nullptr;
+}
+
+void ToolBar::setItemGroup(int id, int group)
+{
+    if (auto* it = findItem(id)) it->group = group > 0 ? group : 0;
+}
+
+int ToolBar::itemGroup(int id) const
+{
+    const Item* it = findItem(id);
+    return it ? it->group : 0;
+}
+
 int ToolBar::addSeparator()
 {
     Item it;
@@ -201,6 +229,7 @@ void ToolBar::removeItem(int id)
     {
         if (it->id != id) continue;
         disconnectAction(*it);
+        delete it->menu;
         items_.erase(it);
         if (drag_.itemId == id) drag_ = DragState();
         markDirty();
@@ -595,6 +624,12 @@ void ToolBar::paint(PaintContext& ctx)
                     ctx.drawIcon(it.iconId, ix, iy, iconSz, iconTint);
                 }
 
+                if (it.menu)
+                {
+                    const float arrow = 8.f;
+                    ctx.drawIcon(IconId::ArrowDown, ir.x + ir.w - arrow - 1.f, ir.y + ir.h - arrow - 1.f, arrow, iconTint);
+                }
+
                 // Toggle check indicator (small dot in bottom-right)
                 if (it.type == ItemType::Toggle && it.checked && t.toolbarCheckedDot.a > 0)
                 {
@@ -730,16 +765,27 @@ void ToolBar::onMouseRelease(MouseEvent& e)
                 e.consumed = true;
                 return;
             }
+            if (Item* item = findItem(id); item && item->menu)
+            {
+                drag_ = DragState();
+                markDirty();
+                e.consumed = true;
+                item->menu->exec(abs.x + item->rect.x, abs.y + item->rect.y + item->rect.h, this);
+                return;
+            }
         }
         else if (items_[i].type == ItemType::Toggle)
         {
+            const int group = items_[i].group;
+            if (group > 0 && items_[i].checked) continue;
             const bool checked = !items_[i].checked;
             for (ct::Vector<Item>::size_type k = 0; k < items_.size(); ++k)
-                if (items_[k].id == id)
-                {
-                    items_[k].checked = checked;
-                    break;
-                }
+            {
+                if (items_[k].id == id) items_[k].checked = checked;
+                else if (group > 0 && items_[k].group == group && items_[k].type == ItemType::Toggle)
+                    items_[k].checked = false;
+            }
+            markDirty();
             if (WidgetApp::instance().emitGone(this, toggleChanged, id, checked))
             {
                 e.consumed = true;

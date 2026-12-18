@@ -31,6 +31,8 @@ namespace ig
 {
 namespace retained
 {
+
+class Menu;
 class ToolBar : public Widget
 {
 public:
@@ -86,6 +88,19 @@ public:
     int addToggle(int iconIndex, const String& tooltip = "", bool checked = false);
     /// @brief Add a toggle button using an IconAtlas icon.
     int addToggle(IconId icon, const String& tooltip = "", bool checked = false);
+
+    /// @brief Add a button that opens @p menu under it when clicked (a Layout or a Gizmos dropdown), drawn with a small
+    ///        arrow in its corner. The bar owns the menu and deletes it with the item. buttonClicked is emitted first,
+    ///        so the application can fill or check the menu's actions before it shows.
+    int addDropdown(IconId icon, const String& tooltip, Menu* menu);
+    /// @brief The menu of a dropdown item (nullptr for any other item).
+    Menu* itemMenu(int id) const;
+
+    /// @brief Put a toggle in an exclusive group (a number above 0; 0 takes it out): a click on a toggle of the group
+    ///        checks it and unchecks the other toggles of the group, a click on the one that is checked leaves it
+    ///        checked. toggleChanged is emitted for the toggle clicked only. setItemChecked does not look at groups.
+    void setItemGroup(int id, int group);
+    int itemGroup(int id) const;
 
     /// @brief Add a visual separator line.
     int addSeparator();
@@ -258,6 +273,8 @@ private:
         bool enabled = true;
         bool visible = true;
         bool checked = false; // for Toggle
+        int group = 0;        // exclusive group of a Toggle (0: none)
+        Menu* menu = nullptr; // owned: the menu a dropdown Button opens
         bool draggable = true;
         bool hovered = false;
         bool pressed = false;
