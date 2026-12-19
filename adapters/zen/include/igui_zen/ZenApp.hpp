@@ -1,4 +1,5 @@
 #pragma once
+#include <igui_zen/ExternalRaster.hpp>
 #include <igui_zen/GlRaster.hpp>
 #include <igui_zen/SoftRaster.hpp>
 #include <WidgetApp.hpp>
@@ -88,6 +89,14 @@ public:
         // touched). The same as ZEN_SCREENSHOT_BACKEND=gl without the environment; with no OpenGL create() fails, there is no
         // software fall back.
         bool hidden = false;
+        // The application's own window and renderer for the main window, both or neither: the window is made and
+        // destroyed by the application (the adapter reads its events and input, and draws nothing into it itself) and
+        // `raster` draws the interface into it and presents it. Neither OpenGL nor the software rasteriser is started,
+        // and the other Config fields that choose or make a window (placement, msaa, vsync, hidden, preferOpenGL and
+        // the OpenGL versions) are not used; only one window, no openWindow. The application keeps both alive until
+        // after the App is destroyed and calls platform_shutdown itself. Neither set: as before.
+        PlatformWindow* window = nullptr;
+        ExternalRaster* raster = nullptr;
     };
 
     class Window;
@@ -284,6 +293,7 @@ public:
         bool dialog = false;
         bool modal = false;
         bool closing = false;
+        bool adopted = false; // Config::window: made and destroyed by the application
         uint32_t background = 0;
         float scale = 1.0f;   // UI zoom: widgets think the window is this many times smaller
         double lastFrame = 0.0;  // when its last frame began (time_seconds); 0: none yet
@@ -317,6 +327,15 @@ private:
     ig::retained::TextureHandle createTexture(int w, int h, const unsigned char *rgba);
     void destroyTexture(ig::retained::TextureHandle t);
     bool updateTexture(ig::retained::TextureHandle t, const unsigned char *rgba, int w, int h);
+    ig::retained::TextureHandle createTextureA8(int w, int h, const unsigned char *alpha);
+    bool updateTextureA8(ig::retained::TextureHandle t, const unsigned char *alpha, int w, int h);
+    // Drawn by the GPU (OpenGL or the application's ExternalRaster) and not by SoftRaster.
+    bool accelerated() const
+    {
+        return useGl_ || external_;
+    }
+    void presentWindow(Window *w);
+    void readFramebuffer(uint32_t *dst, int width, int height);
     void saveScreenshot(const uint32_t *pixels, int width, int height, int stride);
     void feedInput(PlatformWindow *pw);
     void handleEvent(PlatformWindow *pw, const ::Event& event, ig::retained::IO& io);
@@ -335,6 +354,7 @@ private:
     SoftRaster raster_;
     GlRaster gl_;
     bool useGl_ = false;
+    ExternalRaster *external_ = nullptr; // Config::raster
     bool showStats_ = true;
     bool systemLoop_ = false; // app_run owns the loop (web, Android)
     double statsTime_ = 0.0;

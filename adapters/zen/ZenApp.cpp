@@ -226,7 +226,8 @@ App::~App()
     windows_.clear();
     main_ = current_ = nullptr;
     rt::DestroyContext(context_);
-    platform_shutdown();
+    if (!external_)
+        platform_shutdown();
 }
 
 bool App::Window::closeRequested() const
@@ -249,15 +250,17 @@ static PlatformWindow *createGlWindow(WindowConfig &cfg)
 
 bool App::create(const Config &config)
 {
+    if ((config.window != nullptr) != (config.raster != nullptr)) return false;
     if (!platform_init()) return false;
+    const bool external = config.raster != nullptr;
 
     // Config::hidden, or ZEN_SCREENSHOT_BACKEND=gl (with ZEN_SCREENSHOT): the interface is drawn by the OpenGL backend into an offscreen framebuffer
     // of a window that is created but never mapped, whatever Config::preferOpenGL says; no OpenGL context is an error, not a
     // silent fall back to the software rasteriser. Unset or "soft": as before.
     const char* shotBackend = getenv("ZEN_SCREENSHOT") ? getenv("ZEN_SCREENSHOT_BACKEND") : nullptr;
-    const bool shotGl = config.hidden || (shotBackend && !strcmp(shotBackend, "gl"));
+    const bool shotGl = !external && (config.hidden || (shotBackend && !strcmp(shotBackend, "gl")));
     const bool shotSoft = shotBackend && !strcmp(shotBackend, "soft");
-    const bool preferGl = shotGl || (config.preferOpenGL && !shotSoft);
+    const bool preferGl = !external && (shotGl || (config.preferOpenGL && !shotSoft));
 
     WindowConfig cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -273,7 +276,8 @@ bool App::create(const Config &config)
     cfg.vsync = config.vsync;
     cfg.gl.msaa = config.msaa;
     cfg.hidden = shotGl;
-    PlatformWindow *pw = nullptr;
+    PlatformWindow *pw = external ? config.window : nullptr;
+    external_ = config.raster;
     if (preferGl && config.openGLES)
     {
         cfg.render = RENDER_GL;
@@ -370,6 +374,7 @@ bool App::create(const Config &config)
 
     main_ = new Window();
     main_->platform = pw;
+    main_->adopted = external;
     main_->background = config.background;
     windows_.push_back(main_);
     current_ = main_;
@@ -413,8 +418,7 @@ bool App::create(const Config &config)
         {
             atlas_.setSystemEmoji(config.systemEmoji);
             // (the page as one byte a pixel: a quarter of the memory, in the atlas and in the texture; no RGBA copy is ever made)
-            atlas_.enableDynamic(useGl_ ? gl_.createTextureA8(atlas_.dynamicWidth(), atlas_.dynamicHeight(), atlas_.dynamicAlpha())
-                                        : raster_.createTextureA8(atlas_.dynamicWidth(), atlas_.dynamicHeight(), atlas_.dynamicAlpha()));
+            atlas_.enableDynamic(createTextureA8(atlas_.dynamicWidth(), atlas_.dynamicHeight(), atlas_.dynamicAlpha()));
             // the page has the white texel too: the shapes between the texts of a window, which are on this page, ride on it
             rt::SetSolidAlternate(atlas_.dynamicTexture(),
                     { 0.5f / static_cast<float>(atlas_.dynamicWidth()), 0.5f / static_cast<float>(atlas_.dynamicHeight()) });
@@ -433,16 +437,13 @@ bool App::create(const Config &config)
     app.setTextureUploadA8(
             [this](const unsigned char* p, int w, int h)
             {
-                const auto texture =
-                        useGl_ ? gl_.createTextureA8(w, h, p) : raster_.createTextureA8(w, h, p);
+                const auto texture = createTextureA8(w, h, p);
                 if (texture) uploadedTextures_.push_back(texture);
                 return texture;
             });
     app.setTextureUpdateA8(
-            [this](rt::TextureHandle t, const unsigned char* p, int w, int h) {
-                return useGl_ ? gl_.updateTextureA8(t, p, w, h)
-                              : raster_.updateTextureA8(t, p, w, h);
-            });
+            [this](rt::TextureHandle t, const unsigned char* p, int w, int h)
+            { return updateTextureA8(t, p, w, h); });
     app.setTextureDestroy([this](rt::TextureHandle t) {
         for (auto it = uploadedTextures_.begin(); it != uploadedTextures_.end(); ++it)
         {
@@ -577,7 +578,8 @@ void App::destroyWindow(Window *w)
             destroyTexture(atlas_.dynamicTexture());
         gl_.shutdown();
     }
-    window_destroy(w->platform);
+    if (!w->adopted)
+        window_destroy(w->platform);
     w->platform = nullptr;
     // The live state is now empty; whoever becomes current next swaps its own in.
     current_ = nullptr;
@@ -687,7 +689,7 @@ bool App::pump(bool skipBlocked)
             }
             else
             {
-                window_swap(w->platform);
+                presentWindow(w);
                 lastPresent_ = time_seconds();
             }
             painted = true;
@@ -735,7 +737,7 @@ float App::scaleOf(PlatformWindow *pw) const
 {
     for (const Window *w : windows_)
         if (w->platform == pw)
-            return useGl_ && w->scale > 0 ? w->scale : 1.0f;
+            return accelerated() && w->scale > 0 ? w->scale : 1.0f;
     return 1.0f;
 }
 
@@ -909,7 +911,7 @@ void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
     }
     else if (e.type == EVENT_KEY)
     {
-        if (e.data.key.down && e.data.key.key == KEY_F2 && !useGl_)
+        if (e.data.key.down && e.data.key.key == KEY_F2 && !accelerated())
         {
             raster_.setSamples(raster_.samples() % 4 + 1);
             return;
@@ -974,7 +976,7 @@ void App::updateTextInput(Window& w, bool blocked)
 
     if (target) rect = target->textInputRect();
     else if (!immediate) return;
-    const float scale = useGl_ && w.scale > 0.0f ? w.scale : 1.0f;
+    const float scale = accelerated() && w.scale > 0.0f ? w.scale : 1.0f;
     const int x = static_cast<int>(rect.x * scale);
     const int y = static_cast<int>(rect.y * scale);
     const int width = static_cast<int>(rect.w * scale + 0.5f);
@@ -1001,7 +1003,7 @@ bool App::frameWindow(Window *w, bool driven)
     mouse_position(pw, &mx, &my);
     // The UI works in units `scale` times bigger than the window's own: the
     // rasteriser stretches the draw data to the framebuffer.
-    const float k = useGl_ && w->scale > 0 ? w->scale : 1.0f;
+    const float k = accelerated() && w->scale > 0 ? w->scale : 1.0f;
 
     // The time since this window's last frame, less what the loop spent asleep (pump(): IO::idleSeconds, for the application's clock and
     // the tooltip delay, not for animations); what is left is capped, so a stall (a window being dragged) does not make an animation jump.
@@ -1020,7 +1022,7 @@ bool App::frameWindow(Window *w, bool driven)
     io.nativeBackend = useGl_ ? static_cast<int>(gl_.nativeBackend()) : 0;
     io.nativeSamples = useGl_ ? gl_.targetSamples() : 0;
     io.retainedMeshes = useGl_;
-    if (useGl_ && w == main_ && io.displayWidth > 0.0f)
+    if (accelerated() && w == main_ && io.displayWidth > 0.0f)
     {
         // Device pixels per UI unit (the screen's content scale times the UI scale): the text is
         // rasterised at that density and measured back in UI units, so it is as sharp as the screen.
@@ -1111,10 +1113,8 @@ bool App::frameWindow(Window *w, bool driven)
         // (RGBA once a colour glyph is on it: the same texture takes the four bytes a pixel, see FontAtlas::dynamicColor)
         if (atlas_.dynamicColor())
             updateTexture(atlas_.dynamicTexture(), atlas_.dynamicPixels(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
-        else if (useGl_)
-            gl_.updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         else
-            raster_.updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
+            updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         atlas_.clearDynamicDirty();
     }
     rt::Render();
@@ -1126,7 +1126,7 @@ bool App::frameWindow(Window *w, bool driven)
     if (noDrawFps() > 0)
     {
     }
-    else if (useGl_)
+    else if (accelerated())
     {
         renderGl(w);
         if (w == main_)
@@ -1148,7 +1148,7 @@ bool App::frameReady(const Window *w) const
 {
     if (w == main_ && minFrameMs_ > 0.0 && (time_seconds() - lastPaintStart_) * 1000.0 < minFrameMs_)
         return false;
-    return !useGl_ || window_frame_ready(w->platform);
+    return !accelerated() || window_frame_ready(w->platform);
 }
 
 double App::secondsSinceLastPresent() const
@@ -1158,7 +1158,7 @@ double App::secondsSinceLastPresent() const
 
 bool App::presentLastFrame(Window *w)
 {
-    if (!useGl_ || systemLoop_ || !w || w != main_ || current_ != w || rendering_ || w->closing || noDrawFps() > 0)
+    if (!accelerated() || systemLoop_ || !w || w != main_ || current_ != w || rendering_ || w->closing || noDrawFps() > 0)
         return false;
     rt::DrawData *kept = rt::GetKeptDrawData();
     if (!kept || !window_frame_ready(w->platform))
@@ -1167,9 +1167,14 @@ bool App::presentLastFrame(Window *w)
     window_get_framebuffer_size(w->platform, &width, &height);
     if (width <= 0 || height <= 0 || width != keptWidth_ || height != keptHeight_)
         return false;
-    window_make_current(w->platform);
-    gl_.render(*kept, width, height, w->background);
-    window_swap(w->platform);
+    if (external_)
+        external_->render(*kept, width, height, w->background);
+    else
+    {
+        window_make_current(w->platform);
+        gl_.render(*kept, width, height, w->background);
+    }
+    presentWindow(w);
     lastPresent_ = time_seconds();
     return true;
 }
@@ -1216,7 +1221,9 @@ void App::updateStats()
         int fbW = 0, fbH = 0;
         window_get_framebuffer_size(main_->platform, &fbW, &fbH);
         char title[160];
-        if (useGl_)
+        if (external_)
+            snprintf(title, sizeof title, "%dx%d - %.0f fps", fbW, fbH, statsFrames_ / elapsed);
+        else if (useGl_)
             snprintf(title, sizeof title, "%dx%d - OpenGL - %.0f fps", fbW, fbH,
                     statsFrames_ / elapsed);
         else
@@ -1241,16 +1248,21 @@ void App::renderGl(Window *w)
     if (width <= 0 || height <= 0)
         return;
     // One context, the main window's, draws into every window.
-    if (w == main_)
-        window_make_current(w->platform);
+    if (external_)
+        external_->render(*rt::GetDrawData(), width, height, w->background);
     else
-        window_make_current_on(w->platform, main_->platform);
-    gl_.render(*rt::GetDrawData(), width, height, w->background);
+    {
+        if (w == main_)
+            window_make_current(w->platform);
+        else
+            window_make_current_on(w->platform, main_->platform);
+        gl_.render(*rt::GetDrawData(), width, height, w->background);
+    }
     if (capture_ && w == main_)
     {
         ct::Vector<uint32_t> pixels;
         pixels.resize(static_cast<size_t>(width) * height);
-        gl_.readPixels(pixels.data(), width, height);
+        readFramebuffer(pixels.data(), width, height);
         ct::Function<void(const uint32_t *, int, int)> fn = static_cast<ct::Function<void(const uint32_t *, int, int)> &&>(capture_);
         capture_ = nullptr;
         fn(pixels.data(), width, height);
@@ -1266,7 +1278,7 @@ void App::renderGl(Window *w)
         {
             ct::Vector<uint32_t> pixels;
             pixels.resize(static_cast<size_t>(width) * height);
-            gl_.readPixels(pixels.data(), width, height);
+            readFramebuffer(pixels.data(), width, height);
             saveScreenshot(pixels.data(), width, height, width);
         }
     }
@@ -1280,7 +1292,7 @@ bool App::readWindowPixels(ct::Vector<uint32_t>& out, int& width, int& height)
     height = 0;
     window_get_framebuffer_size(main_->platform, &width, &height);
     if (width <= 0 || height <= 0) return false;
-    if (!usesOpenGL())
+    if (!accelerated())
     {
         if (!pixels_) return false;
         width = pixelsWidth_;
@@ -1293,7 +1305,7 @@ bool App::readWindowPixels(ct::Vector<uint32_t>& out, int& width, int& height)
         return true;
     }
     out.resize(static_cast<size_t>(width) * height);
-    gl_.readPixels(out.data(), width, height);
+    readFramebuffer(out.data(), width, height);
     return true;
 }
 
@@ -1324,12 +1336,16 @@ void App::framePixels()
 
 rt::TextureHandle App::createTexture(int w, int h, const unsigned char *rgba)
 {
+    if (external_)
+        return external_->createTexture(w, h, rgba);
     return useGl_ ? gl_.createTexture(w, h, rgba) : raster_.createTexture(w, h, rgba);
 }
 
 void App::destroyTexture(rt::TextureHandle t)
 {
-    if (useGl_)
+    if (external_)
+        external_->destroyTexture(t);
+    else if (useGl_)
         gl_.destroyTexture(t);
     else
         raster_.destroyTexture(t);
@@ -1337,7 +1353,39 @@ void App::destroyTexture(rt::TextureHandle t)
 
 bool App::updateTexture(rt::TextureHandle t, const unsigned char *rgba, int w, int h)
 {
+    if (external_)
+        return external_->updateTexture(t, rgba, w, h);
     return useGl_ ? gl_.updateTexture(t, rgba, w, h) : raster_.updateTexture(t, rgba, w, h);
+}
+
+rt::TextureHandle App::createTextureA8(int w, int h, const unsigned char *alpha)
+{
+    if (external_)
+        return external_->createTextureA8(w, h, alpha);
+    return useGl_ ? gl_.createTextureA8(w, h, alpha) : raster_.createTextureA8(w, h, alpha);
+}
+
+bool App::updateTextureA8(rt::TextureHandle t, const unsigned char *alpha, int w, int h)
+{
+    if (external_)
+        return external_->updateTextureA8(t, alpha, w, h);
+    return useGl_ ? gl_.updateTextureA8(t, alpha, w, h) : raster_.updateTextureA8(t, alpha, w, h);
+}
+
+void App::presentWindow(Window *w)
+{
+    if (external_ && w == main_)
+        external_->present();
+    else
+        window_swap(w->platform);
+}
+
+void App::readFramebuffer(uint32_t *dst, int width, int height)
+{
+    if (external_)
+        external_->readPixels(dst, width, height);
+    else
+        gl_.readPixels(dst, width, height);
 }
 
 static int& shotFrameCounter()
