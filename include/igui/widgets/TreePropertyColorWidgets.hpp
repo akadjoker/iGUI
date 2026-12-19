@@ -469,6 +469,9 @@ public:
     /// @brief How much a drag changes a number or vector row per pixel (0, the default, spreads the
     ///        whole range over the field). Shift drags ten times slower and Ctrl ten times faster.
     void setDragStep(int row, float perPixel);
+    /// @brief Make a vector row hold whole numbers: its components are drawn without decimals and a drag or a typed
+    ///        number is rounded to the nearest integer (a Vector2i).
+    void setIntegerVector(int row, bool integer);
     /// @brief Set the unit drawn after the number of a float or int row (addFloat and addInt take
     ///        it from the row name when that ends with the unit in brackets, "Length (m)").
     void setSuffix(int row, const String& suffix);
@@ -552,6 +555,7 @@ public:
         float value[4] = { 0, 0, 0, 0 };
         int components = 2;
         float min = 0.f, max = 1.f;
+        bool integer = false;
         ct::Function<void(float, float)> onChange2;
         ct::Function<void(float, float, float)> onChange3;
         ct::Function<void(float, float, float, float)> onChange4;
