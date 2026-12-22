@@ -883,7 +883,7 @@ void CodeEditor::paintCompletion(PaintContext& ctx, const Rect& abs)
             const float right = x + width - 8.0f - bar;
             if (right - dw >= left) ctx.font.Print(item.detail.c_str(), right - dw, rowY + textOffset);
             else if (right > left)
-                ctx.printElided({ left, rowY, right - left, lh }, item.detail, rowY + textOffset - ctx.font.GetAscender(), ctx.font.GetAscender());
+                ctx.printElided({ left, rowY, right - left, lh }, item.detail, rowY + textOffset, ctx.font.GetAscender());
         }
     }
     if (bar > 0.0f)
