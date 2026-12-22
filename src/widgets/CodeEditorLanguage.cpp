@@ -880,8 +880,10 @@ void CodeEditor::paintCompletion(PaintContext& ctx, const Rect& abs)
             ctx.font.SetColor(selected ? t.selectionText : t.textDisabled);
             const float dw = ctx.font.GetTextWidth(item.detail.c_str());
             const float left = tx + ctx.font.GetTextWidth(item.text.c_str()) + 16.0f;
-            const float dx = fmaxf(left, x + width - dw - 8.0f - bar);
-            ctx.font.Print(item.detail.c_str(), dx, rowY + textOffset);
+            const float right = x + width - 8.0f - bar;
+            if (right - dw >= left) ctx.font.Print(item.detail.c_str(), right - dw, rowY + textOffset);
+            else if (right > left)
+                ctx.printElided({ left, rowY, right - left, lh }, item.detail, rowY + textOffset - ctx.font.GetAscender(), ctx.font.GetAscender());
         }
     }
     if (bar > 0.0f)

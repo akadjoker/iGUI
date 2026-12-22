@@ -452,8 +452,9 @@ void ConsoleWidget::setShowDetails(bool v)
 
 void ConsoleWidget::setDetailsHeight(float h)
 {
-    if (!(h >= 0.f) || h == detailsH_) return;
+    if (!(h >= 0.f) || (detailsSized_ && h == detailsH_)) return;
     detailsH_ = h;
+    detailsSized_ = true;
     invalidateLayout();
     markDirty();
 }
@@ -469,7 +470,8 @@ float ConsoleWidget::shownDetailsHeight() const
     if (!showDetails_) return 0.f;
     const float room = listSpace() - kHandleH;
     if (room < 2.f * kMinPartH) return std::max(0.f, room * 0.5f);
-    return std::max(kMinPartH, std::min(detailsH_, room - kMinPartH));
+    const float most = detailsSized_ ? room - kMinPartH : room * 0.4f;
+    return std::max(kMinPartH, std::min(detailsH_, most));
 }
 
 Rect ConsoleWidget::logRect(const Rect& abs) const

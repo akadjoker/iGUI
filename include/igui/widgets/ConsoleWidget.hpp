@@ -153,6 +153,7 @@ public:
         return showDetails_;
     }
     /// @brief The height the details ask for; the list and the details each keep a minimum when there is room.
+    ///        Until it is set, or the handle dragged, they take no more than two fifths.
     void setDetailsHeight(float h);
     float detailsHeight() const
     {
@@ -299,6 +300,7 @@ private:
     static constexpr float kMinPartH = 36.f;
     bool showDetails_ = false;
     float detailsH_ = 96.f;
+    bool detailsSized_ = false;
     TextEdit* details_ = nullptr;
     size_t detailsSerial_ = kNoSerial; // the message details_ shows
     bool draggingHandle_ = false;
