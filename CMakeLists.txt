@@ -375,6 +375,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_toolbar_groups_tests PRIVATE igui_widgets)
         add_test(NAME igui_toolbar_groups COMMAND igui_toolbar_groups_tests)
 
+        # The ConsoleWidget: messages of several lines, a long log, the details below the list.
+        add_executable(igui_console_tests tests/test_console.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_console_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_console_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_console_tests PRIVATE igui_widgets)
+        add_test(NAME igui_console COMMAND igui_console_tests)
+
         # The NodeEditor sizes nodes from their texts and draws links as smooth bands that
         # start and end on the pins.
         add_executable(igui_node_editor_layout_tests tests/test_node_editor_layout.cpp adapters/zen/SoftRaster.cpp)
