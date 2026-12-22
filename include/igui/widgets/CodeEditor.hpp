@@ -426,7 +426,7 @@ public:
     //  (a signature) and the documentation, wrapped. It closes when the
     //  pointer goes to another word or leaves, on a key, a click, a scroll,
     //  or while the completion popup or a bar is open. A button held down
-    //  asks nothing.
+    //  asks nothing, and neither does a word in a string or a comment.
 
     struct HoverContext
     {
@@ -572,7 +572,8 @@ public:
     //
     //  A popup at the cursor with what the word being typed may be. It opens
     //  by itself after two letters, at once after a "." or Ctrl+Space, and
-    //  closes on Escape or when the cursor leaves the word. Up/Down browse,
+    //  closes on Escape or when the cursor leaves the word; in a string or a
+    //  comment it does not open. Up/Down browse,
     //  Tab accepts; Return accepts a popup that was asked for or browsed, and
     //  stays a newline otherwise. The built-in items are the language's words
     //  (from the highlighter) and the words of the text; a host adds its own
@@ -1013,6 +1014,7 @@ private:
     bool completionContextAtCursor(CompletionContext& out) const;
     void updateCompletion(bool requested);
     void startCompletion(bool requested, const char* trigger);
+    bool completesAt(int line, int col) const;
     void refilterCompletion();
     void completionArrived(syntax::Reply& reply);
     void resolveSelected();

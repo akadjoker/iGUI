@@ -98,9 +98,53 @@ void testPointerOnAWord()
 
 } // namespace
 
+// In a string and in a comment words are only words: neither box asks the host.
+void testStringsAndComments()
+{
+    printf("strings and comments complete nothing\n");
+    Harness h(900.0f, 500.0f);
+    CodeEditor* editor = h.root()->createChild<CodeEditor>();
+    editor->setHighlighter<CppHighlighter>();
+    editor->setRect({ 0.0f, 0.0f, 700.0f, 300.0f });
+    h.relayout();
+    h.app.setFocused(editor);
+    int completions = 0, hovers = 0;
+    editor->setCompletionProvider(
+            [&](const CodeEditor::CompletionContext&, ct::Vector<CodeEditor::CompletionItem>& items)
+            {
+                ++completions;
+                items.push_back({ "position", "", "" });
+            });
+    editor->setHoverProvider(
+            [&](const CodeEditor::HoverContext&, String& title, String&)
+            {
+                ++hovers;
+                title = "position";
+                return true;
+            });
+    for (const char* before: { "// ", "/* ", "int a = \"", "int a = \"b\"; // ", "/*\n" })
+    {
+        editor->setText(before);
+        const int line = editor->lineCount() - 1;
+        editor->setCursorPos(line, 1000);
+        for (const char* text: { "a", ".", "pos" }) h.type(text);
+        editor->requestCompletion();
+        h.frames(30);
+        check(completions == 0 && !editor->completionVisible(), before);
+        check(!editor->showHoverAt(line, static_cast<int>(editor->lineAt(line).size()) - 1) && hovers == 0, before);
+    }
+    editor->setText("/* b */ \"c\" + ");
+    editor->setCursorPos(0, 1000);
+    for (const char* text: { "a", ".", "pos" }) h.type(text);
+    h.frames(30);
+    check(completions > 0 && editor->completionVisible(), "after them it does");
+    check(editor->showHoverAt(0, 17), "and the pointer too");
+}
+
 int main()
 {
     testPointerOnAWord();
+    testStringsAndComments();
     shutdown();
     if (failures())
         printf("%d failure(s)\n", failures());

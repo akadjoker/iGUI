@@ -1135,6 +1135,7 @@ void CodeEditor::updateHover()
 void CodeEditor::askHover()
 {
     diagnosticHover(hoverContext_.line, hoverContext_.wordStart);
+    if (inStringOrComment(hoverContext_.line, hoverContext_.wordStart)) return;
     syntax::HoverRequest request;
     request.receiver = hoverContext_.receiver;
     request.word = hoverContext_.word;

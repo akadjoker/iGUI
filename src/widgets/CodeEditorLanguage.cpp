@@ -434,11 +434,20 @@ void CodeEditor::requestCompletion()
     startCompletion(true, "");
 }
 
+// Not in a string or a comment, where words are only words. The file names of #include "..." are the exception.
+bool CodeEditor::completesAt(int line, int col) const
+{
+    if (!inStringOrComment(line, col)) return true;
+    const String& text = lineAt(line);
+    const size_t first = text.find_first_not_of(" \t");
+    return first != String::npos && text[first] == '#';
+}
+
 void CodeEditor::startCompletion(bool requested, const char* trigger)
 {
     completionDueAt_ = -1.0;
     CompletionContext ctx;
-    if (!autocomplete_ || readOnly_ || !client_ || !completionContextAtCursor(ctx))
+    if (!autocomplete_ || readOnly_ || !client_ || !completionContextAtCursor(ctx) || !completesAt(ctx.line, ctx.wordStart))
     {
         closeCompletion();
         return;
