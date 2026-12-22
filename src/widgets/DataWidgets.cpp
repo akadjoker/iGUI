@@ -1,5 +1,6 @@
 #include "DataWidgets.hpp"
 #include "EditText.hpp"
+#include <igui/Syntax.hpp>
 #include "ScrollWidgets.hpp"
 #include "Theme.hpp"
 #include "Utf8.hpp"
@@ -1455,8 +1456,232 @@ TreeGrid::Node* TreeGrid::Node::addChild(const ct::Vector<String>& cellData)
 
 void TreeGrid::Node::setExpanded(bool e)
 {
-    expanded = e;
-    if (owner_) owner_->rebuild();
+    if (!owner_)
+    {
+        expanded = e;
+        return;
+    }
+    if (!owner_->filter_.empty()) filterOpen_ = e ? 1 : -1;
+    owner_->setNodeExpanded(this, e, false);
+}
+
+void TreeGrid::Node::setCell(int col, const String& text)
+{
+    if (col < 0) return;
+    if (col >= static_cast<int>(cells.size())) cells.resize(static_cast<size_t>(col) + 1);
+    if (cells[col] == text) return;
+    cells[col] = text;
+    if (!owner_) return;
+    if (!owner_->filter_.empty()) owner_->flatDirty_ = true;
+    owner_->markDirty();
+}
+
+void TreeGrid::Node::clearChildren(bool lazy)
+{
+    for (auto* c: children)
+    {
+        if (owner_) owner_->forgetSubtree(c);
+        c->owner_ = nullptr;
+        c->clearChildren();
+        delete c;
+    }
+    children.clear();
+    lazyChildren = lazy;
+    if (lazy) expanded = false;
+    if (!owner_) return;
+    owner_->flatDirty_ = true;
+    owner_->markDirty();
+}
+
+void TreeGrid::forgetSubtree(Node* n)
+{
+    for (auto* c: n->children) forgetSubtree(c);
+    if (selectedNode_ == n) selectedNode_ = nullptr;
+    for (size_t i = 0; i < selectedNodes_.size(); ++i)
+        if (selectedNodes_[i] == n)
+        {
+            selectedNodes_.erase(selectedNodes_.begin() + i);
+            break;
+        }
+    if (lastClickNode_ == n) lastClickNode_ = nullptr;
+    if (editNode_ == n)
+    {
+        editing_ = false;
+        editNode_ = nullptr;
+        editCol_ = -1;
+    }
+}
+
+void TreeGrid::setNodeExpanded(Node* n, bool e, bool filteredRow)
+{
+    if (e && n->lazyChildren && n->children.empty())
+    {
+        n->lazyChildren = false;
+        if (childProvider_) childProvider_(n);
+    }
+    if (filteredRow) n->filterOpen_ = e ? 1 : -1;
+    else
+        n->expanded = e;
+    rebuildFlatList();
+    markDirty();
+}
+
+bool TreeGrid::rowOpen(const FlatEntry& e) const
+{
+    return e.filtered ? filterOpen(e.node) : e.node->expanded;
+}
+
+bool TreeGrid::filterOpen(const Node* n) const
+{
+    return n->filterOpen_ != 0 ? n->filterOpen_ > 0 : n->subMatch_;
+}
+
+int TreeGrid::rowOf(const Node* n) const
+{
+    ensureFlatList();
+    for (int i = 0; i < static_cast<int>(flatList_.size()); ++i)
+        if (flatList_[i].node == n) return i;
+    return -1;
+}
+
+int TreeGrid::visibleRowCount() const
+{
+    ensureFlatList();
+    return static_cast<int>(flatList_.size());
+}
+
+TreeGrid::Node* TreeGrid::visibleNode(int row) const
+{
+    ensureFlatList();
+    return row >= 0 && row < static_cast<int>(flatList_.size()) ? flatList_[row].node : nullptr;
+}
+
+bool TreeGrid::rowRect(const Node* node, Rect& out) const
+{
+    const int row = rowOf(node);
+    if (row < 0) return false;
+    ensureColumns();
+    const Rect abs = absoluteRect();
+    out = { abs.x, abs.y + headerHeight_ + static_cast<float>(row) * rowHeight_ - scrollY_, viewW_, rowHeight_ };
+    return true;
+}
+
+void TreeGrid::scrollTo(const Node* node)
+{
+    const int row = rowOf(node);
+    if (row < 0) return;
+    ensureColumns();
+    const float top = static_cast<float>(row) * rowHeight_;
+    if (top < scrollY_) scrollY_ = top;
+    else if (top + rowHeight_ > scrollY_ + viewH_)
+        scrollY_ = top + rowHeight_ - viewH_;
+    markDirty();
+}
+
+void TreeGrid::setKindColor(ValueKind kind, const Color& color)
+{
+    const int k = static_cast<int>(kind);
+    if (k <= 0 || k >= ValueKindCount) return;
+    kindColors_[k] = color;
+    markDirty();
+}
+
+Color TreeGrid::kindColor(ValueKind kind) const
+{
+    using Token = ig::syntax::SyntaxHighlighter::TokenType;
+    const int k = static_cast<int>(kind);
+    if (k <= 0 || k >= ValueKindCount) return Color(0, 0, 0, 0);
+    if (kindColors_[k].a > 0) return kindColors_[k];
+    static const Token tokens[ValueKindCount] = { Token::Default, Token::Number, Token::Number, Token::String, Token::Keyword,
+        Token::Type, Token::Function, Token::Error, Token::Comment };
+    Color c = ig::syntax::SyntaxHighlighter::paletteColor(tokens[k], Theme::instance().isLight());
+    if (kind == ValueKind::Invalid) c.a = 170;
+    return c;
+}
+
+void TreeGrid::pulse(Node* node)
+{
+    if (!node || pulseMs_ == 0) return;
+    node->pulseStart_ = WidgetApp::instance().elapsedMs();
+    node->pulsing_ = true;
+    markDirty();
+}
+
+bool TreeGrid::isPulsing(const Node* node) const
+{
+    return node && node->pulsing_ && WidgetApp::instance().elapsedMs() - node->pulseStart_ < pulseMs_;
+}
+
+namespace
+{
+char lowerAscii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+} // namespace
+
+void TreeGrid::setFilter(const String& text)
+{
+    if (text == filter_) return;
+    filter_ = text;
+    filterLower_.clear();
+    for (size_t i = 0; i < text.size(); ++i) filterLower_ += lowerAscii(text.c_str()[i]);
+    ct::Vector<Node*> stack;
+    for (auto* r: roots_) stack.push_back(r);
+    while (!stack.empty())
+    {
+        Node* n = stack.back();
+        stack.pop_back();
+        n->filterOpen_ = 0;
+        for (auto* c: n->children) stack.push_back(c);
+    }
+    scrollY_ = 0.0f;
+    hoveredRow_ = -1;
+    rebuildFlatList();
+    markDirty();
+}
+
+int TreeGrid::filterMatchCount() const
+{
+    ensureFlatList();
+    return filter_.empty() ? 0 : filterMatches_;
+}
+
+bool TreeGrid::cellMatch(const String& text, size_t& at) const
+{
+    const size_t m = filterLower_.size();
+    const size_t len = text.size();
+    if (m == 0 || m > len) return false;
+    const char* s = text.c_str();
+    const char* f = filterLower_.c_str();
+    for (size_t i = 0; i + m <= len; ++i)
+    {
+        size_t k = 0;
+        while (k < m && lowerAscii(s[i + k]) == f[k]) ++k;
+        if (k == m)
+        {
+            at = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TreeGrid::markMatches(Node* n) const
+{
+    size_t at = 0;
+    n->match_ = false;
+    for (const auto& c: n->cells)
+        if (cellMatch(c, at))
+        {
+            n->match_ = true;
+            break;
+        }
+    if (n->match_) ++filterMatches_;
+    bool sub = false;
+    for (auto* c: n->children) sub = markMatches(c) || sub;
+    n->subMatch_ = sub;
+    return n->match_ || sub;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1466,6 +1691,7 @@ void TreeGrid::Node::setExpanded(bool e)
 TreeGrid::TreeGrid()
 {
     acceptsFocus_ = true;
+    for (auto& c: kindColors_) c = Color(0, 0, 0, 0);
 }
 
 TreeGrid::~TreeGrid()
@@ -1628,16 +1854,22 @@ void TreeGrid::rebuildFlatList() const
 {
     flatDirty_ = false;
     flatList_.clear();
-    for (auto* r: roots_) flattenNode(r, 0);
+    const bool filtered = !filter_.empty();
+    if (filtered)
+    {
+        filterMatches_ = 0;
+        for (auto* r: roots_) markMatches(r);
+    }
+    for (auto* r: roots_) flattenNode(r, 0, filtered);
 }
 
-void TreeGrid::flattenNode(Node* n, int depth) const
+void TreeGrid::flattenNode(Node* n, int depth, bool filtered) const
 {
-    flatList_.push_back({ n, depth });
-    if (n->expanded)
-    {
-        for (auto* c: n->children) flattenNode(c, depth + 1);
-    }
+    if (filtered && !n->match_ && !n->subMatch_) return;
+    flatList_.push_back({ n, depth, filtered });
+    if (!(filtered ? filterOpen(n) : n->expanded)) return;
+    const bool below = filtered && n->subMatch_;
+    for (auto* c: n->children) flattenNode(c, depth + 1, below);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1901,6 +2133,8 @@ void TreeGrid::paint(PaintContext& ctx)
         if (lastVis > totalVis) lastVis = totalVis;
 
         const int memoCols = memos_.cols();
+        const uint32_t now = WidgetApp::instance().elapsedMs();
+        bool anyPulse = false;
         for (int vi = firstVis; vi < lastVis; ++vi)
         {
             auto& entry = flatList_[vi];
@@ -1918,6 +2152,26 @@ void TreeGrid::paint(PaintContext& ctx)
                         static_cast<uint8_t>(std::min(255, t.panelColor.g + 5)),
                         static_cast<uint8_t>(std::min(255, t.panelColor.b + 5)), 255);
                 ctx.fillRect(abs.x, ry, bodyW, rowHeight_);
+            }
+
+            if (node->rowColor.a > 0)
+            {
+                ctx.fill.SetColor(node->rowColor);
+                ctx.fillRect(abs.x, ry, bodyW, rowHeight_);
+            }
+
+            if (node->pulsing_)
+            {
+                const uint32_t elapsed = now - node->pulseStart_;
+                if (elapsed >= pulseMs_) node->pulsing_ = false;
+                else
+                {
+                    Color pc = pulseColor_.a > 0 ? pulseColor_ : t.app.gridPulse;
+                    pc.a = static_cast<uint8_t>(static_cast<float>(pc.a) * (1.0f - static_cast<float>(elapsed) / static_cast<float>(pulseMs_)));
+                    ctx.fill.SetColor(pc);
+                    ctx.fillRect(abs.x, ry, bodyW, rowHeight_);
+                    anyPulse = true;
+                }
             }
 
             if (isSelected(node))
@@ -1954,7 +2208,8 @@ void TreeGrid::paint(PaintContext& ctx)
                     float textX = cx + indent + 14;
                     const float iconS = rowHeight_ - 6;
                     const bool hasIcon = node->iconId != IconId::None;
-                    const bool hasArrow = !node->children.empty();
+                    const bool hasArrow = !node->children.empty() || node->lazyChildren;
+                    paintGroupBars(ctx, node, cx, ry, colW);
 
                     // The expander and the icon come before the text, and a deep node in a narrow
                     // column has them past the right edge of the column (a pixel more for the
@@ -1965,7 +2220,7 @@ void TreeGrid::paint(PaintContext& ctx)
                     if (hasArrow)
                     {
                         ctx.fill.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, 180);
-                        if (node->expanded)
+                        if (rowOpen(entry))
                             ctx.fillTriangle(arrowX, arrowCY - 4, arrowX + 8, arrowCY - 4,
                                     arrowX + 4, arrowCY + 4);
                         else
@@ -2002,11 +2257,9 @@ void TreeGrid::paint(PaintContext& ctx)
                     {
                         if (!node->cells.empty())
                         {
-                            ctx.font.SetColor(
-                                    isSelected(node) ? t.selectionText : t.textColor);
                             const float textLeft = textX + 2;
-                            printCell(ctx, { textLeft, ry, cx + colW - kCellPad - textLeft, rowHeight_ }, node->cells[0], textY,
-                                    asc, memoRow[memoCol], fontId);
+                            printNodeCell(ctx, node, 0, { textLeft, ry, cx + colW - kCellPad - textLeft, rowHeight_ }, node->cells[0],
+                                    textY, asc, memoRow[memoCol], fontId, isSelected(node) ? t.selectionText : t.textColor);
                         }
                     }
                 }
@@ -2026,9 +2279,8 @@ void TreeGrid::paint(PaintContext& ctx)
                     {
                         if (ci < static_cast<int>(node->cells.size()))
                         {
-                            ctx.font.SetColor(isSelected(node) ? t.selectionText : t.app.gridCellDim);
-                            printCell(ctx, { cx + kCellPad, ry, colW - 2.0f * kCellPad, rowHeight_ }, node->cells[ci], textY, asc,
-                                    memoRow[memoCol], fontId);
+                            printNodeCell(ctx, node, ci, { cx + kCellPad, ry, colW - 2.0f * kCellPad, rowHeight_ }, node->cells[ci], textY,
+                                    asc, memoRow[memoCol], fontId, isSelected(node) ? t.selectionText : t.app.gridCellDim);
                         }
                     }
                 }
@@ -2041,6 +2293,7 @@ void TreeGrid::paint(PaintContext& ctx)
             ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, 30);
             ctx.drawLine(abs.x, ry + rowHeight_, abs.x + bodyW, ry + rowHeight_);
         }
+        if (anyPulse) WidgetApp::instance().requestFrameIn(1.0f / 60.0f);
     }
     ctx.popClip();
 
@@ -2078,6 +2331,44 @@ void TreeGrid::paint(PaintContext& ctx)
 
     ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, t.borderColor.a);
     ctx.lineRect(abs.x, abs.y, abs.w, abs.h);
+}
+
+void TreeGrid::paintGroupBars(PaintContext& ctx, Node* node, float cx, float ry, float colW)
+{
+    for (const Node* p = node; p; p = p->parent)
+    {
+        if (p->groupColor.a == 0) continue;
+        const float x = cx + static_cast<float>(p->depth) * indentWidth_;
+        if (x + 2.0f > cx + colW) continue;
+        ctx.fill.SetColor(p->groupColor);
+        ctx.fillRect(x, ry, 2.0f, rowHeight_);
+    }
+}
+
+void TreeGrid::paintMatch(PaintContext& ctx, const String& text, float x, float ry, float right)
+{
+    size_t at = 0;
+    if (filter_.empty() || !cellMatch(text, at)) return;
+    const float x0 = x + (at > 0 ? ctx.font.GetTextWidth(text.substr(0, at).c_str()) : 0.0f);
+    if (x0 >= right) return;
+    float w = ctx.font.GetTextWidth(text.substr(at, filterLower_.size()).c_str());
+    if (x0 + w > right) w = right - x0;
+    ctx.fill.SetColor(Theme::instance().app.gridFilterMatch);
+    ctx.fillRect(x0, ry + 3.0f, w, rowHeight_ - 6.0f);
+}
+
+void TreeGrid::printNodeCell(PaintContext& ctx, const Node* node, int col, const Rect& bounds, const String& text, float y, float asc,
+        ElideMemo& memo, uint32_t fontId, const Color& base)
+{
+    Color c = base;
+    if (col == valueColumn_ && node->valueKind != ValueKind::None) c = kindColor(node->valueKind);
+    else if (node->textColor.a > 0 && !isSelected(const_cast<Node*>(node)))
+        c = node->textColor;
+    if (node->dimmed) c.a = static_cast<uint8_t>(c.a / 2);
+    paintMatch(ctx, text, bounds.x, bounds.y, bounds.x + bounds.w);
+    ctx.font.SetColor(c);
+    printCell(ctx, bounds, text, y, asc, memo, fontId);
+    if (node->bold) printCell(ctx, { bounds.x + 0.6f, bounds.y, bounds.w, bounds.h }, text, y, asc, memo, fontId);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2163,12 +2454,26 @@ void TreeGrid::onMousePress(MouseEvent& e)
 
     float arrowAreaEnd = dep * indentWidth_ + 14;
     int col = hitColumn(localX);
-    if (col == 0 && (localX + scrollX_) < arrowAreaEnd && !node->children.empty())
+    if (e.button == 1)
     {
-        node->expanded = !node->expanded;
-        rebuildFlatList();
+        const uint32_t seen = WidgetApp::instance().deletions();
+        const bool changed = selectedNode_ != node;
+        selectedNode_ = node;
+        selectedNodes_ = { node };
         markDirty();
-        if (node->expanded) nodeExpanded.emit(node); // (last: a handler may take the grid out of the tree)
+        if (changed)
+        {
+            selectionChanged.emit(node);
+            if (WidgetApp::instance().hasGone(this, seen)) return;
+        }
+        contextRequested.emit(node, col, e.x, e.y);
+        return;
+    }
+    if (col == 0 && (localX + scrollX_) < arrowAreaEnd && (!node->children.empty() || node->lazyChildren))
+    {
+        const bool open = !rowOpen(flatList_[visIdx]);
+        setNodeExpanded(node, open, flatList_[visIdx].filtered);
+        if (open) nodeExpanded.emit(node); // (last: a handler may take the grid out of the tree)
         else
             nodeCollapsed.emit(node);
         return;
@@ -2256,11 +2561,50 @@ void TreeGrid::onMouseMove(MouseEvent& e)
     float localY = e.y - abs.y;
     int visIdx = hitRow(localY);
     if (e.x - abs.x >= viewW_) visIdx = -1; // over the vertical bar: no row
+    hoverX_ = e.x - abs.x + scrollX_;
     if (visIdx != hoveredRow_)
     {
         hoveredRow_ = visIdx;
         markDirty();
     }
+    const Node* tipNode = visIdx >= 0 ? flatList_[visIdx].node : nullptr;
+    if (tipNode && !tipNode->tooltip.empty())
+    {
+        if (tipNode->tooltip != tooltip()) setTooltip(tipNode->tooltip);
+    }
+    else if (!tooltip().empty())
+        setTooltip("");
+}
+
+void TreeGrid::onMouseLeave()
+{
+    if (hoveredRow_ >= 0)
+    {
+        hoveredRow_ = -1;
+        markDirty();
+    }
+    Widget::onMouseLeave();
+    if (!tooltip().empty()) setTooltip("");
+}
+
+bool TreeGrid::isDragSource() const
+{
+    if (!dragPayload_ || editing_ || resizeCol_ >= 0 || hScrollDrag_ || vScrollDrag_) return false;
+    ensureFlatList();
+    if (hoveredRow_ < 0 || hoveredRow_ >= static_cast<int>(flatList_.size())) return false;
+    const FlatEntry& fe = flatList_[hoveredRow_];
+    if ((!fe.node->children.empty() || fe.node->lazyChildren) && hoverX_ < fe.depth * indentWidth_ + 14.0f) return false;
+    DragPayload probe;
+    return dragPayload_(fe.node, probe);
+}
+
+DragPayload TreeGrid::onDragBegin()
+{
+    DragPayload payload;
+    ensureFlatList();
+    if (dragPayload_ && hoveredRow_ >= 0 && hoveredRow_ < static_cast<int>(flatList_.size()))
+        dragPayload_(flatList_[hoveredRow_].node, payload);
+    return payload;
 }
 
 void TreeGrid::onMouseScroll(MouseEvent& e)
@@ -2379,14 +2723,13 @@ void TreeGrid::onKeyPress(KeyEvent& e)
             markDirty();
             selectionChanged.emit(selectedNode_); // (last: a handler may take the grid out of the tree)
         }
-        else if (e.key == ig::retained::Key::Left && selectedNode_)
+        else if (e.key == ig::retained::Key::Left && selectedNode_ && curIdx >= 0)
         {
             e.consumed = true;
             markDirty();
-            if (selectedNode_->expanded && !selectedNode_->children.empty())
+            if (rowOpen(flatList_[curIdx]) && (!selectedNode_->children.empty() || selectedNode_->lazyChildren))
             {
-                selectedNode_->expanded = false;
-                rebuildFlatList();
+                setNodeExpanded(selectedNode_, false, flatList_[curIdx].filtered);
                 nodeCollapsed.emit(selectedNode_);
             }
             else if (selectedNode_->parent)
@@ -2396,19 +2739,18 @@ void TreeGrid::onKeyPress(KeyEvent& e)
                 selectionChanged.emit(selectedNode_);
             }
         }
-        else if (e.key == ig::retained::Key::Right && selectedNode_)
+        else if (e.key == ig::retained::Key::Right && selectedNode_ && curIdx >= 0)
         {
             e.consumed = true;
             markDirty();
-            if (!selectedNode_->expanded && !selectedNode_->children.empty())
+            if (!rowOpen(flatList_[curIdx]) && (!selectedNode_->children.empty() || selectedNode_->lazyChildren))
             {
-                selectedNode_->expanded = true;
-                rebuildFlatList();
+                setNodeExpanded(selectedNode_, true, flatList_[curIdx].filtered);
                 nodeExpanded.emit(selectedNode_);
             }
-            else if (!selectedNode_->children.empty())
+            else if (curIdx + 1 < static_cast<int>(flatList_.size()) && flatList_[curIdx + 1].depth > flatList_[curIdx].depth)
             {
-                selectedNode_ = selectedNode_->children[0];
+                selectedNode_ = flatList_[curIdx + 1].node;
                 selectedNodes_ = { selectedNode_ };
                 selectionChanged.emit(selectedNode_);
             }

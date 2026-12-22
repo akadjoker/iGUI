@@ -338,6 +338,22 @@ class TreeGrid : public Widget, public LineClipTarget
 public:
     IG_WIDGET_CLASS(TreeGrid, Widget);
 
+    /// @brief What the text of the value column of a node is: its colour is the one the code editor gives the same kind of
+    ///        token (SyntaxHighlighter::paletteColor, dark or light by the theme), unless setKindColor changed it.
+    enum class ValueKind : uint8_t
+    {
+        None,    ///< the column's own colour
+        Integer, ///< Number
+        Float,   ///< Number
+        String,  ///< String
+        Bool,    ///< Keyword
+        Enum,    ///< Type
+        Time,    ///< Function
+        Invalid, ///< Error, faded: null, NaN, infinity
+        Bytes,   ///< Comment: bytes and arrays shown as a summary
+    };
+    static constexpr int ValueKindCount = 9;
+
     struct Node
     {
         ct::Vector<String> cells;
@@ -350,11 +366,41 @@ public:
         IconId iconId = IconId::None;
         /// Tint of the icon: alpha 0 (the default) follows the theme's iconColor, so a sprite icon recolours with the theme; a colour wins.
         Color iconColor = Color(0, 0, 0, 0);
+        /// A bar at the left of the node's row and of every row under it, at the node's indent (alpha 0: none).
+        Color groupColor = Color(0, 0, 0, 0);
+        /// The background of the row, under the selection (alpha 0: none).
+        Color rowColor = Color(0, 0, 0, 0);
+        /// The text of the cells, but a value cell with a kind keeps the kind's colour (alpha 0: the grid's).
+        Color textColor = Color(0, 0, 0, 0);
+        bool bold = false;
+        /// The text at half its alpha (a zero, a default).
+        bool dimmed = false;
+        ValueKind valueKind = ValueKind::None;
+        /// The node has children that are not made yet: it shows an arrow, and the first time it is expanded the grid's child
+        /// provider (setChildProvider) makes them.
+        bool lazyChildren = false;
+        /// Shown when the pointer rests on the row (empty: none).
+        String tooltip;
+        /// The application's own: which part of its data the node shows.
+        uint64_t tag = 0;
 
         /// @brief Add a child node with cell data.
         Node* addChild(const ct::Vector<String>& cellData);
-        /// @brief Set whether this node is expanded or collapsed.
+        /// @brief Set whether this node is expanded or collapsed; expanding a lazy node makes its children.
         void setExpanded(bool e);
+        /// @brief Change the text of a cell in place (the row, its expansion and the selection stay).
+        void setCell(int col, const String& text);
+        /// @brief Delete the children; the node keeps its row. With @p lazy the node closes and keeps its arrow; the next expand makes them again.
+        ///        A selected node among them is no longer selected (no signal).
+        void clearChildren(bool lazy = false);
+
+    private:
+        friend class TreeGrid;
+        uint32_t pulseStart_ = 0;
+        bool pulsing_ = false;
+        bool match_ = false;
+        bool subMatch_ = false;
+        int8_t filterOpen_ = 0;
     };
 
     TreeGrid();
@@ -452,6 +498,82 @@ public:
         indentWidth_ = w;
     }
 
+    /// @brief Called the first time a node with lazyChildren is expanded, to add its children (Node::addChild). Without
+    ///        one a lazy node expands to nothing.
+    void setChildProvider(ct::Function<void(Node*)> provider)
+    {
+        childProvider_ = std::move(provider);
+    }
+
+    // ── Values ────────────────────────────────────────────────────────────
+    /// @brief The column whose text takes the colour of the node's valueKind (-1, the default: none).
+    void setValueColumn(int col)
+    {
+        valueColumn_ = col;
+        markDirty();
+    }
+    int valueColumn() const
+    {
+        return valueColumn_;
+    }
+    /// @brief The colour of a kind, in place of the editor's (alpha 0: back to the editor's).
+    void setKindColor(ValueKind kind, const Color& color);
+    /// @brief The colour a kind is drawn with now: setKindColor's, else the editor's for the theme.
+    Color kindColor(ValueKind kind) const;
+
+    // ── Change pulse ──────────────────────────────────────────────────────
+    /// @brief How long a pulse lasts and its colour at the start (alpha 0, the default: the theme's gridPulse). It fades
+    ///        to nothing in that time.
+    void setPulse(uint32_t durationMs, const Color& color = Color(0, 0, 0, 0))
+    {
+        pulseMs_ = durationMs;
+        pulseColor_ = color;
+    }
+    /// @brief Light the row of @p node and let it fade: a value that changed.
+    void pulse(Node* node);
+    /// @brief Whether the row of @p node is still fading.
+    bool isPulsing(const Node* node) const;
+
+    // ── Filter ────────────────────────────────────────────────────────────
+    /// @brief Show only the nodes whose cells hold @p text (ASCII case ignored) and the nodes above them, which open; a
+    ///        branch without a match is hidden, and a match's own children are closed until the user opens it. The text
+    ///        found is marked. The children of a lazy node that are not made yet are not searched. Empty: no filter.
+    void setFilter(const String& text);
+    const String& filter() const
+    {
+        return filter_;
+    }
+    /// @brief The nodes whose own cells hold the filter text.
+    int filterMatchCount() const;
+
+    // ── Rows ──────────────────────────────────────────────────────────────
+    /// @brief The row height (24 by default).
+    void setRowHeight(float h)
+    {
+        rowHeight_ = h > 4.0f ? h : 4.0f;
+        invalidateColumns();
+        markDirty();
+    }
+    float rowHeight() const
+    {
+        return rowHeight_;
+    }
+    /// @brief The nodes shown, top to bottom, as rows (after the filter and the expansion).
+    int visibleRowCount() const;
+    /// @brief The node of a shown row, nullptr out of range.
+    Node* visibleNode(int row) const;
+    /// @brief Window-space rectangle of the row of @p node, false when it is not shown.
+    bool rowRect(const Node* node, Rect& out) const;
+    /// @brief Scroll so the row of @p node is in sight.
+    void scrollTo(const Node* node);
+
+    /// @brief Let a row be dragged out to another widget: @p make fills the payload for the node and says whether it can be
+    ///        dragged. Unset (the default): no drag.
+    void setDragPayload(ct::Function<bool(Node*, DragPayload&)> make)
+    {
+        dragPayload_ = std::move(make);
+    }
+
     // ── Signals ───────────────────────────────────────────────────────────
     /// @brief Emitted when node selection changes.
     Signal<Node*> selectionChanged;
@@ -468,6 +590,8 @@ public:
     ///        does not change when the rows are sorted or expanded); the column is the one clicked, 0 for Enter. The handler
     ///        may take the grid out of the tree.
     Signal<Node*, int> nodeActivated; // node, col
+    /// @brief Emitted on a right press on a row (selected first): the node, the column, and the window-space point for a menu.
+    Signal<Node*, int, float, float> contextRequested;
 
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
@@ -477,7 +601,10 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    void onMouseLeave() override;
     bool wantsTextInput() const override { return editing_; }
+    bool isDragSource() const override;
+    DragPayload onDragBegin() override;
 
 private:
     struct Column
@@ -493,10 +620,22 @@ private:
     {
         Node* node;
         int depth;
+        bool filtered = false;
     };
 
     void rebuildFlatList() const;
-    void flattenNode(Node* n, int depth) const;
+    void flattenNode(Node* n, int depth, bool filtered) const;
+    bool rowOpen(const FlatEntry& e) const;
+    int rowOf(const Node* n) const;
+    void setNodeExpanded(Node* n, bool e, bool filteredRow);
+    bool markMatches(Node* n) const;
+    bool cellMatch(const String& text, size_t& at) const;
+    bool filterOpen(const Node* n) const;
+    void forgetSubtree(Node* n);
+    void paintGroupBars(PaintContext& ctx, Node* node, float cx, float ry, float colW);
+    void paintMatch(PaintContext& ctx, const String& text, float x, float ry, float right);
+    void printNodeCell(PaintContext& ctx, const Node* node, int col, const Rect& bounds, const String& text, float y, float asc,
+            ElideMemo& memo, uint32_t fontId, const Color& base);
     void ensureFlatList() const
     {
         if (flatDirty_) rebuildFlatList();
@@ -538,6 +677,17 @@ private:
     mutable bool colDirty_ = true;
     mutable ct::Vector<FlatEntry> flatList_;
     mutable bool flatDirty_ = true; // a node was added: the flat list is rebuilt before it is read
+    mutable bool filterDirty_ = false;
+    mutable int filterMatches_ = 0;
+    String filter_;
+    String filterLower_;
+    ct::Function<void(Node*)> childProvider_;
+    ct::Function<bool(Node*, DragPayload&)> dragPayload_;
+    int valueColumn_ = -1;
+    Color kindColors_[ValueKindCount];
+    uint32_t pulseMs_ = 600;
+    Color pulseColor_ = Color(0, 0, 0, 0);
+    float hoverX_ = 0.f;
 
     Node* selectedNode_ = nullptr;
     ct::Vector<Node*> selectedNodes_;

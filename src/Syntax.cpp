@@ -50,8 +50,30 @@ Color SyntaxHighlighter::colorFor(TokenType type) const
     return colors_[0];
 }
 
-Color SyntaxHighlighter::colorFor(TokenType type, bool lightBackground) const
+SyntaxHighlighter::SyntaxHighlighter()
 {
+    for (int i = 0; i < TokenTypeCount; ++i) colors_[i] = paletteColor(static_cast<TokenType>(i), false);
+}
+
+Color SyntaxHighlighter::paletteColor(TokenType type, bool lightBackground)
+{
+    static const Color dark[TokenTypeCount] = {
+        { 220, 220, 220, 255 }, // Default      — light gray
+        { 198, 120, 221, 255 }, // Keyword       — purple
+        { 86, 182, 194, 255 },  // Type          — cyan
+        { 152, 195, 121, 255 }, // String        — green
+        { 209, 154, 102, 255 }, // Number        — orange
+        { 106, 115, 125, 255 }, // Comment       — dim gray
+        { 224, 108, 97, 255 },  // Preprocessor  — red
+        { 220, 220, 170, 255 }, // Operator      — yellow-ish
+        { 97, 175, 239, 255 },  // Function      — blue
+        { 209, 154, 102, 255 }, // Constant      — orange (like numbers)
+        { 152, 195, 121, 255 }, // Attribute     — green (like strings)
+        { 220, 220, 220, 255 }, // Bracket       — same as default
+        { 255, 210, 80, 255 },  // MatchedBracket — bright yellow
+        { 244, 71, 71, 255 },   // Error         — bright red
+        { 120, 150, 140, 255 }, // CommentTag    — muted teal, softer than code
+    };
     // for a white background (WCAG contrast 4.5 or more against it)
     static const Color light[TokenTypeCount] = {
         { 30, 30, 30, 255 },   // Default
@@ -70,8 +92,15 @@ Color SyntaxHighlighter::colorFor(TokenType type, bool lightBackground) const
         { 190, 20, 20, 255 },  // Error
         { 60, 110, 100, 255 }, // CommentTag
     };
+    int idx = static_cast<int>(type);
+    if (idx < 0 || idx >= TokenTypeCount) idx = 0;
+    return lightBackground ? light[idx] : dark[idx];
+}
+
+Color SyntaxHighlighter::colorFor(TokenType type, bool lightBackground) const
+{
     const int idx = static_cast<int>(type);
-    if (lightBackground && idx >= 0 && idx < TokenTypeCount && !(customColors_ & (1u << idx))) return light[idx];
+    if (lightBackground && idx >= 0 && idx < TokenTypeCount && !(customColors_ & (1u << idx))) return paletteColor(type, true);
     return colorFor(type);
 }
 
