@@ -1205,7 +1205,8 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
 
     // Only the blocks that reach the lines on screen draw anything
     const int firstLine = lineAtVisualRow(std::max(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    if (lastLine < 0) lastLine = lineCount() - 1;
 
     // The innermost block the cursor is in draws its line stronger.
     int active = -1;

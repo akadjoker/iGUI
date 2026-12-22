@@ -1619,8 +1619,9 @@ void CodeEditor::paintDiagnostics(PaintContext& ctx, const Rect& abs)
     const float lh = lineHeight();
     if (lh <= 0.0f) return;
     const int first = lineAtVisualRow(imax(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int last = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
     const int lc = lineCount();
+    int last = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    if (last < 0) last = lc - 1; // the end of the text is in view
     const float textX = abs.x + gutterW_ + t.textEditPadding - scrollX_;
     // The gutter icons, the most severe of each line, drawn after the text clip.
     struct Icon
