@@ -400,5 +400,111 @@ private:
     void paintScale3D(PaintContext& ctx);
 };
 
+// ═════════════════════════════════════════════════════════════════════════════
+//  ViewCube — the orientation of a 3D view, and a way to turn it
+//
+//  A cube with the axis balls round it (X red, Y green, Z blue; the negative
+//  ones hollow), drawn as the camera sees the world. Z is up. The view is
+//  yaw (degrees about Z, 0 = the eye on +X) and pitch (degrees above the
+//  XY plane, -90..90), the direction from the target to the eye.
+//
+//  Clicking a face, an edge or a corner of the cube, or an axis ball, turns
+//  the view to look from there; clicking the view it already shows turns it
+//  to the opposite side. Dragging orbits. viewChanged carries every new view,
+//  also each step of the turn; the application moves its camera with it.
+// ═════════════════════════════════════════════════════════════════════════════
+
+class ViewCube : public Widget
+{
+public:
+    IG_WIDGET_CLASS(ViewCube, Widget);
+
+    enum class Face
+    {
+        PosX,
+        NegX,
+        PosY,
+        NegY,
+        PosZ,
+        NegZ
+    };
+
+    ViewCube();
+
+    /// @brief Show a view at once (the camera moved by the application); stops a turn, emits nothing.
+    void setView(float yawDeg, float pitchDeg);
+    /// @brief Turn to a view over animationMs, emitting viewChanged at each step.
+    void animateTo(float yawDeg, float pitchDeg);
+    /// @brief Turn to look from a direction (target to eye, need not be unit). Straight up or down keeps the yaw.
+    void lookFrom(float x, float y, float z);
+    float yaw() const
+    {
+        return yaw_;
+    }
+    float pitch() const
+    {
+        return pitch_;
+    }
+    bool animating() const
+    {
+        return animating_;
+    }
+    /// @brief The text on a face (default Right, Left, Back, Front, Top, Bottom for +X, -X, +Y, -Y, +Z, -Z).
+    void setFaceLabel(Face face, const char* text);
+    /// @brief The duration of a turn (default 220 ms; 0: at once).
+    void setAnimationMs(float ms)
+    {
+        animMs_ = ms;
+    }
+    /// @brief Degrees of orbit per pixel dragged (default 0.5).
+    void setOrbitSpeed(float degPerPixel)
+    {
+        orbitSpeed_ = degPerPixel;
+    }
+    /// @brief Whether the axis balls are drawn and clickable (default true).
+    void setAxesVisible(bool v)
+    {
+        axesVisible_ = v;
+        markDirty();
+    }
+
+    /// @brief The view, yaw and pitch in degrees.
+    Signal<float, float> viewChanged;
+
+    /// @brief What the point (window coordinates) would look from if clicked: false outside every part.
+    bool directionAt(float x, float y, int& dx, int& dy, int& dz) const;
+
+    void paint(PaintContext& ctx) override;
+    void onMousePress(MouseEvent& e) override;
+    void onMouseMove(MouseEvent& e) override;
+    void onMouseRelease(MouseEvent& e) override;
+    void onMouseLeave() override;
+
+private:
+    struct Basis
+    {
+        Vec3f right, up, eye;
+    };
+    Basis basis() const;
+    void project(const Basis& b, const Vec3f& p, float cx, float cy, float s, float& x, float& y) const;
+    void step();
+    void emitView();
+
+    float yaw_ = 30.0f;
+    float pitch_ = 25.0f;
+    float fromYaw_ = 0, fromPitch_ = 0, toYaw_ = 0, toPitch_ = 0;
+    float animStart_ = 0;
+    float animMs_ = 220.0f;
+    float orbitSpeed_ = 0.5f;
+    bool animating_ = false;
+    bool axesVisible_ = true;
+    bool pressed_ = false;
+    bool dragged_ = false;
+    float pressX_ = 0, pressY_ = 0, lastX_ = 0, lastY_ = 0;
+    int hover_[3] = { 0, 0, 0 };
+    bool hovering_ = false;
+    ct::String labels_[6];
+};
+
 } // namespace retained
 } // namespace ig

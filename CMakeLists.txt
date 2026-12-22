@@ -492,6 +492,11 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_include_directories(igui_retained_treegrid_rows_tests PRIVATE adapters/zen/include)
         target_link_libraries(igui_retained_treegrid_rows_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_treegrid_rows COMMAND igui_retained_treegrid_rows_tests)
+        add_executable(igui_retained_viewcube_tests tests/test_retained_viewcube.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_retained_viewcube_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_retained_viewcube_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_retained_viewcube_tests PRIVATE igui_widgets)
+        add_test(NAME igui_retained_viewcube COMMAND igui_retained_viewcube_tests)
         # Where widgets put their text: a long text stays in its own rectangle and does not run over the
         # part next to it (pixels of the software rasteriser).
         add_executable(igui_retained_textbounds_tests tests/test_retained_textbounds.cpp adapters/zen/SoftRaster.cpp)

@@ -1258,3 +1258,420 @@ void Gizmo3D::paintScale3D(PaintContext& ctx)
     ctx.fill.SetColor(cc.r, cc.g, cc.b, 200);
     ctx.fillCircle(center.x, center.y, 6.0f);
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  ViewCube
+// ═════════════════════════════════════════════════════════════════════════════
+
+namespace ig
+{
+namespace retained
+{
+
+namespace
+{
+
+const float kCubeHalf = 0.5f;
+const float kBallDistance = 1.0f;
+const float kBallRadius = 0.17f;
+const float kNegBallRadius = 0.12f;
+const float kExtent = kBallDistance + kBallRadius + 0.03f;
+const float kDegToRad = 3.14159265358979f / 180.0f;
+const float kRadToDeg = 180.0f / 3.14159265358979f;
+
+const Color kAxisColors[3] = { Color(230, 75, 85, 255), Color(125, 195, 60, 255), Color(70, 135, 240, 255) };
+const char* const kAxisNames[3] = { "X", "Y", "Z" };
+
+float dot3(const Vec3f& a, const Vec3f& b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+float component(const Vec3f& v, int axis)
+{
+    return axis == 0 ? v.x : axis == 1 ? v.y : v.z;
+}
+
+Vec3f unit(int axis, float sign)
+{
+    return Vec3f(axis == 0 ? sign : 0.0f, axis == 1 ? sign : 0.0f, axis == 2 ? sign : 0.0f);
+}
+
+float wrapDegrees(float a)
+{
+    while (a > 180.0f) a -= 360.0f;
+    while (a <= -180.0f) a += 360.0f;
+    return a;
+}
+
+int band(float t)
+{
+    return t < 0.25f ? -1 : t > 0.75f ? 1 : 0;
+}
+
+void bandRange(int b, float& lo, float& hi)
+{
+    lo = b < 0 ? 0.0f : b == 0 ? 0.25f : 0.75f;
+    hi = b < 0 ? 0.25f : b == 0 ? 0.75f : 1.0f;
+}
+
+Color shade(const Color& c, float k)
+{
+    auto ch = [k](uint8_t v) { return static_cast<uint8_t>(clamp(static_cast<float>(v) * k, 0.0f, 255.0f)); };
+    return Color(ch(c.r), ch(c.g), ch(c.b), c.a);
+}
+
+} // namespace
+
+ViewCube::ViewCube()
+{
+    setSize(96, 96);
+    const char* names[6] = { "Right", "Left", "Back", "Front", "Top", "Bottom" };
+    for (int i = 0; i < 6; ++i) labels_[i] = names[i];
+}
+
+void ViewCube::setFaceLabel(Face face, const char* text)
+{
+    labels_[static_cast<int>(face)] = text ? text : "";
+    markDirty();
+}
+
+ViewCube::Basis ViewCube::basis() const
+{
+    const float y = yaw_ * kDegToRad;
+    const float p = pitch_ * kDegToRad;
+    Basis b;
+    b.eye = Vec3f(cosf(p) * cosf(y), cosf(p) * sinf(y), sinf(p));
+    b.right = Vec3f(-sinf(y), cosf(y), 0.0f);
+    b.up = Vec3f(b.right.y * -b.eye.z - b.right.z * -b.eye.y, b.right.z * -b.eye.x - b.right.x * -b.eye.z,
+            b.right.x * -b.eye.y - b.right.y * -b.eye.x);
+    return b;
+}
+
+void ViewCube::project(const Basis& b, const Vec3f& p, float cx, float cy, float s, float& x, float& y) const
+{
+    x = cx + dot3(p, b.right) * s;
+    y = cy - dot3(p, b.up) * s;
+}
+
+void ViewCube::setView(float yawDeg, float pitchDeg)
+{
+    animating_ = false;
+    yaw_ = wrapDegrees(yawDeg);
+    pitch_ = clamp(pitchDeg, -90.0f, 90.0f);
+    markDirty();
+}
+
+void ViewCube::emitView()
+{
+    viewChanged.emit(yaw_, pitch_);
+}
+
+void ViewCube::animateTo(float yawDeg, float pitchDeg)
+{
+    toPitch_ = clamp(pitchDeg, -90.0f, 90.0f);
+    toYaw_ = yaw_ + wrapDegrees(yawDeg - yaw_);
+    fromYaw_ = yaw_;
+    fromPitch_ = pitch_;
+    if (animMs_ <= 0.0f)
+    {
+        animating_ = false;
+        yaw_ = wrapDegrees(toYaw_);
+        pitch_ = toPitch_;
+        markDirty();
+        emitView();
+        return;
+    }
+    animStart_ = WidgetApp::instance().elapsedMs();
+    animating_ = true;
+    markDirty();
+    WidgetApp::instance().requestFrameIn(1.0f / 60.0f);
+}
+
+void ViewCube::lookFrom(float x, float y, float z)
+{
+    const float len = sqrtf(x * x + y * y + z * z);
+    if (len < 1e-6f) return;
+    x /= len;
+    y /= len;
+    z /= len;
+    const float pitch = asinf(clamp(z, -1.0f, 1.0f)) * kRadToDeg;
+    const float horizontal = sqrtf(x * x + y * y);
+    const float yaw = horizontal < 1e-4f ? yaw_ : atan2f(y, x) * kRadToDeg;
+    animateTo(yaw, pitch);
+}
+
+void ViewCube::step()
+{
+    if (!animating_) return;
+    const float t = (WidgetApp::instance().elapsedMs() - animStart_) / animMs_;
+    if (t >= 1.0f)
+    {
+        animating_ = false;
+        yaw_ = wrapDegrees(toYaw_);
+        pitch_ = toPitch_;
+    }
+    else
+    {
+        const float k = t <= 0.0f ? 0.0f : t * t * (3.0f - 2.0f * t);
+        yaw_ = wrapDegrees(fromYaw_ + (toYaw_ - fromYaw_) * k);
+        pitch_ = fromPitch_ + (toPitch_ - fromPitch_) * k;
+        WidgetApp::instance().requestFrameIn(1.0f / 60.0f);
+    }
+    markDirty();
+    emitView();
+}
+
+bool ViewCube::directionAt(float px, float py, int& dx, int& dy, int& dz) const
+{
+    const Rect r = absoluteRect();
+    const float cx = r.x + r.w * 0.5f;
+    const float cy = r.y + r.h * 0.5f;
+    const float side = r.w < r.h ? r.w : r.h;
+    if (side <= 1.0f) return false;
+    const float s = side * 0.5f / kExtent;
+    const Basis b = basis();
+    int d[3] = { 0, 0, 0 };
+    auto ballHit = [&](bool front) -> bool
+    {
+        if (!axesVisible_) return false;
+        for (int axis = 0; axis < 3; ++axis)
+            for (int k = 0; k < 2; ++k)
+            {
+                const float sign = k == 0 ? 1.0f : -1.0f;
+                const Vec3f n = unit(axis, sign);
+                if ((dot3(n, b.eye) >= 0.0f) != front) continue;
+                float x, y;
+                project(b, n * kBallDistance, cx, cy, s, x, y);
+                const float rad = (k == 0 ? kBallRadius : kNegBallRadius) * s + 1.0f;
+                if ((px - x) * (px - x) + (py - y) * (py - y) <= rad * rad)
+                {
+                    d[axis] = static_cast<int>(sign);
+                    return true;
+                }
+            }
+        return false;
+    };
+    bool hit = ballHit(true);
+    for (int f = 0; f < 6 && !hit; ++f)
+    {
+        const int axis = f / 2;
+        const float sign = f % 2 == 0 ? 1.0f : -1.0f;
+        const Vec3f n = unit(axis, sign);
+        if (dot3(n, b.eye) <= 1e-3f) continue;
+        const int a = (axis + 1) % 3;
+        const int c = (axis + 2) % 3;
+        const Vec3f base = n * kCubeHalf - unit(a, kCubeHalf) - unit(c, kCubeHalf);
+        float x0, y0, xu, yu, xv, yv;
+        project(b, base, cx, cy, s, x0, y0);
+        project(b, base + unit(a, 2.0f * kCubeHalf), cx, cy, s, xu, yu);
+        project(b, base + unit(c, 2.0f * kCubeHalf), cx, cy, s, xv, yv);
+        const float ux = xu - x0, uy = yu - y0, vx = xv - x0, vy = yv - y0;
+        const float det = ux * vy - uy * vx;
+        if (fabsf(det) < 1e-4f) continue;
+        const float qx = px - x0, qy = py - y0;
+        const float u = (qx * vy - qy * vx) / det;
+        const float v = (ux * qy - uy * qx) / det;
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
+        d[axis] = static_cast<int>(sign);
+        d[a] = band(u);
+        d[c] = band(v);
+        hit = true;
+    }
+    if (!hit) hit = ballHit(false);
+    if (!hit) return false;
+    dx = d[0];
+    dy = d[1];
+    dz = d[2];
+    return true;
+}
+
+void ViewCube::paint(PaintContext& ctx)
+{
+    if (!visible_) return;
+    step();
+    const Rect r = absoluteRect();
+    const float side = r.w < r.h ? r.w : r.h;
+    if (side <= 1.0f) return;
+    const Theme& theme = Theme::instance();
+    const bool light = theme.isLight();
+    const float cx = r.x + r.w * 0.5f;
+    const float cy = r.y + r.h * 0.5f;
+    const float s = side * 0.5f / kExtent;
+    const Basis b = basis();
+
+    if (hovering_ || pressed_)
+    {
+        ctx.fill.SetColor(light ? Color(0, 0, 0, 16) : Color(255, 255, 255, 20));
+        ctx.fillCircle(cx, cy, side * 0.5f);
+    }
+
+    auto paintBalls = [&](bool front)
+    {
+        if (!axesVisible_) return;
+        for (int axis = 0; axis < 3; ++axis)
+            for (int k = 0; k < 2; ++k)
+            {
+                const float sign = k == 0 ? 1.0f : -1.0f;
+                const Vec3f n = unit(axis, sign);
+                if ((dot3(n, b.eye) >= 0.0f) != front) continue;
+                float x, y;
+                project(b, n * kBallDistance, cx, cy, s, x, y);
+                const bool hot = hovering_ && hover_[axis] == static_cast<int>(sign) &&
+                    hover_[(axis + 1) % 3] == 0 && hover_[(axis + 2) % 3] == 0;
+                const Color c = hot ? shade(kAxisColors[axis], 1.25f) : kAxisColors[axis];
+                if (k == 0)
+                {
+                    ctx.fill.SetColor(c);
+                    ctx.fillCircle(x, y, kBallRadius * s);
+                    ctx.font.SetFontSize(clamp(kBallRadius * s * 1.3f, 7.0f, 13.0f));
+                    ctx.font.SetBatch(&ctx.text);
+                    ctx.font.SetColor(Color(20, 20, 24, 255));
+                    const float tw = ctx.font.GetTextWidth(kAxisNames[axis]);
+                    ctx.font.Print(kAxisNames[axis], x - tw * 0.5f,
+                            y + ctx.font.GetAscender() * 0.38f);
+                }
+                else
+                {
+                    ctx.fill.SetColor(c.r, c.g, c.b, hot ? 200 : 90);
+                    ctx.fillCircle(x, y, kNegBallRadius * s);
+                    ctx.line.SetColor(c);
+                    ctx.lineCircle(x, y, kNegBallRadius * s);
+                }
+            }
+    };
+
+    paintBalls(false);
+
+    const Color faceBase = light ? Color(232, 234, 240, 240) : theme.buttonNormal;
+    const Color hotColor = theme.dialogBtnPrimary;
+    for (int f = 0; f < 6; ++f)
+    {
+        const int axis = f / 2;
+        const float sign = f % 2 == 0 ? 1.0f : -1.0f;
+        const Vec3f n = unit(axis, sign);
+        const float facing = dot3(n, b.eye);
+        if (facing <= 1e-3f) continue;
+        const int a = (axis + 1) % 3;
+        const int c = (axis + 2) % 3;
+        const Vec3f base = n * kCubeHalf - unit(a, kCubeHalf) - unit(c, kCubeHalf);
+        auto at = [&](float u, float v, float& x, float& y)
+        {
+            project(b, base + unit(a, 2.0f * kCubeHalf * u) + unit(c, 2.0f * kCubeHalf * v), cx, cy, s, x, y);
+        };
+        float x00, y00, x10, y10, x11, y11, x01, y01;
+        at(0, 0, x00, y00);
+        at(1, 0, x10, y10);
+        at(1, 1, x11, y11);
+        at(0, 1, x01, y01);
+        ctx.fill.SetColor(shade(faceBase, 0.8f + 0.2f * facing));
+        ctx.fillPolygon({ Vec2(x00, y00), Vec2(x10, y10), Vec2(x11, y11), Vec2(x01, y01) });
+        if (hovering_ && hover_[axis] == static_cast<int>(sign))
+        {
+            float u0, u1, v0, v1;
+            bandRange(hover_[a], u0, u1);
+            bandRange(hover_[c], v0, v1);
+            float ax, ay, bx, by, qx, qy, dx, dy;
+            at(u0, v0, ax, ay);
+            at(u1, v0, bx, by);
+            at(u1, v1, qx, qy);
+            at(u0, v1, dx, dy);
+            ctx.fill.SetColor(hotColor.r, hotColor.g, hotColor.b, 170);
+            ctx.fillPolygon({ Vec2(ax, ay), Vec2(bx, by), Vec2(qx, qy), Vec2(dx, dy) });
+        }
+        ctx.line.SetColor(theme.buttonBorder);
+        ctx.drawLine(x00, y00, x10, y10);
+        ctx.drawLine(x10, y10, x11, y11);
+        ctx.drawLine(x11, y11, x01, y01);
+        ctx.drawLine(x01, y01, x00, y00);
+        const ct::String& label = labels_[f];
+        if (facing > 0.35f && !label.empty())
+        {
+            float lx, ly;
+            at(0.5f, 0.5f, lx, ly);
+            ctx.font.SetFontSize(clamp(s * 0.22f, 7.0f, 12.0f));
+            ctx.font.SetBatch(&ctx.text);
+            const Color tc = theme.textColor;
+            ctx.font.SetColor(Color(tc.r, tc.g, tc.b, static_cast<uint8_t>(clamp((facing - 0.35f) * 2.5f, 0.0f, 1.0f) * 255.0f)));
+            const float tw = ctx.font.GetTextWidth(label.c_str());
+            ctx.font.Print(label.c_str(), lx - tw * 0.5f,
+                    ly + ctx.font.GetAscender() * 0.38f);
+        }
+    }
+
+    paintBalls(true);
+}
+
+void ViewCube::onMousePress(MouseEvent& e)
+{
+    if (e.button != 0) return;
+    int dx, dy, dz;
+    const Rect r = absoluteRect();
+    const float side = r.w < r.h ? r.w : r.h;
+    const float ddx = e.x - (r.x + r.w * 0.5f), ddy = e.y - (r.y + r.h * 0.5f);
+    if (ddx * ddx + ddy * ddy > side * side * 0.25f && !directionAt(e.x, e.y, dx, dy, dz)) return;
+    pressed_ = true;
+    dragged_ = false;
+    pressX_ = lastX_ = e.x;
+    pressY_ = lastY_ = e.y;
+    e.consumed = true;
+}
+
+void ViewCube::onMouseMove(MouseEvent& e)
+{
+    if (!pressed_)
+    {
+        int d[3] = { 0, 0, 0 };
+        const bool on = directionAt(e.x, e.y, d[0], d[1], d[2]);
+        if (on != hovering_ || d[0] != hover_[0] || d[1] != hover_[1] || d[2] != hover_[2])
+        {
+            hovering_ = on;
+            hover_[0] = d[0];
+            hover_[1] = d[1];
+            hover_[2] = d[2];
+            markDirty();
+        }
+        return;
+    }
+    e.consumed = true;
+    if (!dragged_ && (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) < 9.0f) return;
+    if (!dragged_)
+    {
+        dragged_ = true;
+        hovering_ = false;
+    }
+    animating_ = false;
+    yaw_ = wrapDegrees(yaw_ - (e.x - lastX_) * orbitSpeed_);
+    pitch_ = clamp(pitch_ + (e.y - lastY_) * orbitSpeed_, -90.0f, 90.0f);
+    lastX_ = e.x;
+    lastY_ = e.y;
+    markDirty();
+    emitView();
+}
+
+void ViewCube::onMouseRelease(MouseEvent& e)
+{
+    if (!pressed_ || e.button != 0) return;
+    pressed_ = false;
+    e.consumed = true;
+    if (dragged_) return;
+    int d[3];
+    if (!directionAt(pressX_, pressY_, d[0], d[1], d[2])) return;
+    Vec3f dir(static_cast<float>(d[0]), static_cast<float>(d[1]), static_cast<float>(d[2]));
+    const float len = sqrtf(dot3(dir, dir));
+    const Basis b = basis();
+    if (dot3(dir, b.eye) / len > 0.9998f) dir = -dir;
+    lookFrom(dir.x, dir.y, dir.z);
+}
+
+void ViewCube::onMouseLeave()
+{
+    if (hovering_)
+    {
+        hovering_ = false;
+        markDirty();
+    }
+}
+
+} // namespace retained
+} // namespace ig
