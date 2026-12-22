@@ -1909,6 +1909,28 @@ void TreeGrid::clearSelection()
     markDirty();
 }
 
+void TreeGrid::selectNode(Node* n, bool notify)
+{
+    if (!n)
+    {
+        clearSelection();
+        if (notify) selectionChanged.emit(nullptr);
+        return;
+    }
+    for (Node* p = n->parent; p; p = p->parent)
+        if (!p->expanded)
+        {
+            p->expanded = true;
+            flatDirty_ = true;
+        }
+    selectedNode_ = n;
+    selectedNodes_ = { n };
+    if (flatDirty_) rebuildFlatList();
+    scrollTo(n);
+    markDirty();
+    if (notify) selectionChanged.emit(n);
+}
+
 bool TreeGrid::isSelected(Node* n) const
 {
     if (!multiSelect_) return n == selectedNode_;

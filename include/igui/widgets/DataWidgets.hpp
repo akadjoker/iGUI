@@ -462,6 +462,9 @@ public:
     // ── Selection ─────────────────────────────────────────────────────────
     /// @brief Deselect all nodes.
     void clearSelection();
+    /// @brief Make a node the only selected one (also for the keyboard): its ancestors open and the row scrolls into view.
+    ///        nullptr clears the selection. selectionChanged is emitted only with notify.
+    void selectNode(Node* n, bool notify = false);
     /// @brief Check if a node is selected.
     bool isSelected(Node* n) const;
     /// @brief Get the primary selected node.

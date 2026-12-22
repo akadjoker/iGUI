@@ -376,6 +376,48 @@ void testContextTooltipDrag()
     f.screen.h.up();
 }
 
+void testSelectNode()
+{
+    printf("selectNode opens the ancestors, scrolls the row into sight and is where the keyboard continues\n");
+    Fixture f;
+    TreeGrid::Node* a = f.grid->addRoot({ "a", "", "group" });
+    TreeGrid::Node* target = nullptr;
+    TreeGrid::Node* after = nullptr;
+    for (int i = 0; i < 40; ++i)
+    {
+        TreeGrid::Node* c = a->addChild({ "c", "1", "int32" });
+        if (i == 30) target = c;
+        if (i == 31) after = c;
+    }
+    a->expanded = false;
+    TreeGrid::Node* b = f.grid->addRoot({ "b", "2", "int32" });
+    int signals = 0;
+    TreeGrid::Node* last = nullptr;
+    f.grid->selectionChanged.connect([&signals, &last](TreeGrid::Node* n)
+            {
+                ++signals;
+                last = n;
+            });
+    f.layout();
+    f.screen.h.click(f.rect.x + 100.0f, f.rowY(1));
+    check(f.grid->selectedNode() == b && signals == 1, "a click selects b");
+    f.grid->selectNode(target);
+    f.screen.h.frames(2);
+    check(a->expanded, "the closed parent opens");
+    check(f.grid->selectedNode() == target && f.grid->isSelected(target) && f.grid->selectedNodes().size() == 1,
+            "the node is the only selected one");
+    check(signals == 1, "no signal without notify");
+    Rect r;
+    const bool shown = f.grid->rowRect(target, r);
+    check(shown && r.y >= f.rect.y + kHeaderH && r.y + r.h <= f.rect.y + f.rect.h + 0.5f, "the row is in sight");
+    f.screen.h.key(Key::Down);
+    check(f.grid->selectedNode() == after && last == after, "Down continues from the node selected by the application");
+    f.grid->selectNode(b, true);
+    check(f.grid->selectedNode() == b && last == b && signals == 3, "with notify selectionChanged is emitted");
+    f.grid->selectNode(nullptr);
+    check(f.grid->selectedNode() == nullptr && f.grid->selectedNodes().empty(), "nullptr clears the selection");
+}
+
 } // namespace
 
 int main()
@@ -387,6 +429,7 @@ int main()
     testPulse();
     testFilter();
     testContextTooltipDrag();
+    testSelectNode();
     if (failures()) printf("%d failure(s)\n", failures());
     else
         printf("all passed\n");
