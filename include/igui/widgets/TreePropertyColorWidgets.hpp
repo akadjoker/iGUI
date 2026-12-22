@@ -52,6 +52,17 @@ public:
     void setIconColor(const Color& color);
     /// @brief Go back to following the theme's iconColor.
     void clearIconColor();
+    /// @brief Colour of the label of the row. Alpha 0 (the default) follows the theme. The selected row keeps the selection text colour.
+    void setTextColor(const Color& color);
+    /// @brief Go back to the theme's textColor.
+    void clearTextColor()
+    {
+        setTextColor(Color(0, 0, 0, 0));
+    }
+    const Color& textColor() const
+    {
+        return textColor_;
+    }
     /// @brief The tint set with setIconColor (alpha 0: none, the theme's).
     const Color& iconColor() const
     {
@@ -172,6 +183,7 @@ private:
     String text_;
     String secondary_;
     Color iconColor_ = Color(0, 0, 0, 0); // alpha 0: the theme's iconColor
+    Color textColor_ = Color(0, 0, 0, 0); // alpha 0: the theme's textColor
     float textW_ = -1.0f;                 // the width of the text for the font textWFont_ (a FontStamp id), measured when a row needs to know; < 0: not yet
     uint32_t textWFont_ = 0;
     ct::Vector<Toggle> toggles_;
@@ -482,6 +494,17 @@ public:
     /// @brief Emitted when any property value changes.
     Signal<int> propertyChanged;
 
+    /// @brief Mark a row as changed from its default (a bar at the left edge, in the focus colour). Off by default.
+    void setRowMarked(int row, bool marked);
+    bool rowMarked(int row) const
+    {
+        return row >= 0 && row < (int) rows_.size() && rows_[row].marked;
+    }
+    /// @brief The row under a window-space y; -1 outside the rows.
+    int rowAt(float y) const;
+    /// @brief Window-space rectangle of a row; false when it is hidden (a collapsed section) or scrolled out of the grid.
+    bool rowRect(int row, Rect& out) const;
+
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
@@ -583,6 +606,7 @@ public:
         String description;
         PropData data;
         float dragStep = 0.0f; // value per pixel when dragged; 0 = the range over the field width
+        bool marked = false;
     };
 
     // ── Typed accessors (convenience) ────────────────────────────────────

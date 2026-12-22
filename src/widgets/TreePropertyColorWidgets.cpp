@@ -326,6 +326,13 @@ void TreeNode::clearIconColor()
     setIconColor(Color(0, 0, 0, 0));
 }
 
+void TreeNode::setTextColor(const Color& color)
+{
+    if (textColor_.r == color.r && textColor_.g == color.g && textColor_.b == color.b && textColor_.a == color.a) return;
+    textColor_ = color;
+    if (view_) view_->markDirty();
+}
+
 void TreeNode::setSecondaryText(const String& text)
 {
     if (secondary_ == text) return;
@@ -787,7 +794,7 @@ void TreeView::paint(PaintContext& ctx)
         if (toggles > 0) textRight = toggleEdge(abs) - toggleSlot() * toggles - 4.f;
         float labelRight = textRight;
 
-        Color labelColor = t.textColor;
+        Color labelColor = row.node->textColor_.a ? row.node->textColor_ : t.textColor;
         if (row.node->dimmed()) labelColor.a = uint8_t(labelColor.a * 0.5f);
         float ty = rowY + (rowHeight_ - t.fontSize) * 0.5f + asc;
 
@@ -1764,6 +1771,35 @@ int PropertyGrid::hitRow(float localY) const
     return vis[vi];
 }
 
+void PropertyGrid::setRowMarked(int row, bool marked)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].marked == marked) return;
+    rows_[row].marked = marked;
+    markDirty();
+}
+
+int PropertyGrid::rowAt(float y) const
+{
+    const Rect abs = absoluteRect();
+    if (y < abs.y || y >= abs.y + gridHeight()) return -1;
+    return hitRow(y - abs.y);
+}
+
+bool PropertyGrid::rowRect(int row, Rect& out) const
+{
+    const auto& vis = visibleRows();
+    for (int i = 0; i < (int) vis.size(); ++i)
+    {
+        if (vis[i] != row) continue;
+        const Rect abs = absoluteRect();
+        const float y = static_cast<float>(i) * rowHeight_ - scrollOffset_;
+        if (y + rowHeight_ <= 0.0f || y >= gridHeight()) return false;
+        out = Rect{ abs.x, abs.y + y, abs.w, rowHeight_ };
+        return true;
+    }
+    return false;
+}
+
 Widget::Vec2f PropertyGrid::sizeHint() const
 {
     return { 280.f, std::max(100.f, visibleTotalHeight() + descHeight_) };
@@ -1955,6 +1991,12 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
     {
         ctx.fill.SetColor(0, 0, 0, 10);
         ctx.fillRect(abs.x, y, abs.w, rowHeight_);
+    }
+
+    if (row.marked)
+    {
+        ctx.fill.SetColor(t.focusColor.r, t.focusColor.g, t.focusColor.b, 255);
+        ctx.fillRect(abs.x, y + 1.0f, 3.0f, rowHeight_ - 2.0f);
     }
 
     // Label
