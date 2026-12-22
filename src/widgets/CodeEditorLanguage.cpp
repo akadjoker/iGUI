@@ -2247,61 +2247,7 @@ bool CodeEditor::pasteOnCursors(const String& text)
     if (pieces.size() > 1 && pieces[pieces.size() - 1].empty()) pieces.pop_back();
     const int n = cursorCount();
     if (static_cast<int>(pieces.size()) != n && pieces.size() != 1) return false;
-    dropStaleExtraCursors();
-    struct Item
-    {
-        TextPos pos, anchor;
-        int idx;
-    };
-    ct::Vector<Item> all;
-    all.push_back({ cursor_, selAnchor_, -1 });
-    for (int i = 0; i < static_cast<int>(extraCursors_.size()); i++)
-        all.push_back({ extraCursors_[static_cast<size_t>(i)].pos, extraCursors_[static_cast<size_t>(i)].anchor, i });
-    // Pieces in document order, inserted bottom up.
-    ct::sort(all.begin(), all.end(), [](const Item& a, const Item& b)
-            {
-                const TextPos am = a.pos < a.anchor ? a.pos : a.anchor;
-                const TextPos bm = b.pos < b.anchor ? b.pos : b.anchor;
-                return am < bm;
-            });
-    for (int k = static_cast<int>(all.size()) - 1; k >= 0; --k)
-    {
-        Item& it = all[static_cast<size_t>(k)];
-        const String& piece = pieces.size() == 1 ? pieces[0] : pieces[static_cast<size_t>(k)];
-        cursor_ = it.pos;
-        selAnchor_ = it.anchor;
-        if (hasSelection()) deleteSelection();
-        const size_t byte = utf8ByteOffset(lines_[static_cast<size_t>(cursor_.line)], cursor_.col);
-        lines_[static_cast<size_t>(cursor_.line)].insert(byte, piece);
-        linesChanged(cursor_.line, 1, 1);
-        cursor_.col += utf8Length(piece);
-        selAnchor_ = cursor_;
-        it.pos = it.anchor = cursor_;
-        // The cursors after it on the same line move with it.
-        for (size_t j = static_cast<size_t>(k) + 1; j < all.size(); ++j)
-            if (all[j].pos.line == cursor_.line)
-            {
-                all[j].pos.col += utf8Length(piece);
-                all[j].anchor.col += utf8Length(piece);
-            }
-    }
-    for (const Item& it: all)
-    {
-        if (it.idx < 0)
-        {
-            cursor_ = it.pos;
-            selAnchor_ = it.anchor;
-        }
-        else
-        {
-            extraCursors_[static_cast<size_t>(it.idx)].pos = it.pos;
-            extraCursors_[static_cast<size_t>(it.idx)].anchor = it.anchor;
-        }
-    }
-    ensureCursorVisible();
-    markDirty();
-    textChanged.emit();
-    cursorMoved.emit(cursor_);
+    editAtCursors([&pieces](int index, CursorEdit& edit) { edit.text = pieces.size() == 1 ? pieces[0] : pieces[static_cast<size_t>(index)]; });
     return true;
 }
 

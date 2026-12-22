@@ -524,9 +524,12 @@ public:
     //  indentation.
 
     /// @brief Spaces per indent level the formatter writes; 0 means a tab. Default 4.
+    /// Once set, what Tab, Return after an opening brace and the block indent type is that
+    /// unit too; until then they type a tab.
     void setIndentUnit(int spaces)
     {
         indentUnit_ = spaces < 0 ? 0 : spaces;
+        typesIndentUnit_ = true;
     }
     int indentUnit() const { return indentUnit_; }
     /// @brief The text as formatDocument would leave it.
@@ -819,6 +822,7 @@ private:
         TextPos oldCursor; // cursor before
         TextPos newCursor; // cursor after
         int group = 0;     // actions sharing a nonzero group undo together
+        bool typed = false; // typed characters: the next one of the same word joins it
     };
     int undoGroup_ = 0;  // the group being recorded, 0 for none
     int nextGroup_ = 1;
@@ -830,6 +834,7 @@ private:
     ct::Vector<EditAction> redoStack_;
     bool recording_ = false; // prevents recursive recording
     void recordInsert(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
+    void recordTyped(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
     void recordDelete(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
     void applyAction(const EditAction& action, bool isUndo);
     // Drop extra cursors whose line the buffer no longer has.
@@ -876,8 +881,8 @@ private:
     bool searchWholeWord_ = false;
     bool searchIsRegex_ = false;
     ct::Vector<TextPos> searchMatches_;
-    // Match byte length at searchMatches_[i], parallel array. Always
-    // searchTerm_.size() for a literal search; varies per match for regex
+    // Match length in columns at searchMatches_[i], parallel array. The same
+    // for every match of a literal search; varies per match for regex
     // (e.g. "a+" matches "a", "aa", ...).
     ct::Vector<int> searchMatchLengths_;
     int searchMatchIdx_ = -1;
@@ -931,6 +936,7 @@ private:
     // ── Occurrences, jumps ───────────────────────────────────────────────
     bool highlightOccurrences_ = true;
     int indentUnit_ = 4;
+    bool typesIndentUnit_ = false;
     // ── Signature help ───────────────────────────────────────────────────
     SignatureProvider signatureProvider_;
     bool sigVisible_ = false;
@@ -1123,6 +1129,19 @@ private:
     bool autoPairBackspace();
     bool inStringOrComment(int line, int col) const;
     bool pasteOnCursors(const String& text);
+    // One edit without line breaks per cursor, as one undo step: `edit` narrows or widens the range and gives the text.
+    struct CursorEdit
+    {
+        TextPos from, to;
+        String text;
+    };
+    void editAtCursors(const ct::Function<void(int index, CursorEdit& edit)>& edit);
+    bool insertNewline();
+    bool alignClosingBrace(TextPos brace);
+    bool backspaceIndent();
+    String typedIndent() const;
+    bool isIndentation(int line, int col) const;
+    void deleteWord(bool backward);
     bool stickyScroll_ = false;
     ct::Vector<int> stickyLines_;
     float stickyHeight_ = 0.0f;

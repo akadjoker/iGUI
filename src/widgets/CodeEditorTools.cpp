@@ -105,8 +105,6 @@ void CodeEditor::replaceRange(TextPos start, TextPos end, const String& text)
     if (hasSelection()) deleteSelection();
     insertTextAtCursor(text);
     recordReplace(start, old, text, oldCursor, cursor_);
-    hlDirty_ = true;
-    invalidateWrap();
     markDirty();
     textChanged.emit();
     cursorMoved.emit(cursor_);
@@ -150,6 +148,9 @@ void CodeEditor::hideBar()
     clearPreEdit();
     bar_ = Bar::None;
     paletteMatches_.clear();
+    searchMatches_.clear();
+    searchMatchLengths_.clear();
+    searchMatchIdx_ = -1;
     markDirty();
 }
 
@@ -543,8 +544,9 @@ void CodeEditor::indentLines(int first, int last, bool indent)
         if (indent)
         {
             if (lineAt(ln).empty()) continue; // blank lines stay blank
-            replaceRange({ ln, 0 }, { ln, 0 }, "\t");
-            delta = 1;
+            const String unit = typedIndent();
+            replaceRange({ ln, 0 }, { ln, 0 }, unit);
+            delta = static_cast<int>(unit.size());
         }
         else
         {
