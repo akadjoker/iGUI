@@ -28,6 +28,7 @@
 #include "ThumbnailGrid.hpp"
 #include "Timeline.hpp"
 #include "TreePropertyColorWidgets.hpp"
+#include "VariableTree.hpp"
 #include "ViewWidgets.hpp"
 #include "WidgetApp.hpp"
 #include "WidgetSerializer.hpp"
