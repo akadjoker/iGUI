@@ -464,6 +464,24 @@ void testTypedEdits()
     check(m.line(0) == "foo" && m.line(1) == "foo" && m.line(2) == "foo", "undo covers all the cursors");
 }
 
+// An edit made of several steps (what was there goes, the new text comes) tells of itself once, when the undo has it.
+void testOneSignalForAnEdit()
+{
+    Bench b("def f():\n    pass\n");
+    int changed = 0, undoable = 0;
+    b.editor->textChanged.connect([&]() { ++changed; undoable += b.editor->canUndo() ? 1 : 0; });
+    b.editor->setCursorPos(0, 8);
+    b.key(Key::Return);
+    check(changed == 1 && undoable == 1, "Return tells once");
+    changed = undoable = 0;
+    b.editor->replaceRange({ 0, 4 }, { 0, 5 }, "name");
+    check(changed == 1 && undoable == 1, "so does replacing a range");
+    check(b.line(0) == "def name():", "and the text is there");
+    changed = undoable = 0;
+    b.type("x");
+    check(changed == 1, "and typing");
+}
+
 } // namespace
 
 int main()
@@ -477,6 +495,7 @@ int main()
     testSignatureHelp();
     testFormat();
     testTypedEdits();
+    testOneSignalForAnEdit();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

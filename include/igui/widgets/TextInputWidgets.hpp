@@ -577,6 +577,7 @@ protected:
     // textChanged, then cursorMoved; true (and no cursorMoved) when a handler of the first took the editor out of the tree
     // (WidgetApp::hasGone): the caller touches nothing of the editor after it
     bool notifyEdited();
+    bool holdNotify_ = false; // an edit made of several steps tells of itself once, at its end
     void splitLine();
     void mergeWithPrevLine();
     void mergeWithNextLine();

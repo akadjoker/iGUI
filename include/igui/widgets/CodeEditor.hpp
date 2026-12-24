@@ -796,7 +796,7 @@ private:
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
     mutable ct::Vector<LineSpans> spanCache_;
-    ct::Vector<int> minimapLines_;
+    static constexpr size_t kSpanSlots = 1024;
     LineSpans& lineSpans(int line, const String& text) const;
 
     // Bridge to TextEdit's SyntaxCallback
@@ -818,6 +818,10 @@ private:
     bool isLineHidden(int line) const;
     mutable ct::Vector<unsigned char> hiddenLines_; // per line, rebuilt when the folds change
     mutable bool hiddenDirty_ = true;
+    mutable ct::Vector<int> shownLines_; // the lines that are not hidden; empty when no line is (allShown_)
+    mutable bool allShown_ = true;
+    void ensureHiddenLines() const;
+    ct::Vector<int> scopesInSight_; // paintScopeLines
     int foldGutterWidth() const;
     void paintFoldGutter(PaintContext& ctx, const Rect& abs);
     int breakpointGutterWidth() const
@@ -827,7 +831,8 @@ private:
     void paintBreakpoints(PaintContext& ctx, const Rect& abs);
     void paintLineMarks(PaintContext& ctx, const Rect& abs);
     ct::Vector<LineMark> lineMarks_;
-    int lineAtVisualRow(int vRow);
+    int lineAtVisualRow(int vRow) const; // -1: past the last line shown
+    int shownLineCount() const;
     bool showBreakpoints_ = false;
     ct::Vector<int> breakpoints_;
     ct::Vector<unsigned char> breakpointOff_; // of the same place in breakpoints_

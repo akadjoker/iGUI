@@ -123,8 +123,10 @@ SyntaxHighlighter* CodeEditor::setHighlighterForFile(const String& filename)
 
 CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
 {
-    if (line >= static_cast<int>(spanCache_.size())) spanCache_.resize(static_cast<size_t>(line) + 1);
-    LineSpans& e = spanCache_[static_cast<size_t>(line)];
+    // A slot for each line modulo kSpanSlots (more than a screen and its minimap show): what the cache holds follows the view, not the file
+    const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+    if (slot >= spanCache_.size()) spanCache_.resize(slot + 1);
+    LineSpans& e = spanCache_[slot];
     const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
     if (!e.valid || e.prevState != prevState || e.text != text)
     {
@@ -152,6 +154,7 @@ void CodeEditor::installSyntaxCallback()
     setSyntaxSpanCallback(
             [this](int lineIndex, const String& lineText) -> const ct::Vector<TextEdit::ColorSpan>*
             {
+                const int depth = bracketColors_ ? bracketDepthAt(lineIndex) : -1; // (first: it asks for the spans of other lines, which may take this one's slot)
                 LineSpans& e = lineSpans(lineIndex, lineText);
                 const bool light = Theme::instance().isLight(); // (read at every paint: nothing here is kept)
 
@@ -160,7 +163,6 @@ void CodeEditor::installSyntaxCallback()
                     lineStates_.resize(lineIndex + 1, 0);
                 lineStates_[lineIndex] = e.state;
 
-                const int depth = bracketColors_ ? bracketDepthAt(lineIndex) : -1;
                 if (!e.converted || e.light != light || e.colorVersion != highlighter_->colorVersion() || e.bracketDepth != depth)
                 {
                     // Convert Span → ColorSpan. The highlighter counts bytes (see
@@ -294,9 +296,14 @@ void CodeEditor::rebuildFoldRanges()
 
     // A fold stays collapsed while it starts on the same line; edits move that
     // line with them (onLinesChanged).
-    for (FoldRange& fr: foldRanges_)
+    if (!collapsedBefore.empty())
+    {
+        ct::Vector<unsigned char> wasCollapsed;
+        wasCollapsed.resize(static_cast<size_t>(lineCount()), 0);
         for (const FoldRange& old: collapsedBefore)
-            if (old.startLine == fr.startLine) fr.collapsed = true;
+            if (old.startLine >= 0 && old.startLine < lineCount()) wasCollapsed[old.startLine] = 1;
+        for (FoldRange& fr: foldRanges_) fr.collapsed = wasCollapsed[fr.startLine] != 0;
+    }
 
     // The wrap gives hidden lines no rows: it follows any change in what is hidden.
     ct::Vector<FoldRange>::size_type collapsedAfter = 0;
@@ -458,20 +465,32 @@ void CodeEditor::unfoldAll()
     markDirty();
 }
 
-bool CodeEditor::isLineHidden(int line) const
+void CodeEditor::ensureHiddenLines() const
 {
     const int lc = lineCount();
-    if (hiddenDirty_ || static_cast<int>(hiddenLines_.size()) != lc)
-    {
-        hiddenLines_.clear();
-        hiddenLines_.resize(lc, 0);
-        for (const FoldRange& fr: foldRanges_)
-            if (fr.collapsed)
-                for (int i = std::max(fr.startLine + 1, 0); i <= fr.endLine && i < lc; ++i)
-                    hiddenLines_[i] = 1;
-        hiddenDirty_ = false;
-    }
-    return line >= 0 && line < lc && hiddenLines_[line] != 0;
+    if (!hiddenDirty_ && static_cast<int>(hiddenLines_.size()) == lc) return;
+    hiddenLines_.clear();
+    hiddenLines_.resize(lc, 0);
+    shownLines_.clear();
+    bool any = false;
+    for (const FoldRange& fr: foldRanges_)
+        if (fr.collapsed)
+            for (int i = Math::max2(fr.startLine + 1, 0); i <= fr.endLine && i < lc; ++i)
+            {
+                hiddenLines_[i] = 1;
+                any = true;
+            }
+    allShown_ = !any;
+    if (any)
+        for (int i = 0; i < lc; ++i)
+            if (!hiddenLines_[i]) shownLines_.push_back(i);
+    hiddenDirty_ = false;
+}
+
+bool CodeEditor::isLineHidden(int line) const
+{
+    ensureHiddenLines();
+    return line >= 0 && line < static_cast<int>(hiddenLines_.size()) && hiddenLines_[line] != 0;
 }
 
 void CodeEditor::setBreakpoint(int line, bool on)
@@ -519,16 +538,16 @@ bool CodeEditor::isBreakpointEnabled(int line) const
     return false;
 }
 
-int CodeEditor::lineAtVisualRow(int vRow)
+int CodeEditor::shownLineCount() const
 {
-    int row = 0;
-    for (int i = 0; i < lineCount(); i++)
-    {
-        if (isLineHidden(i)) continue;
-        if (row == vRow) return i;
-        row++;
-    }
-    return -1;
+    ensureHiddenLines();
+    return allShown_ ? lineCount() : static_cast<int>(shownLines_.size());
+}
+
+int CodeEditor::lineAtVisualRow(int vRow) const
+{
+    if (vRow < 0 || vRow >= shownLineCount()) return -1;
+    return allShown_ ? vRow : shownLines_[vRow];
 }
 
 void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
@@ -614,9 +633,12 @@ void CodeEditor::paintFoldGutter(PaintContext& ctx, const Rect& abs)
 
     ctx.pushClip(abs);
 
+    const int firstLine = TextEdit::lineAtVisualRow(static_cast<int>(scrollY_ / lh) - 2);
+    const int lastLine = TextEdit::lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 2);
     for (auto& fr: foldRanges_)
     {
         int line = fr.startLine;
+        if (line < firstLine || line > lastLine) continue;
         if (isLineHidden(line)) continue; // fold header itself hidden by parent fold
 
         int vRow = logicalToVisualRow(line);
@@ -1276,11 +1298,15 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
                 (active < 0 || fr.startLine > foldRanges_[active].startLine))
             active = ri;
     }
+    // (a block that contains one in sight is in sight too: only these are looked at to find how deep a block is)
+    ct::Vector<int>& inSight = scopesInSight_;
+    inSight.clear();
     for (int ri = 0; ri < static_cast<int>(foldRanges_.size()); ri++)
+        if (foldRanges_[ri].endLine >= firstLine && foldRanges_[ri].startLine <= lastLine) inSight.push_back(ri);
+    for (const int ri: inSight)
     {
         auto& fr = foldRanges_[ri];
         if (fr.collapsed) continue;
-        if (fr.endLine < firstLine || fr.startLine > lastLine) continue;
 
         // Visual rows of the first and of the last line inside it that are shown
         const int startVis = logicalToVisualRow(fr.startLine + 1);
@@ -1302,7 +1328,7 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
 
         // Determine nesting depth by counting how many ranges contain this one
         int nestDepth = 0;
-        for (int rj = 0; rj < static_cast<int>(foldRanges_.size()); rj++)
+        for (const int rj: inSight)
         {
             if (rj == ri) continue;
             auto& other = foldRanges_[rj];
@@ -1593,10 +1619,13 @@ void CodeEditor::paintSearchHighlights(PaintContext& ctx, const Rect& abs)
     float textX = abs.x + gutterW_;
     float pad = Theme::instance().textEditPadding;
 
+    // (the rows of TextEdit, which count the wrapped ones; a row more at each side than what can be seen)
+    const int firstLine = TextEdit::lineAtVisualRow(static_cast<int>(scrollY_ / lh) - 2);
+    const int lastLine = TextEdit::lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 2);
     for (int idx = 0; idx < static_cast<int>(searchMatches_.size()); idx++)
     {
         auto& m = searchMatches_[idx];
-        if (isLineHidden(m.line)) continue;
+        if (m.line < firstLine || m.line > lastLine || isLineHidden(m.line)) continue;
 
         const float y = abs.y + logicalToVisualRow(m.line) * lh - scrollY_;
         if (y + lh < abs.y) continue;
@@ -1655,15 +1684,7 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
         return;
     }
 
-    // Build visible-line index for O(1) mapping
-    ct::Vector<int>& visLineMap = minimapLines_; // visLineMap[visIdx] → logical line (kept between paints: no allocation after the first)
-    visLineMap.clear();
-    visLineMap.reserve(lc);
-    for (int i = 0; i < lc; i++)
-    {
-        if (!isLineHidden(i)) visLineMap.push_back(i);
-    }
-    int visLines = static_cast<int>(visLineMap.size());
+    const int visLines = shownLineCount();
     if (visLines == 0)
     {
         ctx.popClip();
@@ -1730,7 +1751,7 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
 
     for (int vi = firstMmLine; vi <= lastMmLine; vi++)
     {
-        int logLine = visLineMap[vi];
+        int logLine = lineAtVisualRow(vi);
         float ly = mmY + vi * lineH - mmScrollY;
 
         // Skip if off-screen

@@ -1285,6 +1285,7 @@ void TextEdit::insertTextAtCursor(const String& t, ig::detail::TextHistory::Kind
 
 bool TextEdit::notifyEdited()
 {
+    if (holdNotify_) return false;
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
     textChanged.emit();

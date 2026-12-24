@@ -102,12 +102,16 @@ void CodeEditor::replaceRange(TextPos start, TextPos end, const String& text)
         selAnchor_ = cursor_;
         return;
     }
+    WidgetApp& app = WidgetApp::instance();
+    WidgetApp::DeletionHold hold; // (a handler may take the editor out of the tree)
+    const uint32_t seen = app.deletions();
+    holdNotify_ = true;
     if (hasSelection()) deleteSelection();
     insertTextAtCursor(text);
+    holdNotify_ = false;
     recordReplace(start, old, text, oldCursor, cursor_);
     markDirty();
-    textChanged.emit();
-    cursorMoved.emit(cursor_);
+    if (!app.hasGone(this, seen)) notifyEdited();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -659,12 +663,13 @@ void CodeEditor::paintOccurrences(PaintContext& ctx, const Rect& abs)
     const int first = firstVisibleLine();
     const int rows = visibleLineCount();
     // Only the lines on screen: the cursor moves every frame, the text is long.
-    int row = 0;
-    for (int line = 0; line < lineCount() && row < first + rows; ++line)
+    int row = Math::max2(0, first);
+    const int firstLine = lineAtVisualRow(row);
+    if (firstLine < 0) return;
+    for (int line = firstLine; line < lineCount() && row < first + rows; ++line)
     {
         if (isLineHidden(line)) continue;
         const int vRow = row++;
-        if (vRow < first) continue;
         const String& text = lineAt(line);
         size_t at = 0;
         // Each hit costs the length of the line up to it (the column and the pixel position are worked out from the start of the line):
