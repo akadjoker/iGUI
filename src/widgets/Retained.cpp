@@ -1578,14 +1578,13 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
     const float core = aa ? std::max(1.0f, thickness - fringe) : thickness;
     int segs = closed ? n : n - 1;
     const int perPoint = aa ? 4 : 2;
-    uint32_t vtxCount = static_cast<uint32_t>(n * perPoint);
     uint32_t idxCount = static_cast<uint32_t>(segs * (aa ? 18 : 6));
 
     uint32_t offset = static_cast<uint32_t>(indices_.size());
     uint32_t base = static_cast<uint32_t>(vertices_.size());
     Color transparent = color;
     transparent.a = 0;
-    DrawVertex* vp = appendVertices(vtxCount);
+    DrawVertex* vp = nullptr;
     auto addMapped = [&](float x, float y, const Color& c) {
         const Vec2 q = mapPoint(x, y);
         *vp++ = { q.x, q.y, whiteUV_.x, whiteUV_.y, c };
@@ -1606,6 +1605,25 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
         }
         edgeScratch_[static_cast<size_t>(i)] = { dx, dy, l };
     }
+
+    // A turn of more than 151 degrees has no mitre, which would reach far past the point: the segment that comes ends there
+    // and the one that goes starts there.
+    auto sharp = [&](int i) {
+        if (!closed && (i == 0 || i == n - 1)) return false;
+        const EdgeDir& in = edgeScratch_[static_cast<size_t>(i == 0 ? n - 1 : i - 1)];
+        const EdgeDir& out = edgeScratch_[static_cast<size_t>(i)];
+        return in.x * out.x + in.y * out.y < -0.875f && in.len > 0.0001f && out.len > 0.0001f;
+    };
+    int sharpCount = 0;
+    for (int i = 0; i < n; ++i) sharpCount += sharp(i) ? 1 : 0;
+    vp = appendVertices(static_cast<uint32_t>((n + sharpCount) * perPoint));
+    auto addRow = [&](const Vec2& p, float ux, float uy) {
+        const float hw = (aa ? core : thickness) * 0.5f, ow = hw + fringe;
+        if (aa) addMapped(p.x + ux * ow, p.y + uy * ow, transparent);
+        addMapped(p.x + ux * hw, p.y + uy * hw, color);
+        addMapped(p.x - ux * hw, p.y - uy * hw, color);
+        if (aa) addMapped(p.x - ux * ow, p.y - uy * ow, transparent);
+    };
 
     for (int i = 0; i < n; ++i)
     {
@@ -1633,6 +1651,13 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
             ny2 = ny1;
         }
 
+        if (sharpCount > 0 && sharp(i))
+        {
+            addRow(p, nx1, ny1);
+            addRow(p, nx2, ny2);
+            continue;
+        }
+
         float mx = nx1 + nx2, my = ny1 + ny2;
         float d2 = mx * mx + my * my;
         if (d2 < 0.000001f)
@@ -1644,29 +1669,17 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
         float inv2 = 1.0f / d2;
         if (inv2 > 100.0f) inv2 = 100.0f; // miter limit
         // (n1+n2)/|n1+n2|^2 has length 1/cos(half angle): the miter offset for a unit half width
-        float ux = mx * inv2 * 2.0f, uy = my * inv2 * 2.0f;
-
-        if (aa)
-        {
-            float hw = core * 0.5f, ow = hw + fringe;
-            addMapped(p.x + ux * ow, p.y + uy * ow, transparent);
-            addMapped(p.x + ux * hw, p.y + uy * hw, color);
-            addMapped(p.x - ux * hw, p.y - uy * hw, color);
-            addMapped(p.x - ux * ow, p.y - uy * ow, transparent);
-        }
-        else
-        {
-            float hw = thickness * 0.5f;
-            addMapped(p.x + ux * hw, p.y + uy * hw, color);
-            addMapped(p.x - ux * hw, p.y - uy * hw, color);
-        }
+        addRow(p, mx * inv2 * 2.0f, my * inv2 * 2.0f);
     }
 
     uint32_t* ix = appendIndices(idxCount);
+    int row = 0;
     for (int i = 0; i < segs; ++i)
     {
-        uint32_t a = base + static_cast<uint32_t>(i) * static_cast<uint32_t>(perPoint);
-        uint32_t b = base + static_cast<uint32_t>((i + 1) % n) * static_cast<uint32_t>(perPoint);
+        if (sharpCount > 0 && sharp(i)) ++row;
+        uint32_t a = base + static_cast<uint32_t>(row) * static_cast<uint32_t>(perPoint);
+        ++row;
+        uint32_t b = base + static_cast<uint32_t>(i + 1 == n ? 0 : row) * static_cast<uint32_t>(perPoint);
         for (int k = 0; k + 1 < perPoint; ++k)
         {
             *ix++ = a + static_cast<uint32_t>(k);
@@ -1994,6 +2007,36 @@ void DrawList::addCirclesFilled(const Vec2* centers, int count, float radius, co
         for (size_t k = 0; k < ni; ++k) *ix++ = fromIx[k] + shift;
     }
     addCmd(offset, static_cast<uint32_t>(ni * more), fontTexture_, true);
+}
+
+void DrawList::addBand(float x, float step, const float* rows, int count, const Color& color)
+{
+    if (!rows || count < 2) return;
+    const uint32_t offset = static_cast<uint32_t>(indices_.size());
+    const uint32_t base = static_cast<uint32_t>(vertices_.size());
+    Color clear = color;
+    clear.a = 0;
+    DrawVertex* vp = appendVertices(static_cast<size_t>(count) * 4);
+    for (int i = 0; i < count; ++i)
+        for (int k = 0; k < 4; ++k)
+        {
+            const Vec2 q = mapPoint(x + step * static_cast<float>(i), rows[i * 4 + k]);
+            *vp++ = { q.x, q.y, whiteUV_.x, whiteUV_.y, k == 0 || k == 3 ? clear : color };
+        }
+    const uint32_t indexCount = static_cast<uint32_t>(count - 1) * 18;
+    uint32_t* ix = appendIndices(indexCount);
+    for (uint32_t i = 0; i + 1 < static_cast<uint32_t>(count); ++i)
+        for (uint32_t k = 0; k < 3; ++k)
+        {
+            const uint32_t a = base + i * 4 + k, b = a + 4;
+            *ix++ = a;
+            *ix++ = b;
+            *ix++ = b + 1;
+            *ix++ = a;
+            *ix++ = b + 1;
+            *ix++ = a + 1;
+        }
+    addCmd(offset, indexCount, fontTexture_, true);
 }
 
 void DrawList::addCircle(Vec2 center, float radius, const Color& color, float thickness,

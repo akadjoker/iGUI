@@ -826,6 +826,9 @@ public:
     void addCircleFilled(Vec2 center, float radius, const Color& color, int segments = 32);
     /// Many circles of one size and colour: the outline is worked out once.
     void addCirclesFilled(const Vec2* centers, int count, float radius, const Color& color, int segments = 32);
+    // A band from left to right, a column each `step` pixels from x: four y a column, where the colour starts, is full, is full
+    // still and ends.
+    void addBand(float x, float step, const float* rows, int count, const Color& color);
     void addCircle(Vec2 center, float radius, const Color& color, float thickness = 1.0f,
             int segments = 32);
     void addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, const Color& color);
