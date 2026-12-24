@@ -725,8 +725,8 @@ void NodeEditor::paint(PaintContext& ctx)
     ctx.fillRect(b.x, b.y, b.w, b.h);
 
     paintGrid(ctx, b);
-    paintLinks(ctx);
-    paintNodes(ctx);
+    paintLinks(ctx, b);
+    paintNodes(ctx, b);
     if (dragMode_ == DragMode::ConnectPin) paintDragLink(ctx);
 
     // Thin border
@@ -805,14 +805,20 @@ float ig::retained::linkThickness(float zoom)
     return std::clamp(2.2f * zoom, 1.5f, 5.0f);
 }
 
-void NodeEditor::paintLinks(PaintContext& ctx)
+void NodeEditor::paintLinks(PaintContext& ctx, const Rect& view)
 {
+    const float half = linkThickness(zoom_) + 2.0f;
     ct::Vector<Vec2>& points = linkPoints_;
     for (const auto& link: links_)
     {
         float x0, y0, x1, y1;
         getPinPos(link.srcNode, link.srcPin, x0, y0);
         getPinPos(link.dstNode, link.dstPin, x1, y1);
+        // The curve stays inside the box of its four control points (buildLinkCurve): a link whose box is out of the view is not built
+        const float dist = Math::max2(30.0f * zoom_, fabsf(x1 - x0) * 0.5f);
+        if (Math::max2(x1, x0 + dist) + half < view.x || Math::min2(x0, x1 - dist) - half > view.x + view.w ||
+                Math::max2(y0, y1) + half < view.y || Math::min2(y0, y1) - half > view.y + view.h)
+            continue;
         const Color col = pinColor(nodes_[link.srcNode].pins[link.srcPin].type);
         ctx.line.SetColor(col.r, col.g, col.b, 220);
         buildLinkCurve(x0, y0, x1, y1, zoom_, points);
@@ -824,7 +830,7 @@ void NodeEditor::paintLinks(PaintContext& ctx)
 //  Nodes — shadow, body, header, border, title, pins, pin labels
 // ─────────────────────────────────────────────────────────────────────────────
 
-void NodeEditor::paintNodes(PaintContext& ctx)
+void NodeEditor::paintNodes(PaintContext& ctx, const Rect& view)
 {
     setupFont(ctx, Color(230, 232, 240, 255));
     ctx.font.scale = zoom_;
@@ -838,6 +844,14 @@ void NodeEditor::paintNodes(PaintContext& ctx)
         float nw = n.w * zoom_;
         float nhz = nh * zoom_;
         float hdrH = kNodeHeaderH * zoom_;
+
+        // Out of the view, with room for the shadow, the pins and a label a little wider than it was measured. The message under a
+        // failed node is as wide as its text, so such a node is only left out below, above and to the right.
+        const float room = 16.0f + nw * 0.25f + kPinRadius * zoom_;
+        const float below = n.error.empty() ? 0.0f : 3.0f * zoom_ + ctx.font.GetFontSize() + 8.0f * zoom_;
+        if (nx - room > view.x + view.w || ny - room > view.y + view.h || ny + nhz + below + room < view.y ||
+                (n.error.empty() && nx + nw + room < view.x))
+            continue;
 
         // ── Shadow ───────────────────────────────────────────────────────
         ctx.fill.SetColor(0, 0, 0, 50);

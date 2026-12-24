@@ -299,8 +299,8 @@ private:
     NodeHit hitTest(float mx, float my) const;
 
     void paintGrid(PaintContext& ctx, const Rect& b);
-    void paintLinks(PaintContext& ctx);
-    void paintNodes(PaintContext& ctx);
+    void paintLinks(PaintContext& ctx, const Rect& view);
+    void paintNodes(PaintContext& ctx, const Rect& view);
     void paintDragLink(PaintContext& ctx);
 };
 
