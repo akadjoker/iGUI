@@ -522,7 +522,7 @@ bool CodeEditor::hasBreakpoint(int line) const
 
 void CodeEditor::setBreakpointEnabled(int line, bool enabled)
 {
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
         if (breakpoints_[i] == line && (breakpointOff_[i] != 0) == enabled)
         {
             breakpointOff_[i] = enabled ? 0 : 1;
@@ -532,7 +532,7 @@ void CodeEditor::setBreakpointEnabled(int line, bool enabled)
 
 bool CodeEditor::isBreakpointEnabled(int line) const
 {
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
         if (breakpoints_[i] == line) return breakpointOff_[i] == 0;
     return false;
 }
@@ -563,7 +563,7 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         ctx.fill.SetColor(255, 205, 65, 45);
         ctx.fill.Rectangle(abs.x + gutterW_, y, abs.w - gutterW_, lh, true);
     }
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
     {
         const int line = breakpoints_[i];
         if (line < 0 || line >= lineCount() || isLineHidden(line)) continue;
@@ -3244,7 +3244,7 @@ void CodeEditor::toggleComment()
         for (TextPos* pos: { &cursor, &anchor })
         {
             if (pos->line != ln || pos->col < at || (pos->col == 0 && selected)) continue;
-            pos->col = commented ? std::max(at, pos->col - length) : pos->col + length;
+            pos->col = commented ? Math::max2(at, pos->col - length) : pos->col + length;
         }
     }
     endUndoGroup();

@@ -789,10 +789,10 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
     float pictured = 0.0f;
     if (ig::retained::imageIcon(id, size * pixelScale, imageTexture, imageUv, pictured))
     {
-        if (std::fabs(pictured - size * pixelScale) < 0.01f)
+        if (fabsf(pictured - size * pixelScale) < 0.01f)
         {
-            bb.x = std::floor(x * pixelScale + 0.5f) / pixelScale;
-            bb.y = std::floor(y * pixelScale + 0.5f) / pixelScale;
+            bb.x = floorf(x * pixelScale + 0.5f) / pixelScale;
+            bb.y = floorf(y * pixelScale + 0.5f) / pixelScale;
         }
         drawImage(imageTexture, bb, imageUv, tint);
         return;

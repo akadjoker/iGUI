@@ -556,7 +556,7 @@ void Button::paint(PaintContext& ctx)
 
     // an icon-only button gives the icon the button's height
     float iconSz = iconSize_ > 0.f ? iconSize_
-                   : text_.empty() ? std::max(t.fontSize, std::min(abs.w, abs.h) - 6.f)
+                   : text_.empty() ? Math::max2(t.fontSize, Math::min2(abs.w, abs.h) - 6.f)
                                    : t.fontSize;
     float iconW = (iconId_ != IconId::None) ? (iconSz + (text_.empty() ? 0.f : iconGap())) : 0.f;
 

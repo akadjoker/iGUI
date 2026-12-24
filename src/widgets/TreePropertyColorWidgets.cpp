@@ -1681,7 +1681,7 @@ void PropertyGrid::setIntegerVector(int row, bool integer)
     auto& d = std::get<PropVec>(rows_[row].data);
     d.integer = integer;
     if (integer)
-        for (int c = 0; c < d.components; ++c) d.value[c] = std::round(d.value[c]);
+        for (int c = 0; c < d.components; ++c) d.value[c] = roundf(d.value[c]);
     markDirty();
 }
 
@@ -1902,7 +1902,7 @@ void PropertyGrid::commitEdit()
         {
             auto& d = std::get<PropVec>(r.data);
             d.value[dragComponent_] = static_cast<float>(typed < d.min ? d.min : (typed > d.max ? d.max : typed));
-            if (d.integer) d.value[dragComponent_] = std::round(d.value[dragComponent_]);
+            if (d.integer) d.value[dragComponent_] = roundf(d.value[dragComponent_]);
             if (r.type == PropType::Vec2 && d.onChange2) d.onChange2(d.value[0], d.value[1]);
             if (r.type == PropType::Vec3 && d.onChange3)
                 d.onChange3(d.value[0], d.value[1], d.value[2]);
@@ -2129,7 +2129,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
                 float cx2 = valTextX + c * (compW + gap);
                 char buf[32];
                 if (d.integer)
-                    numtext::cformat(buf, 32, "%s %d", cls[c], static_cast<int>(std::lround(d.value[c])));
+                    numtext::cformat(buf, 32, "%s %d", cls[c], static_cast<int>(lroundf(d.value[c])));
                 else
                     numtext::cformat(buf, 32, "%s %.1f", cls[c], d.value[c]);
                 Color bc = ccs[c];
@@ -2578,7 +2578,7 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
             else
             {
                 auto& d = std::get<PropVec>(row.data);
-                d.value[dragComponent_] = d.integer ? std::round(newVal) : newVal;
+                d.value[dragComponent_] = d.integer ? roundf(newVal) : newVal;
                 if (row.type == PropType::Vec2 && d.onChange2) d.onChange2(d.value[0], d.value[1]);
                 else if (row.type == PropType::Vec3 && d.onChange3)
                     d.onChange3(d.value[0], d.value[1], d.value[2]);

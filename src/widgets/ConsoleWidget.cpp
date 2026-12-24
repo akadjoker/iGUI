@@ -462,22 +462,22 @@ void ConsoleWidget::setDetailsHeight(float h)
 // What the list, the handle and the details share.
 float ConsoleWidget::listSpace() const
 {
-    return std::max(0.f, rect_.h - toolbarHeight() - inputHeight());
+    return Math::max2(0.f, rect_.h - toolbarHeight() - inputHeight());
 }
 
 float ConsoleWidget::shownDetailsHeight() const
 {
     if (!showDetails_) return 0.f;
     const float room = listSpace() - kHandleH;
-    if (room < 2.f * kMinPartH) return std::max(0.f, room * 0.5f);
+    if (room < 2.f * kMinPartH) return Math::max2(0.f, room * 0.5f);
     const float most = detailsSized_ ? room - kMinPartH : room * 0.4f;
-    return std::max(kMinPartH, std::min(detailsH_, most));
+    return Math::max2(kMinPartH, Math::min2(detailsH_, most));
 }
 
 Rect ConsoleWidget::logRect(const Rect& abs) const
 {
     const float taken = showDetails_ ? shownDetailsHeight() + kHandleH : 0.f;
-    return { abs.x, abs.y + toolbarHeight(), abs.w, std::max(0.f, listSpace() - taken) };
+    return { abs.x, abs.y + toolbarHeight(), abs.w, Math::max2(0.f, listSpace() - taken) };
 }
 
 ig::detail::SplitterHandle ConsoleWidget::handle(const Rect& abs) const
@@ -754,7 +754,7 @@ void ConsoleWidget::paintMessage(PaintContext& ctx, const LogEntry& e, const Rec
             setupFont(ctx, cc.badgeText, 10.f);
             const float bw = ctx.font.GetTextWidth(badge) + 8.f;
             const float bh = 14.f;
-            const float bx = std::min(x + msgW + 8.f, area.right() - barW_ - bw - 4.f);
+            const float bx = Math::min2(x + msgW + 8.f, area.right() - barW_ - bw - 4.f);
             const float by = lineY + (kLineH - bh) * 0.5f;
             if (bx < x + msgW)
             {
@@ -979,7 +979,7 @@ void ConsoleWidget::onMouseMove(MouseEvent& e)
     if (!draggingHandle_) return;
     e.consumed = true;
     const float bottom = 2.f * handleGesture_.start - handleGesture_.move({ e.x, e.y }, false);
-    setDetailsHeight(std::max(kMinPartH, std::min(bottom, listSpace() - kHandleH - kMinPartH)));
+    setDetailsHeight(Math::max2(kMinPartH, Math::min2(bottom, listSpace() - kHandleH - kMinPartH)));
 }
 
 void ConsoleWidget::onMouseLeave()
@@ -992,8 +992,8 @@ void ConsoleWidget::onMouseLeave()
 // Moves the view, and locks it where it is when that is not the end.
 void ConsoleWidget::scrollBy(float dy)
 {
-    const float maxScroll = std::max(0.f, contentHeight() - logRect(absoluteRect()).h);
-    scrollY_ = std::max(0.f, std::min(scrollY_ + dy, maxScroll));
+    const float maxScroll = Math::max2(0.f, contentHeight() - logRect(absoluteRect()).h);
+    scrollY_ = Math::max2(0.f, Math::min2(scrollY_ + dy, maxScroll));
     scrollLocked_ = scrollY_ < maxScroll - 1.f;
     markDirty();
 }
@@ -1191,7 +1191,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
             if (count == 0) return;
             const int from = selected_ == kNoSerial ? (up ? count : 0) : firstRowFrom(selected_);
             const bool onRow = from < count && visibleRows()[static_cast<size_t>(from)].serial == selected_;
-            const int row = std::max(0, std::min(up ? from - 1 : from + (onRow ? 1 : 0), count - 1));
+            const int row = Math::max2(0, Math::min2(up ? from - 1 : from + (onRow ? 1 : 0), count - 1));
             showRow(row);
             select(visibleRows()[static_cast<size_t>(row)].serial);
             return;

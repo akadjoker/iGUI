@@ -396,7 +396,7 @@ void ImageView::paint(PaintContext& ctx)
     }
     if (fitRadius_ >= 0.0f && texW_ > 0 && texH_ > 0)
     {
-        const float fit = std::min(abs.w / static_cast<float>(texW_), abs.h / static_cast<float>(texH_));
+        const float fit = Math::min2(abs.w / static_cast<float>(texW_), abs.h / static_cast<float>(texH_));
         const float w = static_cast<float>(texW_) * fit, h = static_cast<float>(texH_) * fit;
         const Rect room = { abs.x + (abs.w - w) * 0.5f, abs.y + (abs.h - h) * 0.5f, w, h };
         const float radii[4] = { fitRadius_, fitRadius_, fitRadius_, fitRadius_ };
