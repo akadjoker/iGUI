@@ -1101,8 +1101,9 @@ void CurveEditor::fitView()
     {
         for (auto& k: c.keys)
         {
-            tMin = std::min(tMin, k.time);
-            tMax = std::max(tMax, k.time);
+            const float time = static_cast<float>(k.time);
+            tMin = Math::min2(tMin, time);
+            tMax = Math::max2(tMax, time);
             vMin = std::min(vMin, k.value);
             vMax = std::max(vMax, k.value);
         }
@@ -1229,13 +1230,12 @@ void CurveEditor::autoTangentsAt(ct::Vector<CurveKey>& keys, int idx, bool monot
     k.tanOutY = k.tanOutX * slope;
 }
 
-static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, float t)
+static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, double t)
 {
-    float dt = k1.time - k0.time;
-    if (std::fabs(dt) < 1e-8f) return k0.value;
+    const double dt = k1.time - k0.time;
+    if (fabs(dt) < 1e-8) return k0.value;
 
-    float u = (t - k0.time) / dt;
-    u = std::max(0.0f, std::min(1.0f, u));
+    const float u = Math::max2(0.0f, Math::min2(1.0f, static_cast<float>((t - k0.time) / dt)));
 
     float p0 = k0.value;
     float p1 = k0.value + k0.tanOutY;
@@ -1246,7 +1246,7 @@ static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, float t)
     return iu * iu * iu * p0 + 3 * iu * iu * u * p1 + 3 * iu * u * u * p2 + u * u * u * p3;
 }
 
-float CurveEditor::evalSegment(const CurveKey& k0, const CurveKey& k1, float t) const
+float CurveEditor::evalSegment(const CurveKey& k0, const CurveKey& k1, double t) const
 {
     return evalSegmentKeys(k0, k1, t);
 }
@@ -1257,7 +1257,7 @@ float CurveEditor::evaluate(int curveId, float time) const
     return evaluateKeys(curves_[curveId].keys, time);
 }
 
-float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, float time)
+float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, double time)
 {
     if (keys.empty()) return 0;
     if (keys.size() == 1) return keys[0].value;
@@ -1478,8 +1478,8 @@ void CurveEditor::onMouseMove(MouseEvent& e)
             v = std::max(limMinV_, std::min(limMaxV_, v));
         }
         // Keys stay in time order, the curve is evaluated between neighbours.
-        if (dragKey_ > 0) t = std::max(t, all[dragKey_ - 1].time + 0.001f);
-        if (dragKey_ + 1 < (int) all.size()) t = std::min(t, all[dragKey_ + 1].time - 0.001f);
+        if (dragKey_ > 0) t = Math::max2(t, static_cast<float>(all[dragKey_ - 1].time) + 0.001f);
+        if (dragKey_ + 1 < (int) all.size()) t = Math::min2(t, static_cast<float>(all[dragKey_ + 1].time) - 0.001f);
         k.time = t;
         k.value = v;
         autoTangents(curves_[dragCurve_], dragKey_);

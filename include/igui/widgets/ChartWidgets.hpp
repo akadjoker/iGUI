@@ -413,7 +413,7 @@ enum class TangentMode
 
 struct CurveKey
 {
-    float time = 0;
+    double time = 0; // double: the curves of a Timeline clip hold the media's own time
     float value = 0;
     float tanInX = -0.1f, tanInY = 0;
     float tanOutX = 0.1f, tanOutY = 0;
@@ -531,7 +531,7 @@ public:
     float evaluate(int curveId, float time) const;
     /// @brief Evaluate a list of keys (sorted by time) without an editor: the same Hermite/Bezier
     /// curve.
-    static float evaluateKeys(const ct::Vector<CurveKey>& keys, float time);
+    static float evaluateKeys(const ct::Vector<CurveKey>& keys, double time);
     /// @brief The tangents of a key from its neighbours (what the Auto mode does while editing).
     /// With monotone, the curve never goes beyond its points (no overshoot between them).
     static void autoTangentsAt(ct::Vector<CurveKey>& keys, int keyIdx, bool monotone = false);
@@ -605,7 +605,7 @@ private:
     float snap(float val, float grid) const;
     void autoTangents(CurveData& c, int keyIdx);
     void endKeyDrag();
-    float evalSegment(const CurveKey& k0, const CurveKey& k1, float t) const;
+    float evalSegment(const CurveKey& k0, const CurveKey& k1, double t) const;
 
     struct HitResult
     {
