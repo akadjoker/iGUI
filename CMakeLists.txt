@@ -437,6 +437,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_transform_tests PRIVATE igui_widgets)
         add_test(NAME igui_transform COMMAND igui_transform_tests)
 
+        # Long lines and long lists: what is kept to make them cheap gives what working it out again gives
+        add_executable(igui_long_text_tests tests/test_long_text.cpp)
+        target_compile_features(igui_long_text_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_long_text_tests PRIVATE igui_widgets)
+        add_test(NAME igui_long_text COMMAND igui_long_text_tests)
+
         # The retained CodeEditor's keyboard: undo groups, the inline bars,
         # the commands, cursors, bookmarks, the jump list.
         add_executable(igui_code_editor_keys_tests tests/test_code_editor_keys.cpp)

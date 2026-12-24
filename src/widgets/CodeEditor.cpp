@@ -167,12 +167,31 @@ void CodeEditor::installSyntaxCallback()
                     // syntax::Span) while TextEdit slices lines by code point, so a line with
                     // any multi-byte character would otherwise have its spans shifted.
                     e.colorSpans.clear();
+                    // (counting goes on from the span before: from the start each time, a line of thousands of letters took seconds)
+                    size_t knownByte = 0;
+                    int knownCol = 0;
+                    auto columnAt = [&](int at)
+                    {
+                        const size_t asked = static_cast<size_t>(at > 0 ? at : 0);
+                        const size_t byte = asked < lineText.size() ? asked : lineText.size();
+                        if (byte < knownByte)
+                        {
+                            knownByte = 0;
+                            knownCol = 0;
+                        }
+                        while (knownByte < byte)
+                        {
+                            const size_t next = knownByte + static_cast<size_t>(utf8CharLen(lineText.c_str() + knownByte));
+                            if (next > byte) break;
+                            knownByte = next;
+                            ++knownCol;
+                        }
+                        return knownCol + static_cast<int>(byte - knownByte); // (a letter cut in two counts a column for each byte)
+                    };
                     for (auto& sp: e.spans)
                     {
-                        const int start = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
-                        const int end = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
+                        const int start = columnAt(sp.startCol);
+                        const int end = columnAt(sp.endCol);
                         if (depth >= 0 && (sp.type == SyntaxHighlighter::TokenType::Bracket || sp.type == SyntaxHighlighter::TokenType::MatchedBracket))
                         {
                             // A colour per depth, one span per bracket.
@@ -185,7 +204,7 @@ void CodeEditor::installSyntaxCallback()
                                 const bool open = c == '(' || c == '[' || c == '{';
                                 const bool close = c == ')' || c == ']' || c == '}';
                                 if (close && d > 0) --d;
-                                const int col = static_cast<int>(utf8Length(lineText.substr(0, static_cast<size_t>(b))));
+                                const int col = columnAt(b);
                                 e.colorSpans.push_back({ col, col + 1, (open || close) ? byDepth[d % 3] : highlighter_->colorFor(sp.type, light) });
                                 if (open) ++d;
                             }
@@ -3276,14 +3295,7 @@ TextEdit::TextPos CodeEditor::findWordStart(TextPos pos) const
     // Move back over word chars
     while (byte > 0 && isWordChar(line[byte - 1])) byte--;
     // Convert byte offset to codepoint offset
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
@@ -3296,14 +3308,7 @@ TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
     size_t len = line.size();
     // Move forward over word chars
     while (byte < len && isWordChar(line[byte])) byte++;
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

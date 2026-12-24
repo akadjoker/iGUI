@@ -338,13 +338,63 @@ float NodeEditor::requiredWidth(PaintContext& ctx, const Node& n) const
     return std::ceil(w);
 }
 
+static uint64_t mix(uint64_t h, uint64_t v)
+{
+    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 32);
+}
+
+static uint64_t mixText(uint64_t h, const String& s)
+{
+    const char* p = s.data();
+    size_t left = s.size();
+    h = mix(h, left);
+    for (; left >= 8; left -= 8, p += 8)
+    {
+        uint64_t w;
+        memcpy(&w, p, 8);
+        h = mix(h, w);
+    }
+    uint64_t w = 0;
+    if (left > 0) memcpy(&w, p, left);
+    return mix(h, w);
+}
+
+static uint64_t mixFloat(uint64_t h, float v)
+{
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    return mix(h, bits);
+}
+
 bool NodeEditor::updateNodeWidths(PaintContext& ctx)
 {
     setupFont(ctx, Color(230, 232, 240, 255));
+    const Font* font = ctx.activeFont();
+    uint64_t with = mix(1, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(font)));
+    with = mixFloat(mixFloat(with, ctx.font.scale), ctx.font.GetFontSize());
+    with = mix(mix(with, font ? font->atlasGeneration() : 0u), Font::epoch() * 4u + static_cast<uint32_t>(ctx.drawList.kerning()));
+    if (with != measuredWith_ || !font)
+    {
+        measured_.clear();
+        measuredWith_ = with;
+    }
+    measured_.resize(nodes_.size());
     bool changed = false;
+    size_t at = 0;
     for (auto& n: nodes_)
     {
-        const float w = requiredWidth(ctx, n);
+        uint64_t texts = mixText(mixText(2, n.title), n.detail);
+        for (const Pin& p: n.pins) texts = mixText(mix(texts, static_cast<uint64_t>(p.dir)), p.name);
+        texts = mixFloat(mix(texts, n.image.value != 0 ? 1u : 0u), n.imageW);
+        texts = mixFloat(texts, n.minW);
+        Measured& m = measured_[at++];
+        if (m.texts != texts)
+        {
+            m.width = requiredWidth(ctx, n);
+            m.texts = texts;
+        }
+        const float w = m.width;
         if (w != n.w)
         {
             n.w = w;

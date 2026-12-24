@@ -352,6 +352,8 @@ public:
     float textWidth(const char* text) const;
     /// @brief Measure text width with a font (nullptr: the cached font) and a scale.
     float textWidth(const char* text, const ig::retained::Font* font, float scale = 1.0f) const;
+    /// @brief The same, not measured again while nothing that the width depends on has changed.
+    float textWidth(const char* text, const ig::retained::Font* font, float scale, TextWidthMemo& memo) const;
     /// @brief Get approximate frames per second.
     int fps() const
     {

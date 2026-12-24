@@ -81,6 +81,12 @@ float FontProxy::GetTextWidth(const char* text) const
     return ctx->drawList.calcTextSize(*f, text, scale).x;
 }
 
+bool FontProxy::TextStart(const char* text, float x, size_t& byte, float& at) const
+{
+    const Font* f = ctx ? ctx->activeFont() : nullptr;
+    return f && ctx->drawList.textStart(*f, text, scale, x, byte, at);
+}
+
 void FontProxy::Print(const char* text, float x, float y, const void* /*clipHint*/)
 {
     const Font* f = ctx ? ctx->activeFont() : nullptr;
@@ -935,6 +941,23 @@ void Widget::removeChild(Widget* child)
         invalidateLayout();
     }
     markDirty();
+}
+
+void Widget::removeChildren(const ct::Vector<Widget*>& gone)
+{
+    for (Widget* w: gone) w->parent_ = nullptr;
+    size_t kept = 0;
+    for (size_t i = 0; i < children_.size(); ++i)
+        if (children_[i]->parent_ == this) children_[kept++] = children_[i];
+    children_.resize(kept);
+    WidgetApp& app = WidgetApp::instance();
+    invalidateLayout();
+    markDirty();
+    for (Widget* w: gone)
+    {
+        app.notifyWidgetRemoved(w);
+        app.deleteLater(w);
+    }
 }
 
 void Widget::invalidateLayout()

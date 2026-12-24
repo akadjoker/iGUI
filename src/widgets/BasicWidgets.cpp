@@ -31,6 +31,7 @@ void Label::setText(const String& t)
 {
     if (text_ == t) return;
     text_ = t;
+    width_ = TextWidthMemo();
     markDirty();
     invalidateLayoutIfHintChanged(hint_); // "00:00:01" after "00:00:00" asks for the same width: no layout pass
 }
@@ -96,7 +97,7 @@ Widget::Vec2f Label::sizeHint() const
         }
         else
         {
-            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_, size / t.fontSize);
+            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_, size / t.fontSize, width_);
             if (!(w > 0.0f)) w = estimate;
             if (elide_ && room > 0.0f && w > room) w = room;
         }

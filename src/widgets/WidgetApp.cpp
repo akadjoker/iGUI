@@ -1843,8 +1843,14 @@ Widget* WidgetApp::hitTest(Widget* w, float x, float y)
     auto so = w->scrollOffset();
     bool clips = (so.x != 0 || so.y != 0);
 
+    // The point as a child's rectangle has it, for a scrolled child and for one that stays
+    const float px = x - abs.x, py = y - abs.y;
     for (int i = static_cast<int>(ch.size()) - 1; i >= 0; --i)
     {
+        // Far from the point (more than what adding up the origins can round): not worth working out where it is in the window
+        const Rect& r = ch[i]->rect();
+        const float cx = ch[i]->isScrollable() ? px + so.x : px, cy = ch[i]->isScrollable() ? py + so.y : py;
+        if (cx < r.x - 2.0f || cy < r.y - 2.0f || cx > r.x + r.w + 2.0f || cy > r.y + r.h + 2.0f) continue;
         // Skip children outside the viewport when parent scrolls,
         // but never clip non-scrollable children (e.g. scrollbars).
         if (clips && ch[i]->isScrollable())
@@ -2744,6 +2750,23 @@ float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, flo
     if (!font && font_) font = font_->atHeight(Theme::instance().fontSize);
     if (!font || !drawList_ || !text) return 0.0f;
     return drawList_->calcTextSize(*font, text, scale).x;
+}
+
+float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, float scale, TextWidthMemo& memo) const
+{
+    const ig::retained::Font* base = font ? font : font_;
+    if (!base || !drawList_ || !text) return 0.0f;
+    const float size = Theme::instance().fontSize;
+    auto stampNow = [&] { return (Font::epoch() + base->atlasGeneration()) * 4u + static_cast<uint32_t>(drawList_->kerning()); };
+    if (memo.font != base || memo.size != size || memo.scale != scale || memo.stamp != stampNow())
+    {
+        memo.width = textWidth(text, font, scale);
+        memo.font = base;
+        memo.size = size;
+        memo.scale = scale;
+        memo.stamp = stampNow(); // (after: measuring may have put a glyph on the atlas's page)
+    }
+    return memo.width;
 }
 
 ig::retained::TextureHandle WidgetApp::loadImageTexture(const char* path, int& outW, int& outH)

@@ -623,11 +623,12 @@ void ListWidget::removeRow(int index)
 
 void ListWidget::clearRows()
 {
-    for (auto* w: rows_) removeChild(w);
-    rows_.clear();
+    ct::Vector<Widget*> gone;
+    gone.swap(rows_);
     selectedIdx_ = -1;
     scrollOffset_ = 0.0f;
     syncScrollBar();
+    removeChildren(gone);
 }
 
 void ListWidget::connectRowPress(Widget* target, Widget* row)

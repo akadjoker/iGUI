@@ -238,6 +238,14 @@ public:
 
 private:
     ct::Vector<Node> nodes_;
+    // What each node was measured with: a hash of its texts, and the width they gave (nodes are changed through node(), by reference)
+    struct Measured
+    {
+        uint64_t texts = 0;
+        float width = 0.0f;
+    };
+    ct::Vector<Measured> measured_;
+    uint64_t measuredWith_ = 0;
     ct::Vector<Link> links_;
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's editor.nodeBg
 

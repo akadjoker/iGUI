@@ -535,6 +535,9 @@ public:
     }
     /// FontAtlas::dynamicGeneration() of the atlas this font belongs to (0 for a font made by hand).
     uint32_t atlasGeneration() const;
+    /// Moves when an atlas is built, gets another fallback face or goes away: with the generation of the atlas it tells whether a width
+    /// measured before still holds.
+    static uint32_t epoch();
 
 private:
     friend class FontAtlas;
@@ -889,6 +892,8 @@ public:
     }
 
     Vec2 calcTextSize(const Font& font, const char* text, float scale = 1.0f);
+    // A place in a long line that is no more than `x` from its start, near it: the byte and its x. False: a short text, or several lines.
+    bool textStart(const Font& font, const char* text, float scale, float x, size_t& byte, float& at) const;
 
     void addTextAligned(const Font& font, const Rect& bounds, const Color& color, const char* text,
             AlignX ax = AlignX::Left, AlignY ay = AlignY::Top);

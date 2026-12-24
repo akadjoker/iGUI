@@ -25,9 +25,12 @@
 #include <igui/widgets/AssetBrowser.hpp>
 #include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/ChartWidget.hpp>
+#include <igui/widgets/CodeEditor.hpp>
 #include <igui/widgets/ConsoleWidget.hpp>
 #include <igui/widgets/DataWidgets.hpp>
 #include <igui/widgets/InputWidgets.hpp>
+#include <igui/widgets/ItemModel.hpp>
+#include <igui/widgets/NodeEditor.hpp>
 #include <igui/widgets/ScrollWidgets.hpp>
 #include <igui/widgets/SpinSlider.hpp>
 #include <igui/widgets/TreePropertyColorWidgets.hpp>
@@ -718,6 +721,22 @@ void bigTextScene()
         RUN_IF("bigtext", "line200000_key_left", 20, [&] { h.key(Key::Left); });
     }
     {
+        Harness h(900.0f, 300.0f);
+        CodeEditor* editor = h.root()->createChild<CodeEditor>();
+        editor->setHighlighterForFile("a.cpp");
+        String line;
+        for (int i = 0; i < 20000; ++i) line += "a = b * 7;";
+        editor->setText(line);
+        h.relayout();
+        h.frames(3);
+        h.click(400.0f, 10.0f);
+        h.key(Key::End);
+        h.frames(2);
+        RUN_IF("bigtext", "code200000_frame", 10, [&] { h.frame(); });
+        RUN_IF("bigtext", "code200000_type", 5, [&] { h.type("a"); });
+        RUN_IF("bigtext", "code200000_key_left", 5, [&] { h.key(Key::Left); });
+    }
+    {
         Harness h(900.0f, 200.0f);
         BoxLayout* box = h.root()->createChild<BoxLayout>(LayoutDir::Vertical);
         String line;
@@ -796,6 +815,111 @@ void loopScenes()
         h.relayout();
         h.frames(3);
         RUN_IF("loops", "pianoroll_100000_notes_out_of_view", 20, [&] { h.frame(); });
+    }
+}
+
+// Many children, rows, nodes or cells, most of them out of the view.
+class BenchModel : public AbstractItemModel
+{
+public:
+    int rowCount(const ModelIndex&) const override { return 10000; }
+    int columnCount(const ModelIndex&) const override { return 4; }
+    String data(const ModelIndex& index, ItemRole) const override
+    {
+        char text[64];
+        snprintf(text, sizeof text, "A cell of row %d and column %d", index.row(), index.column());
+        return String(text);
+    }
+};
+
+void manyScenes()
+{
+    {
+        Harness h(500.0f, 700.0f);
+        ListWidget* list = h.root()->createChild<ListWidget>();
+        auto fill = [&]
+        {
+            for (int i = 0; i < 10000; ++i) list->addRow<Label>(String("Row ") + String::number(i));
+            h.relayout();
+        };
+        fill();
+        h.frames(3);
+        RUN_IF("many", "list10000_frame", 100, [&] { h.frame(); });
+        RUN_IF("many", "list10000_relayout", 20, [&] { h.relayout(); });
+        int n = 0;
+        RUN_IF("many", "list10000_hover", 100, [&] { h.moveTo(100.0f, 100.0f + static_cast<float>(n++ % 400)); });
+        if (wanted("many", "list10000_clear"))
+        {
+            Result r;
+            for (int rep = 0; rep < gReps; ++rep)
+            {
+                const double t0 = cpuUs();
+                list->clearRows();
+                h.frame();
+                const double dt = cpuUs() - t0;
+                if (dt < r.bestUs) r.bestUs = dt;
+                fill();
+            }
+            report("many", "list10000_clear", r);
+        }
+        if (wanted("many", "list10000_remove_first"))
+            report("many", "list10000_remove_first", measure(20, [&] { list->removeRow(0); }));
+    }
+    {
+        Harness h(500.0f, 700.0f);
+        ScrollView* view = h.root()->createChild<ScrollView>();
+        BoxLayout* box = view->setContent<BoxLayout>(LayoutDir::Vertical);
+        Label* first = nullptr;
+        for (int i = 0; i < 10000; ++i)
+        {
+            Label* l = box->createChild<Label>(String("Label ") + String::number(i));
+            if (!first) first = l;
+        }
+        h.relayout();
+        h.frames(3);
+        RUN_IF("many", "scroll10000_frame", 100, [&] { h.frame(); });
+        RUN_IF("many", "scroll10000_relayout", 20, [&] { h.relayout(); });
+        int n = 0;
+        RUN_IF("many", "scroll10000_settext_wider", 20,
+                [&]
+                {
+                    first->setText(++n & 1 ? "Label" : "Label of another width");
+                    h.frame();
+                });
+        RUN_IF("many", "scroll10000_hover", 100, [&] { h.moveTo(100.0f, 100.0f + static_cast<float>(n++ % 400)); });
+    }
+    for (int count: { 200, 2000 })
+    {
+        Harness h(1280.0f, 720.0f);
+        NodeEditor* nodes = h.root()->createChild<NodeEditor>();
+        int before = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            const int id = nodes->addNode(String("Node ") + String::number(i), static_cast<float>(i % 40) * 220.0f, static_cast<float>(i / 40) * 160.0f);
+            nodes->addPin(id, "A", PinDir::Input, PinType::Float);
+            nodes->addPin(id, "B", PinDir::Input, PinType::Float);
+            nodes->addPin(id, "Result", PinDir::Output, PinType::Float);
+            if (i > 0) nodes->addLink(before, 2, id, 0);
+            before = id;
+        }
+        h.relayout();
+        h.frames(3);
+        const char* name = count == 200 ? "nodes200_frame" : "nodes2000_frame";
+        RUN_IF("many", name, 50, [&] { h.frame(); });
+        int n = 0;
+        RUN_IF("many", count == 200 ? "nodes200_hover" : "nodes2000_hover", 50, [&] { h.moveTo(100.0f + static_cast<float>(n++ % 900), 300.0f); });
+    }
+    {
+        Harness h(900.0f, 700.0f);
+        BenchModel model;
+        DataGrid* grid = h.root()->createChild<DataGrid>();
+        grid->setModel(&model);
+        h.relayout();
+        h.frames(3);
+        RUN_IF("many", "gridmodel_frame", 100, [&] { h.frame(); });
+        int n = 0;
+        RUN_IF("many", "gridmodel_hover", 100, [&] { h.moveTo(100.0f, 100.0f + static_cast<float>(n++ % 400)); });
+        grid->setModel(nullptr);
     }
 }
 
@@ -1111,6 +1235,18 @@ int main(int argc, char** argv)
             }
         }
     } sampleDump;
+    if (gOnly && !strncmp(gOnly, "many", 4))
+    {
+        manyScenes();
+        shutdown();
+        return 0;
+    }
+    if (gOnly && !strncmp(gOnly, "bigtext", 7))
+    {
+        bigTextScene();
+        shutdown();
+        return 0;
+    }
     editorScene("editor300", 300);
     editorScene("editor3000", 3000);
     timelineScene("timeline300", 300);
@@ -1186,6 +1322,7 @@ int main(int argc, char** argv)
     bigTextScene();
     loopScenes();
     chartScenes();
+    manyScenes();
     shutdown();
     return 0;
 }

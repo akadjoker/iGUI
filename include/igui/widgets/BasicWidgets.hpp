@@ -82,6 +82,7 @@ private:
     float textSize_ = 0.0f;
     int lines_ = 1;
     mutable HintMemo hint_;               // what sizeHint() was last time: setText asks for a layout only when it changes
+    mutable TextWidthMemo width_;
     mutable float dots_ = -1.0f;
     mutable const ig::retained::Font* dotsFont_ = nullptr;
     mutable float dotsHeight_ = 0.0f;

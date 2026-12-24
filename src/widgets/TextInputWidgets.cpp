@@ -1011,25 +1011,7 @@ void TextEdit::expandTabsInto(const char* text, size_t size, int startVisCol, St
 String TextEdit::expandTabs(const String& text, int startVisCol) const
 {
     String out;
-    out.reserve(text.size());
-    int visCol = startVisCol;
-    for (size_t i = 0; i < text.size();)
-    {
-        if (text[i] == '\t')
-        {
-            int spaces = tabSize_ - (visCol % tabSize_);
-            out.append(spaces, ' ');
-            visCol += spaces;
-            i++;
-        }
-        else
-        {
-            int seqLen = utf8CharLen(text.c_str() + i);
-            for (int k = 0; k < seqLen && i + k < text.size(); k++) out += text[i + k];
-            visCol++;
-            i += seqLen;
-        }
-    }
+    expandTabsInto(text.data(), text.size(), startVisCol, out);
     return out;
 }
 
@@ -1101,8 +1083,8 @@ void TextEdit::clampPos(TextPos& p) const
 float TextEdit::colToX(PaintContext& ctx, int line, int col) const
 {
     if (line < 0 || line >= static_cast<int>(lines_.size())) return 0;
-    String sub = expandTabs(utf8Substr(lines_[line], 0, col));
-    return ctx.font.GetTextWidth(sub.c_str());
+    String sub;
+    return ctx.font.GetTextWidth(expandRange(line, 0, col, 0, sub).c_str());
 }
 
 namespace
@@ -1690,8 +1672,8 @@ void TextEdit::ensureCursorVisible()
     scrollY_ = std::max(0.0f, std::min(scrollY_, maxY));
 
     if (wordWrap_ || cursor_.line < 0 || cursor_.line >= static_cast<int>(lines_.size())) return;
-    const String before = expandTabs(utf8Substr(lines_[cursor_.line], 0, cursor_.col));
-    const float cx = WidgetApp::instance().textWidth(before.c_str(), overrideFont_, fontScale_);
+    String before;
+    const float cx = WidgetApp::instance().textWidth(expandRange(cursor_.line, 0, cursor_.col, 0, before).c_str(), overrideFont_, fontScale_);
     const float view = textViewWidth();
     const float margin = std::min(view * 0.25f, 20.0f);
     if (cx < scrollX_) scrollX_ = cx - margin;
@@ -1960,22 +1942,70 @@ void TextEdit::paint(PaintContext& ctx)
                 float cx = tx;
                 int prevCol = startCol;
                 int curVisCol = 0;
-                for (const auto& sp: spans)
+                const String& text = lines_[i];
+                const float reach = 4.0f * lineHeight();
+                size_t first = 0;
+                // The bytes of the columns, found going on from the last one asked for
+                int knownCol = startCol;
+                size_t knownByte = utf8ByteOffset(text, startCol);
+                auto byteOf = [&](int col)
                 {
+                    if (col < knownCol)
+                    {
+                        knownCol = 0;
+                        knownByte = 0;
+                    }
+                    for (; knownCol < col && knownByte < text.size(); ++knownCol) knownByte += static_cast<size_t>(utf8CharLen(text.c_str() + knownByte));
+                    return knownByte;
+                };
+                auto part = [&](int from, int to, String& out) -> const String&
+                {
+                    const size_t b0 = byteOf(from), b1 = byteOf(to);
+                    expandTabsInto(text.c_str() + b0, b1 > b0 ? b1 - b0 : 0, curVisCol, out);
+                    return out;
+                };
+                // A long line scrolled to the right starts at the last span that ends before the view (with no tab, a byte of the row's
+                // text is a byte of the line)
+                size_t startByte = 0;
+                float startX = 0.0f;
+                if (rowText.size() == text.size() && ctx.font.TextStart(rowText.c_str(), textArea.x - reach - tx, startByte, startX) && startByte > 0)
+                {
+                    bool inOrder = true;
+                    for (size_t k = 1; k < spans.size() && inOrder; ++k)
+                        inOrder = spans[k].startCol >= spans[k - 1].endCol && spans[k].endCol >= spans[k].startCol;
+                    const int seenFrom = utf8Length(text) - utf8Length(text.c_str() + startByte, text.size() - startByte);
+                    size_t low = 0, high = inOrder ? spans.size() : 0;
+                    while (low < high)
+                    {
+                        const size_t middle = (low + high) / 2;
+                        if (spans[middle].endCol <= seenFrom) low = middle + 1;
+                        else high = middle;
+                    }
+                    if (low > 0 && spans[low - 1].endCol > startCol)
+                    {
+                        first = low;
+                        const int col = spans[low - 1].endCol;
+                        cx = tx + ctx.font.GetTextWidth(part(startCol, col, rangeScratch_[0]).c_str());
+                        prevCol = curVisCol = col;
+                    }
+                }
+                for (size_t k = first; k < spans.size() && cx <= textArea.x + textArea.w + reach; ++k)
+                {
+                    const ColorSpan& sp = spans[k];
                     int s0 = std::max(sp.startCol, startCol);
                     int s1 = std::min(sp.endCol, endCol);
                     if (s0 >= s1) continue;
                     // Gap before span (default color)
                     if (s0 > prevCol)
                     {
-                        const String& gap = expandRange(i, prevCol, s0, curVisCol, rangeScratch_[0]);
+                        const String& gap = part(prevCol, s0, rangeScratch_[0]);
                         ctx.font.SetColor(textColor);
                         ctx.font.Print(gap.c_str(), cx, lty);
                         cx += ctx.font.GetTextWidth(gap.c_str());
                         curVisCol += utf8Length(gap);
                     }
                     // Colored span
-                    const String& seg = expandRange(i, s0, s1, curVisCol, rangeScratch_[1]);
+                    const String& seg = part(s0, s1, rangeScratch_[1]);
                     ctx.font.SetColor(enabled ? sp.color : textColor);
                     ctx.font.Print(seg.c_str(), cx, lty);
                     cx += ctx.font.GetTextWidth(seg.c_str());
@@ -1983,9 +2013,9 @@ void TextEdit::paint(PaintContext& ctx)
                     prevCol = s1;
                 }
                 // Trailing text after last span
-                if (prevCol < endCol)
+                if (prevCol < endCol && cx <= textArea.x + textArea.w + reach)
                 {
-                    const String& tail = expandRange(i, prevCol, endCol, curVisCol, rangeScratch_[0]);
+                    const String& tail = part(prevCol, endCol, rangeScratch_[0]);
                     ctx.font.SetColor(textColor);
                     ctx.font.Print(tail.c_str(), cx, lty);
                 }

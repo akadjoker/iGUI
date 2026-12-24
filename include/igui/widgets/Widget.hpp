@@ -118,6 +118,8 @@ struct FontProxy
     void SetColor(u8 r, u8 g, u8 b, u8 a);
     /// @brief Measure text width in pixels.
     float GetTextWidth(const char* text) const;
+    /// @brief DrawList::textStart in the font and the scale of this proxy.
+    bool TextStart(const char* text, float x, size_t& byte, float& at) const;
     /// @brief Draw text at position (x, y).
     void Print(const char* text, float x, float y, const void* clipHint = nullptr);
 };
@@ -492,6 +494,16 @@ struct Edges
     {
         return top == o.top && right == o.right && bottom == o.bottom && left == o.left;
     }
+};
+
+// The width of a text as it was last measured, and with what (WidgetApp::textWidth). A widget clears it (= TextWidthMemo()) with its text.
+struct TextWidthMemo
+{
+    const ig::retained::Font* font = nullptr;
+    float size = 0.0f; // of the theme's text, and what it is scaled by
+    float scale = 0.0f;
+    uint32_t stamp = 0;
+    float width = 0.0f;
 };
 
 // The size hint a widget had the last time it was worked out: what lets the setter of a text tell a change that moves the
@@ -1188,6 +1200,8 @@ public:
     }
 
 protected:
+    /// @brief removeChild for each of them, all children of this widget, in one pass over the children.
+    void removeChildren(const ct::Vector<Widget*>& gone);
     Rect rect_;
     Widget* parent_ = nullptr;
     ct::Vector<Widget*> children_;

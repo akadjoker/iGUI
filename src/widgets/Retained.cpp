@@ -422,6 +422,12 @@ bool FontAtlas::Impl::loadSystemEmoji()
     return false;
 }
 
+static uint32_t gFontEpoch = 1;
+uint32_t Font::epoch()
+{
+    return gFontEpoch;
+}
+
 FontAtlas::FontAtlas()
         : impl_(new Impl)
 {
@@ -429,6 +435,7 @@ FontAtlas::FontAtlas()
 
 FontAtlas::~FontAtlas()
 {
+    ++gFontEpoch;
     // The manager caches the font of the last paint to measure text with: it must not outlive us.
     if (WidgetApp* app = WidgetApp::existing()) app->forgetAtlas(*this);
     delete impl_;
@@ -451,12 +458,14 @@ bool FontAtlas::addFallbackFont(const unsigned char* ttfData, int ttfSize, int f
     size_t at = impl_->fallbacks.size();
     if (impl_->systemEmoji == 2 && at > 0) --at;
     impl_->fallbacks.insert(impl_->fallbacks.begin() + at, face);
+    ++gFontEpoch;
     return true;
 }
 
 void FontAtlas::setSystemEmoji(bool on)
 {
     if (!impl_) return;
+    ++gFontEpoch;
     if (on)
     {
         if (impl_->systemEmoji == 0) impl_->systemEmoji = 1;
@@ -1015,6 +1024,7 @@ int FontAtlas::addFontDefault(float pixelHeight)
 
 bool FontAtlas::build()
 {
+    ++gFontEpoch;
     if (pending_.empty()) return false;
 
     bool anyBaked = false;
@@ -2084,6 +2094,172 @@ void DrawList::addImage(TextureHandle texture, const Rect& rect, const Rect& uv,
     addCmd(offset, 6, texture);
 }
 
+// ── Long texts ───────────────────────────────────────────────────────
+// A line of thousands of letters is measured (whole, and up to the cursor) and drawn in every frame. Its running width is kept every
+// kBlock bytes, with a hash of each block to know the text by: measuring reads the hashes and the last block, drawing starts at the
+// last mark before the clip. The text itself is not copied, and what no frame asks for goes.
+namespace
+{
+constexpr size_t kBlock = 512;
+constexpr size_t kLongText = 1024;
+
+struct TextMark
+{
+    uint32_t at = 0; // (no sequence that starts before it reaches the next block)
+    uint32_t previous = 0;
+    float width = 0.0f;  // of the line so far
+    float widest = 0.0f; // of the lines before
+    int lines = 1;
+};
+
+struct LongText
+{
+    const Font* font = nullptr;
+    float height = 0.0f;
+    float scale = 0.0f;
+    uint32_t epoch = 0;
+    uint32_t generation = 0;
+    bool kern = false;
+    uint32_t used = 0; // the frame that asked last
+    ct::Vector<uint64_t> hashes; // of the blocks
+    ct::Vector<TextMark> marks;  // the state before each block, and after the last
+};
+
+LongText gLongTexts[4];
+uint32_t gLongFrame = 0;
+ct::Vector<uint64_t> gTextHashes;
+
+uint64_t hashBlock(const char* p)
+{
+    uint64_t lane[4] = { 1, 2, 3, 4 };
+    for (size_t i = 0; i < kBlock; i += 32)
+    {
+        uint64_t w[4];
+        memcpy(w, p + i, 32);
+        for (int k = 0; k < 4; ++k)
+        {
+            lane[k] = (lane[k] ^ w[k]) * 0x9E3779B97F4A7C15ull;
+            lane[k] ^= lane[k] >> 32;
+        }
+    }
+    uint64_t h = 0;
+    for (int k = 0; k < 4; ++k) h = (h ^ lane[k]) * 0xD6E8FEB86659FD93ull + (h >> 29);
+    return h;
+}
+
+// Goes on from `m` to `stop` (the first letter that starts there or after it) or to the end of the text.
+void walkText(const Font& font, const char* text, size_t stop, float scale, bool kern, TextMark& m)
+{
+    const char* cursor = text + m.at;
+    const char* end = text + stop;
+    while (cursor < end && *cursor)
+    {
+        const uint32_t codepoint = static_cast<unsigned char>(*cursor) < 0x80 ? static_cast<unsigned char>(*cursor++) : decodeUtf8(cursor);
+        if (codepoint == '\n')
+        {
+            if (m.width > m.widest) m.widest = m.width;
+            m.width = 0.0f;
+            ++m.lines;
+            m.previous = 0;
+            continue;
+        }
+        const FontGlyph* glyph = font.findGlyph(codepoint);
+        if (!glyph) continue;
+        if (kern && m.previous) m.width += font.pairKerning(m.previous, codepoint) * scale;
+        m.width += glyph->advanceX * scale;
+        m.previous = codepoint;
+    }
+    m.at = static_cast<uint32_t>(cursor - text);
+}
+
+// The marks of a text: those of its whole blocks (`blocks` of them) are good, a kept text may have more.
+const LongText& longText(const Font& font, const char* text, size_t length, float scale, bool kern, size_t& blocks)
+{
+    blocks = length / kBlock;
+    gTextHashes.resize(blocks);
+    for (size_t i = 0; i < blocks; ++i) gTextHashes[i] = hashBlock(text + i * kBlock);
+
+    LongText* best = nullptr;
+    LongText* oldest = &gLongTexts[0];
+    size_t same = 0;
+    for (LongText& t: gLongTexts)
+    {
+        if (static_cast<int32_t>(t.used - oldest->used) < 0) oldest = &t;
+        if (t.font != &font || t.height != font.pixelHeight() || t.scale != scale || t.kern != kern || t.epoch != Font::epoch() ||
+                t.generation != font.atlasGeneration())
+            continue;
+        const size_t most = t.hashes.size() < blocks ? t.hashes.size() : blocks;
+        size_t n = 0;
+        while (n < most && t.hashes[n] == gTextHashes[n]) ++n;
+        if (!best || n > same)
+        {
+            best = &t;
+            same = n;
+        }
+    }
+    // A text that shares less than half with every kept one is another text, not the same one after an edit
+    if (!best || (same < blocks && same * 2 < best->hashes.size()))
+    {
+        best = oldest;
+        same = 0;
+        best->font = &font;
+        best->height = font.pixelHeight();
+        best->scale = scale;
+        best->kern = kern;
+        best->epoch = Font::epoch();
+        best->generation = font.atlasGeneration();
+        best->hashes.clear();
+        best->marks.clear();
+        best->marks.push_back(TextMark());
+    }
+    best->used = gLongFrame;
+    if (same < blocks)
+    {
+        best->hashes.resize(same);
+        best->marks.resize(same + 1);
+        best->hashes.reserve(blocks);
+        best->marks.reserve(blocks + 1);
+        for (size_t i = same; i < blocks; ++i)
+        {
+            TextMark m = best->marks[i];
+            walkText(font, text, (i + 1) * kBlock - 4, scale, kern, m);
+            best->hashes.push_back(gTextHashes[i]);
+            best->marks.push_back(m);
+        }
+        // a glyph that found no room on the atlas's page started it again: these widths still hold, for the page as it is now
+        best->generation = font.atlasGeneration();
+    }
+    return *best;
+}
+
+// The last mark of the blocks that is not past x
+size_t markBefore(const LongText& t, size_t blocks, float x)
+{
+    size_t low = 0, high = blocks;
+    while (low < high)
+    {
+        const size_t middle = (low + high + 1) / 2;
+        if (t.marks[middle].width < x) low = middle;
+        else high = middle - 1;
+    }
+    return low;
+}
+
+// Frees what no frame asked for in a while.
+void ageLongTexts()
+{
+    ++gLongFrame;
+    for (LongText& t: gLongTexts)
+    {
+        if (!t.font || gLongFrame - t.used < 120) continue;
+        t = LongText();
+        t.used = gLongFrame - 120;
+        ct::Vector<uint64_t> none;
+        gTextHashes.swap(none);
+    }
+}
+} // namespace
+
 void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const char* text,
         float scale)
 {
@@ -2097,8 +2273,28 @@ void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const cha
     size_t quads = 0;
     const bool plain = transformStack_.empty(); // (no transform: the points are not mapped)
 
+    // A long line: only what the clip shows
+    float stopX = 1.0e30f;
+    if (plain && memchr(text, 0, kLongText) == nullptr)
+    {
+        const size_t length = strlen(text);
+        size_t blocks = 0;
+        const LongText& known = longText(font, text, length, scale, kern, blocks);
+        if (known.marks[blocks].lines == 1 && !strchr(text + known.marks[blocks].at, '\n'))
+        {
+            const Rect clip = currentClip();
+            const float reach = 4.0f * font.lineHeight() * scale;
+            const TextMark& start = known.marks[markBefore(known, blocks, clip.x - reach - pos.x)];
+            text += start.at;
+            pen.x += start.width;
+            previous = start.previous;
+            stopX = clip.x + clip.w + reach;
+        }
+    }
+
     while (*text)
     {
+        if (pen.x > stopX) break;
         // (an ASCII letter without the call)
         const uint32_t codepoint = static_cast<unsigned char>(*text) < 0x80 ? static_cast<unsigned char>(*text++) : decodeUtf8(text);
         if (codepoint == '\n')
@@ -2161,6 +2357,18 @@ void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const cha
     addCmd(offset, static_cast<uint32_t>(indices_.size()) - offset, font.texture());
 }
 
+bool DrawList::textStart(const Font& font, const char* text, float scale, float x, size_t& byte, float& at) const
+{
+    if (!text || memchr(text, 0, kLongText) != nullptr) return false;
+    size_t blocks = 0;
+    const LongText& known = longText(font, text, strlen(text), scale, kerns(font), blocks);
+    if (known.marks[blocks].lines != 1) return false;
+    const TextMark& mark = known.marks[markBefore(known, blocks, x)];
+    byte = mark.at;
+    at = mark.width;
+    return true;
+}
+
 Vec2 DrawList::calcTextSize(const Font& font, const char* text, float scale)
 {
     if (!text) return { 0.0f, 0.0f };
@@ -2174,6 +2382,14 @@ Vec2 DrawList::calcTextSize(const Font& font, const char* text, float scale)
 
     while (*cursor)
     {
+        if (cursor - text >= static_cast<ptrdiff_t>(kLongText))
+        {
+            const size_t length = strlen(text);
+            size_t blocks = 0;
+            TextMark m = longText(font, text, length, scale, kern, blocks).marks[blocks];
+            walkText(font, text, length, scale, kern, m);
+            return { m.width > m.widest ? m.width : m.widest, font.lineHeight() * scale * static_cast<float>(m.lines) };
+        }
         const uint32_t codepoint = static_cast<unsigned char>(*cursor) < 0x80 ? static_cast<unsigned char>(*cursor++) : decodeUtf8(cursor);
         if (codepoint == '\n')
         {
@@ -3374,6 +3590,7 @@ void SetWhitePixel(TextureHandle atlas, Vec2 whiteUV)
 
 void NewFrame()
 {
+    ageLongTexts();
     auto& ctx = current();
     ctx.drawList.clear();
     ctx.transDrawList.clear();
