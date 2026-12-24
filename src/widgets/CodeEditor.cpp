@@ -330,6 +330,7 @@ void CodeEditor::onLinesChanged(int line, int removed, int inserted)
             if (inserted == 0)
             {
                 breakpoints_.erase(breakpoints_.begin() + i);
+                breakpointOff_.erase(breakpointOff_.begin() + i);
                 continue;
             }
             at = line + inserted - 1;
@@ -476,6 +477,7 @@ void CodeEditor::setBreakpoint(int line, bool on)
             if (!on)
             {
                 breakpoints_.erase(breakpoints_.begin() + i);
+                breakpointOff_.erase(breakpointOff_.begin() + i);
                 markDirty();
             }
             return;
@@ -483,6 +485,7 @@ void CodeEditor::setBreakpoint(int line, bool on)
     if (on && line >= 0)
     {
         breakpoints_.push_back(line);
+        breakpointOff_.push_back(0);
         markDirty();
     }
 }
@@ -491,6 +494,23 @@ bool CodeEditor::hasBreakpoint(int line) const
 {
     for (int at: breakpoints_)
         if (at == line) return true;
+    return false;
+}
+
+void CodeEditor::setBreakpointEnabled(int line, bool enabled)
+{
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+        if (breakpoints_[i] == line && (breakpointOff_[i] != 0) == enabled)
+        {
+            breakpointOff_[i] = enabled ? 0 : 1;
+            markDirty();
+        }
+}
+
+bool CodeEditor::isBreakpointEnabled(int line) const
+{
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+        if (breakpoints_[i] == line) return breakpointOff_[i] == 0;
     return false;
 }
 
@@ -520,12 +540,15 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         ctx.fill.SetColor(255, 205, 65, 45);
         ctx.fill.Rectangle(abs.x + gutterW_, y, abs.w - gutterW_, lh, true);
     }
-    for (int line: breakpoints_)
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
     {
+        const int line = breakpoints_[i];
         if (line < 0 || line >= lineCount() || isLineHidden(line)) continue;
         const float y = abs.y + logicalToVisualRow(line) * lh - scrollY_;
         if (y + lh < abs.y || y > abs.y + abs.h) continue;
-        ctx.fill.SetColor(220, 60, 60, 255);
+        if (breakpointOff_[i]) ctx.fill.SetColor(130, 130, 138, 255);
+        else
+            ctx.fill.SetColor(220, 60, 60, 255);
         ctx.fillCircle(columnX + bpW * 0.5f, y + lh * 0.5f, std::min(bpW, lh) * 0.3f);
     }
     if (executionLine_ >= 0 && executionLine_ < lineCount() && !isLineHidden(executionLine_))

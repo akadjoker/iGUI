@@ -112,9 +112,13 @@ public:
     }
     void setBreakpoint(int line, bool on);
     bool hasBreakpoint(int line) const;
+    /// @brief A breakpoint that is off keeps its place and is drawn grey. A new one is on.
+    void setBreakpointEnabled(int line, bool enabled);
+    bool isBreakpointEnabled(int line) const;
     void clearBreakpoints()
     {
         breakpoints_.clear();
+        breakpointOff_.clear();
         markDirty();
     }
     const ct::Vector<int>& breakpoints() const
@@ -805,6 +809,7 @@ private:
     int lineAtVisualRow(int vRow);
     bool showBreakpoints_ = false;
     ct::Vector<int> breakpoints_;
+    ct::Vector<unsigned char> breakpointOff_; // of the same place in breakpoints_
     int executionLine_ = -1;
 
     // ── Undo / Redo ──────────────────────────────────────────────────────

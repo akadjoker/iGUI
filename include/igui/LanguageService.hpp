@@ -397,6 +397,8 @@ public:
 
     void setBuiltinSnippets(bool on) { builtinSnippets_ = on; }
     void setOtherDocuments(bool on) { otherDocuments_ = on; }
+    // The words of the text itself: off when the host knows every name it can offer.
+    void setTextWords(bool on) { textWords_ = on; }
     // A snippet of the host for a language ("C#", "Java", "C++"; empty for all).
     void addSnippet(const char* language, const char* trigger, const char* body, const char* detail = "");
     // Lists a folder for #include "...": names, with a trailing '/' for folders.
@@ -417,6 +419,7 @@ private:
     String includeFolder_;
     bool builtinSnippets_ = true;
     bool otherDocuments_ = true;
+    bool textWords_ = true;
 };
 
 // The built-in snippets of a language: { trigger, body } pairs ending with {nullptr, nullptr}.

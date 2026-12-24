@@ -93,14 +93,14 @@ ConsoleWidget::ConsoleWidget()
 //  Logging API
 // ═════════════════════════════════════════════════════════════════════════════
 
-void ConsoleWidget::log(LogLevel level, const String& message)
+void ConsoleWidget::log(LogLevel level, const String& message, uint64_t tag)
 {
     float ts = ig::retained::GetIO().deltaTime; // approximate — callers can set real ts
 
     if (collapse_ && !entries_.empty())
     {
         auto& last = entries_.back();
-        if (last.level == level && last.message == message)
+        if (last.level == level && last.tag == tag && last.message == message)
         {
             last.count++;
             updateCount(level, 1);
@@ -109,7 +109,7 @@ void ConsoleWidget::log(LogLevel level, const String& message)
         }
     }
 
-    entries_.push_back({ level, message, ts, 1, countLines(message) });
+    entries_.push_back({ level, message, ts, 1, countLines(message), tag });
     if (visibleValid_ && passesFilter(entries_.back())) appendRow(firstSerial_ + entries_.size() - 1);
     updateCount(level, 1);
     trimEntries();

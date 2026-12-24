@@ -50,6 +50,7 @@ struct LogEntry
     float timestamp = 0; // seconds since app start
     int count = 1;       // collapse duplicate consecutive messages
     int lines = 1;       // lines of the message (ConsoleWidget::log counts them)
+    uint64_t tag = 0;    // of the host: what the message is about
 };
 
 class ConsoleWidget : public Widget, public LineClipTarget
@@ -59,8 +60,8 @@ public:
 
     ConsoleWidget();
 
-    /// @brief Log a message at a given level.
-    void log(LogLevel level, const String& message);
+    /// @brief Log a message at a given level. The tag comes back in the entry (LogEntry::tag).
+    void log(LogLevel level, const String& message, uint64_t tag = 0);
     /// @brief Log a printf-style formatted message.
     void logf(LogLevel level, const char* fmt, ...);
     /// @brief Clear all log entries.

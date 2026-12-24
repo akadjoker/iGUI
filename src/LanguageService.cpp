@@ -979,7 +979,7 @@ void WordsLanguageService::completionItems(LanguageClient& client, const Complet
     const size_t cap = 2000;
     for (const String& w: client.words())
     {
-        if (out.size() >= cap) break;
+        if (!textWords_ || out.size() >= cap) break;
         if (w == r.prefix) continue;
         add(w, CompletionKind::Text, "");
     }
