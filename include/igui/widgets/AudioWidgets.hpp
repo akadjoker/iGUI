@@ -864,13 +864,19 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
 
-private:
+protected:
     struct EnvPair
     {
         float mn, mx;
     };
     void buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const;
+
+private:
+    EnvPair peakBetween(int ch, int s0, int s1) const;
     ct::Vector<EnvPair> env_;
+    // The peaks of each block of samples, and of each block of those blocks: channel by channel, one after another
+    static constexpr int kPeakBlock = 64;
+    ct::Vector<EnvPair> peaks_[3];
 
     ct::Vector<float> samples_;
     int sampleCount_ = 0, channels_ = 1;

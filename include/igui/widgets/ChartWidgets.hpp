@@ -572,6 +572,7 @@ public:
 
 private:
     ct::Vector<CurveData> curves_;
+    ct::Vector<unsigned char> taken_; // scratch of paintKeys
     Color bgColor_ = Color(28, 30, 34, 255);
 
     float viewMinT_ = 0, viewMaxT_ = 2;

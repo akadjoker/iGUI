@@ -2070,7 +2070,10 @@ void DrawList::addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, const Color& color)
 
 void DrawList::addTriangle(Vec2 a, Vec2 b, Vec2 c, const Color& color, float thickness)
 {
-    addPolyline({ a, b, c }, color, thickness, true);
+    path_.push_back(a);
+    path_.push_back(b);
+    path_.push_back(c);
+    pathStroke(color, thickness, true);
 }
 
 void DrawList::addImage(TextureHandle texture, const Rect& rect, const Rect& uv, const Color& color)

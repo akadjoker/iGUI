@@ -4,6 +4,8 @@
 
 #include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/ChartWidget.hpp>
+#include <igui/widgets/ChartWidgets.hpp>
 #include <igui/widgets/CodeEditor.hpp>
 #include <igui/widgets/NodeEditor.hpp>
 #include <igui/widgets/ScrollWidgets.hpp>
@@ -515,12 +517,200 @@ void testManyNotes()
     check(sameNote && pressed > 10, "a press on a piano roll of many notes finds the topmost note");
 }
 
+// ── Chart ────────────────────────────────────────────────────────────
+
+void fillChart(Chart& chart, const ct::Vector<ct::Vector<float>>& xs, const ct::Vector<ct::Vector<float>>& ys, bool scatter)
+{
+    chart.clear();
+    for (size_t s = 0; s < xs.size(); ++s)
+        if (scatter && s == 0) chart.scatter(xs[s], ys[s], "dots");
+        else chart.plot(xs[s], ys[s], "line");
+}
+
+void testChartKeepsItsPoints()
+{
+    // A chart that has been changed draws what one made anew does
+    Harness h(700, 400);
+    Rng rng(5);
+    bool same = true;
+    const auto numbers = [&](size_t n, bool ordered)
+    {
+        ct::Vector<float> v;
+        for (size_t i = 0; i < n; ++i) v.push_back(ordered ? static_cast<float>(i) : static_cast<float>(rng.below(1000)));
+        return v;
+    };
+    for (int round = 0; round < 3; ++round)
+    {
+        const bool scatter = round != 1;
+        Chart* chart = h.root()->createChild<Chart>();
+        chart->setRect({ 10, 10, 600, 300 });
+        ct::Vector<ct::Vector<float>> xs, ys;
+        for (int s = 0; s < 2; ++s)
+        {
+            xs.push_back(numbers(3000, true));
+            ys.push_back(numbers(3000, false));
+        }
+        fillChart(*chart, xs, ys, scatter);
+        bool shown = true;
+        Color color(200, 90, 60);
+        float width = 2.0f;
+        Rect rect(10, 10, 600, 300);
+        for (int step = 0; step < 25; ++step)
+        {
+            const size_t s = static_cast<size_t>(rng.below(2));
+            switch (rng.below(8))
+            {
+            case 0:
+                ys[s] = numbers(3000, false);
+                chart->setSeriesValues(static_cast<int>(s), ys[s]);
+                break;
+            case 1:
+                xs[s] = numbers(3000, true);
+                for (float& x: xs[s]) x *= 0.5f;
+                chart->setSeriesX(static_cast<int>(s), xs[s]);
+                break;
+            case 2: shown = !shown; break;
+            case 3: color.a = color.a == 255 ? 120 : 255; break;
+            case 4: width = static_cast<float>(1 + rng.below(4)); break;
+            case 5: rect = Rect(static_cast<float>(rng.below(40)), 10, static_cast<float>(300 + rng.below(300)), 300); break;
+            case 6:
+                ys[s] = numbers(static_cast<size_t>(1 + rng.below(3000)), false);
+                xs[s] = numbers(ys[s].size(), true);
+                fillChart(*chart, xs, ys, scatter);
+                break;
+            default: break;
+            }
+            const auto look = [&](Chart& c)
+            {
+                c.setRect(rect);
+                c.setSeriesVisible(1, shown);
+                c.setSeriesColor(0, color);
+                c.setLineWidth(width);
+            };
+            look(*chart);
+            h.frames(2);
+            const Drawn kept(h);
+            chart->setVisible(false);
+            Chart* anew = h.root()->createChild<Chart>();
+            fillChart(*anew, xs, ys, scatter);
+            look(*anew);
+            h.frames(2);
+            const Drawn fresh(h);
+            same = same && kept == fresh && kept.vertices.size() > 100;
+            h.root()->removeChild(anew);
+            chart->setVisible(true);
+        }
+        h.root()->removeChild(chart);
+        h.frame();
+    }
+    check(same, "a chart that keeps where its points are draws what a new one does");
+}
+
 // ── Folds ────────────────────────────────────────────────────────────
 
 struct RowsEditor : CodeEditor
 {
     using CodeEditor::logicalToVisualRow;
 };
+
+struct OpenWave : WaveformView
+{
+    // The lowest and highest of each column, against every sample of it
+    bool agrees(const ct::Vector<float>& data, int channels, float from, float to, int columns)
+    {
+        ct::Vector<EnvPair> env;
+        const int count = static_cast<int>(data.size()) / channels;
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            buildEnvelope(env, ch, from, to, columns);
+            if (static_cast<int>(env.size()) != columns) return false;
+            for (int px = 0; px < columns; ++px)
+            {
+                const float t0 = from + (to - from) * (float(px) / columns), t1 = from + (to - from) * (float(px + 1) / columns);
+                int s0 = int(t0 * count), s1 = int(t1 * count);
+                s0 = s0 < 0 ? 0 : s0 > count - 1 ? count - 1 : s0;
+                s1 = s1 < s0 ? s0 : s1 > count - 1 ? count - 1 : s1;
+                bool any = false;
+                float low = 0.0f, high = 0.0f;
+                for (int k = s0; k <= s1; ++k)
+                {
+                    const float v = data[static_cast<size_t>(k * channels + ch)];
+                    if (v != v) continue;
+                    if (!any || v < low) low = v;
+                    if (!any || v > high) high = v;
+                    any = true;
+                }
+                if (env[static_cast<size_t>(px)].mn != low || env[static_cast<size_t>(px)].mx != high) return false;
+            }
+        }
+        return true;
+    }
+};
+
+void testWavePeaks()
+{
+    Rng rng(11);
+    OpenWave wave;
+    bool same = true;
+    const int counts[] = { 1, 2, 63, 64, 65, 128, 4095, 4096, 4097, 9000, 300000 }; // (the last one has a block of the third level)
+    for (const int count: counts)
+        for (int channels = 1; channels <= 3; ++channels)
+        {
+            ct::Vector<float> data;
+            for (int i = 0; i < count * channels; ++i) data.push_back(rng.below(500) == 0 ? nanf("") : static_cast<float>(rng.below(2001)) / 1000.0f - 1.0f);
+            wave.setSamples(data.data(), static_cast<int>(data.size()), channels);
+            same = same && wave.agrees(data, channels, 0.0f, 1.0f, 1) && wave.agrees(data, channels, 0.0f, 1.0f, 700);
+            for (int k = 0; k < 6; ++k)
+            {
+                const float from = static_cast<float>(rng.below(900)) / 1000.0f;
+                same = same && wave.agrees(data, channels, from, from + (1.0f - from) * static_cast<float>(1 + rng.below(1000)) / 1000.0f, 1 + static_cast<int>(rng.below(900)));
+            }
+        }
+    check(same, "the peaks kept of a waveform are the ones of its samples");
+    wave.clearSamples();
+    const float one = 0.5f;
+    wave.setSamples(&one, 1);
+    check(wave.agrees({ 0.5f }, 1, 0.0f, 1.0f, 4), "a shorter sound leaves no peaks of the one before");
+}
+
+void testCurveKeys()
+{
+    Rng rng(12);
+    bool same = true;
+    for (int round = 0; round < 60; ++round)
+    {
+        ct::Vector<CurveKey> keys;
+        double time = 0.0;
+        for (size_t i = 0, n = 2 + rng.below(40); i < n; ++i)
+        {
+            CurveKey k;
+            time += rng.chance(20) ? 0.0 : static_cast<double>(1 + rng.below(100)) / 50.0; // (some at the same time)
+            k.time = time;
+            k.value = static_cast<float>(rng.below(100));
+            k.tangentMode = static_cast<TangentMode>(rng.below(3));
+            keys.push_back(k);
+        }
+        for (int q = 0; q < 60; ++q)
+        {
+            const double t = q % 3 == 0 ? keys[rng.below(keys.size())].time : time * static_cast<double>(rng.below(1000)) / 1000.0;
+            float want = t <= keys[0].time ? keys[0].value : keys.back().value;
+            if (t > keys[0].time && t < keys.back().time)
+                for (size_t i = 0; i + 1 < keys.size(); ++i)
+                    if (t >= keys[i].time && t <= keys[i + 1].time)
+                    {
+                        // the segment on its own, inside a key before and one after so that its ends are not the ends of the curve
+                        ct::Vector<CurveKey> pair;
+                        pair.push_back(keys[i]);
+                        pair.push_back(keys[i + 1]);
+                        want = t == keys[i + 1].time ? keys[i + 1].value : CurveEditor::evaluateKeys(pair, t);
+                        break;
+                    }
+            const float got = CurveEditor::evaluateKeys(keys, t);
+            same = same && fabsf(got - want) < 0.01f;
+        }
+    }
+    check(same, "a curve finds the segment of a time");
+}
 
 void testFolds()
 {
@@ -704,6 +894,9 @@ int main()
     testColours(true);
     testCodeTyping();
     testManyNotes();
+    testChartKeepsItsPoints();
+    testWavePeaks();
+    testCurveKeys();
     testFolds();
     testHit();
     testNodes();

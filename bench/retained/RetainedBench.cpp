@@ -19,6 +19,25 @@
 // docs/FONTS-GL.md has the numbers and the sweep.
 #include "../../tests/EditorTree.hpp"
 
+#include <igui/widgets/AutomotiveWidgets.hpp>
+#include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/BusyIndicator.hpp>
+#include <igui/widgets/ChartWidgets.hpp>
+#include <igui/widgets/DockPanel.hpp>
+#include <igui/widgets/GizmoWidgets.hpp>
+#include <igui/widgets/ImageWorkspace.hpp>
+#include <igui/widgets/LayoutWidgets.hpp>
+#include <igui/widgets/MenuWidgets.hpp>
+#include <igui/widgets/PlotChart.hpp>
+#include <igui/widgets/RangeSlider.hpp>
+#include <igui/widgets/ShortcutEdit.hpp>
+#include <igui/widgets/SideTabBar.hpp>
+#include <igui/widgets/TitleBar.hpp>
+#include <igui/widgets/StateMachineEditor.hpp>
+#include <igui/widgets/ThumbnailGrid.hpp>
+#include <igui/widgets/Timeline.hpp>
+#include <igui/widgets/ToolBar.hpp>
+#include <igui/widgets/ViewWidgets.hpp>
 #include <igui/widgets/AppWidgets.hpp>
 #include <igui/widgets/ComboBox.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
@@ -939,6 +958,140 @@ void manyScenes()
     }
 }
 
+// The widgets that hold data, each with a lot of it: an idle frame, a pointer over it, the wheel, and a relayout.
+template<typename Make>
+void heavyScene(const char* name, Make make)
+{
+    const char* const kinds[] = { "frame", "hover", "wheel", "relayout" };
+    char labels[4][64];
+    bool any = false;
+    for (int i = 0; i < 4; ++i)
+    {
+        snprintf(labels[i], sizeof labels[i], "%s_%s", name, kinds[i]);
+        any = any || wanted("heavy", labels[i]);
+    }
+    if (!any) return;
+    Harness h(900.0f, 700.0f);
+    make(h);
+    h.relayout();
+    h.frames(3);
+    h.moveTo(300.0f, 300.0f);
+    h.frames(20);
+    int n = 0;
+    RUN_IF("heavy", labels[0], 10, [&] { h.frame(); });
+    RUN_IF("heavy", labels[1], 10, [&] { h.moveTo(300.0f, 200.0f + static_cast<float>(n++ % 300)); });
+    RUN_IF("heavy", labels[2], 10, [&] { h.wheel(n++ % 2 ? 1.0f : -1.0f); });
+    RUN_IF("heavy", labels[3], 5, [&] { h.relayout(); });
+}
+
+template<typename Tree>
+void fillTree(Tree* w, int groups)
+{
+    for (int i = 0; i < groups; ++i)
+    {
+        TreeNode* r = w->addRoot(String("Group ") + String::number(i));
+        for (int k = 0; k < 100; ++k) r->addChild(String("Node ") + String::number(k));
+        r->setExpanded(true);
+    }
+}
+
+void heavyScenes()
+{
+    const auto text = [](const char* what, int i) { return String(what) + " " + String::number(i); };
+    heavyScene("listbox_100k", [&](Harness& h) { ListBox* w = h.root()->createChild<ListBox>(); for (int i = 0; i < 100000; ++i) w->addItem(text("Item", i)); });
+    heavyScene("treeview_50k", [&](Harness& h) { fillTree(h.root()->createChild<TreeView>(), 500); });
+    heavyScene("outliner_20k", [&](Harness& h) { fillTree(h.root()->createChild<Outliner>(), 200); });
+    heavyScene("console_50k",
+            [&](Harness& h)
+            {
+                ConsoleWidget* w = h.root()->createChild<ConsoleWidget>();
+                w->setMaxLines(50000);
+                for (int i = 0; i < 50000; ++i) w->log(LogLevel::Info, text("A line of the log, number", i));
+            });
+    heavyScene("waveform_4M",
+            [&](Harness& h)
+            {
+                ct::Vector<float> v;
+                v.resize(4000000);
+                for (size_t i = 0; i < v.size(); ++i) v[i] = static_cast<float>(i % 200) * 0.01f - 1.0f;
+                h.root()->createChild<WaveformView>()->setSamples(v.data(), static_cast<int>(v.size()));
+            });
+    heavyScene("curve_20k_keys",
+            [&](Harness& h)
+            {
+                CurveEditor* w = h.root()->createChild<CurveEditor>();
+                const int c = w->addCurve("c", Color(255, 0, 0, 255));
+                for (int i = 0; i < 20000; ++i) w->addKey(c, static_cast<float>(i) * 0.0001f, static_cast<float>(i % 10) * 0.1f);
+            });
+    heavyScene("timeline_100k_keys",
+            [&](Harness& h)
+            {
+                Timeline* w = h.root()->createChild<Timeline>();
+                for (int t = 0; t < 20; ++t)
+                {
+                    w->addTrack("Track", TrackKind::Video);
+                    for (int i = 0; i < 5000; ++i) w->addKeyframe(t, i * 0.1);
+                }
+                w->setTimeRange(0.0, 500.0);
+            });
+    heavyScene("plot_200k",
+            [&](Harness& h)
+            {
+                PlotWidget* w = h.root()->createChild<PlotWidget>();
+                ct::Vector<float> v;
+                for (int i = 0; i < 200000; ++i) v.push_back(sinf(static_cast<float>(i) * 0.001f));
+                w->setPoints(w->addSeries("s", Color(255, 0, 0, 255)), v);
+            });
+    heavyScene("propgrid_5000",
+            [&](Harness& h)
+            {
+                PropertyGrid* w = h.root()->createChild<PropertyGrid>();
+                for (int i = 0; i < 5000; ++i)
+                {
+                    if (i % 20 == 0) w->addSection(text("Section", i));
+                    w->addFloat(text("Value", i), 1.5f, 0.0f, 10.0f);
+                }
+            });
+    heavyScene("thumbnails_20k", [&](Harness& h) { ThumbnailGrid* w = h.root()->createChild<ThumbnailGrid>(); for (int i = 0; i < 20000; ++i) w->addItem(text("Picture", i)); });
+    heavyScene("assets_20k",
+            [&](Harness& h)
+            {
+                AssetBrowser* w = h.root()->createChild<AssetBrowser>();
+                for (int i = 0; i < 20000; ++i)
+                {
+                    AssetItem it;
+                    it.name = text("Asset", i);
+                    w->addItem(it);
+                }
+            });
+    heavyScene("states_1000",
+            [&](Harness& h)
+            {
+                StateMachineEditor* w = h.root()->createChild<StateMachineEditor>();
+                for (int i = 0; i < 1000; ++i)
+                {
+                    w->addState(text("State", i), static_cast<float>(i % 40) * 200.0f, static_cast<float>(i / 40) * 90.0f);
+                    if (i) w->addTransition(i - 1, i);
+                }
+            });
+    heavyScene("tabs_500", [&](Harness& h) { TabLayout* w = h.root()->createChild<TabLayout>(); for (int i = 0; i < 500; ++i) w->addTab<Label>(text("Tab", i), "page"); });
+    heavyScene("flow_5000", [&](Harness& h) { FlowLayout* w = h.root()->createChild<ScrollView>()->setContent<FlowLayout>(); for (int i = 0; i < 5000; ++i) w->createChild<Button>(text("B", i)); });
+    heavyScene("richtext_5000",
+            [&](Harness& h)
+            {
+                String md;
+                for (int i = 0; i < 5000; ++i) md += text("Some **bold** text and a [link](x), paragraph", i) + "\n\n";
+                h.root()->createChild<RichText>()->setMarkdown(md);
+            });
+    heavyScene("histogram_1M",
+            [&](Harness& h)
+            {
+                ct::Vector<float> v;
+                for (int i = 0; i < 1000000; ++i) v.push_back(static_cast<float>((i * 37) % 1000));
+                h.root()->createChild<HistogramWidget>()->setData(v);
+            });
+}
+
 // The Chart with many points: one idle frame (the chart repaints everything it has), a mouse move over it (the frame and
 // the search for the point under the pointer), and the cost of giving it the data (a copy of the numbers) and of binning a
 // histogram. Only the calls that exist with floats, so that the same source measures a Chart that stores floats and one
@@ -962,6 +1115,7 @@ void chartScenes()
         RUN_IF("chart", "line_100k_frame", 20, [&] { h.frame(); });
         const Rect r = c->plotRect();
         RUN_IF("chart", "line_100k_hover", 20, [&] { h.moveTo(r.x + r.w * 0.5f, r.y + r.h * 0.5f); });
+        RUN_IF("chart", "line_100k_new_data", 20, [&] { c->setSeriesValues(0, ys); h.frame(); });
         RUN_IF("chart", "line_100k_set_values", 20, [&] { c->setSeriesValues(0, ys); });
         RUN_IF("chart", "line_100k_set_xs", 20, [&] { c->setSeriesX(0, xs); });
     }
@@ -978,6 +1132,7 @@ void chartScenes()
         h.relayout();
         h.frames(3);
         RUN_IF("chart", "scatter_20k_frame", 10, [&] { h.frame(); });
+        RUN_IF("chart", "scatter_20k_new_data", 10, [&] { c->setSeriesValues(0, fewY); h.frame(); });
     }
     {
         Harness h(900.0f, 500.0f);
@@ -1231,6 +1386,13 @@ int main(int argc, char** argv)
         shutdown();
         return 0;
     }
+    if (gOnly && !strncmp(gOnly, "heavy", 5))
+    {
+        // only the widgets with a lot of data
+        heavyScenes();
+        shutdown();
+        return 0;
+    }
     if (gOnly && !strncmp(gOnly, "loops", 5))
     {
         // only the loop scenes: the other scenes take seconds to build and are not measured then
@@ -1339,6 +1501,7 @@ int main(int argc, char** argv)
     loopScenes();
     chartScenes();
     manyScenes();
+    heavyScenes();
     shutdown();
     return 0;
 }

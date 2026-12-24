@@ -857,7 +857,8 @@ private:
     void computeRects(Rect& barRect, Rect& contentRect) const;
 
     // Get rect of a specific tab button within the bar
-    Rect tabRect(int index, const Rect& barRect) const;
+    // The tabs in order, from the first: `at` carries where the next one starts.
+    Rect tabRect(int index, const Rect& barRect, float& at) const;
 
     // Get rect of close button within a tab rect
     Rect closeRect(const Rect& tabR) const;

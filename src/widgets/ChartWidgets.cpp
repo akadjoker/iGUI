@@ -1265,7 +1265,17 @@ float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, double time)
     if (time <= keys.front().time) return keys.front().value;
     if (time >= keys.back().time) return keys.back().value;
 
-    for (int i = 0; i + 1 < (int) keys.size(); ++i)
+    // Keys are in time order: the first one at or past the time ends its segment
+    size_t low = 1, high = keys.size() - 1;
+    while (low < high)
+    {
+        const size_t middle = (low + high) / 2;
+        if (keys[middle].time < time) low = middle + 1;
+        else high = middle;
+    }
+    if (time >= keys[low - 1].time && time <= keys[low].time) return evalSegmentKeys(keys[low - 1], keys[low], time);
+
+    for (int i = 0; i + 1 < (int) keys.size(); ++i) // (they are not, or the time is not a number)
     {
         if (time >= keys[i].time && time <= keys[i + 1].time)
             return evalSegmentKeys(keys[i], keys[i + 1], time);
@@ -1647,11 +1657,26 @@ void CurveEditor::paintKeys(PaintContext& ctx, const Rect& b)
         auto& c = curves_[ci];
         if (!c.visible) continue;
 
+        // More keys than pixels across cannot be told apart: one diamond for each 3 pixels each way then
+        const int cols = static_cast<int>(Math::sane(b.w / 3.0f, 1.0f, 1.0f, 4096.0f)) + 1, rows = static_cast<int>(Math::sane(b.h / 3.0f, 1.0f, 1.0f, 4096.0f)) + 1;
+        const bool crowded = static_cast<float>(c.keys.size()) > b.w;
+        taken_.clear();
+        if (crowded) taken_.resize(static_cast<size_t>(cols) * static_cast<size_t>(rows), 0);
+
         for (int ki = 0; ki < (int) c.keys.size(); ++ki)
         {
             auto& k = c.keys[ki];
             float kx = timeToX(k.time);
+            if (!k.selected && (kx < b.x - 8.0f || kx > b.x + b.w + 8.0f)) continue;
             float ky = valueToY(k.value);
+            if (crowded && !k.selected)
+            {
+                const int col = static_cast<int>(Math::sane((kx - b.x) / 3.0f, 0.0f, 0.0f, static_cast<float>(cols - 1)));
+                const int row = static_cast<int>(Math::sane((ky - b.y) / 3.0f, 0.0f, 0.0f, static_cast<float>(rows - 1)));
+                unsigned char& cell = taken_[static_cast<size_t>(row) * static_cast<size_t>(cols) + static_cast<size_t>(col)];
+                if (cell) continue;
+                cell = 1;
+            }
 
             // Tangent handles (only for selected keys)
             if (k.selected)

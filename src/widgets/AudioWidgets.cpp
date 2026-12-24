@@ -1119,12 +1119,34 @@ void WaveformView::setSamples(const float* data, int count, int channels, float 
     sampleCount_ = count / channels_;
     sampleRate_ = sampleRate;
     samples_.assign(data, data + count);
+    int below = sampleCount_;
+    for (int level = 0; level < 3; ++level)
+    {
+        const int blocks = below / kPeakBlock; // (whole ones: the rest is read from the level below)
+        ct::Vector<EnvPair>& to = peaks_[level];
+        to.resize(static_cast<size_t>(blocks) * static_cast<size_t>(channels_));
+        for (int b = 0; b < blocks; ++b)
+            for (int ch = 0; ch < channels_; ++ch)
+            {
+                EnvPair p = { 1.0e30f, -1.0e30f };
+                for (int k = b * kPeakBlock; k < (b + 1) * kPeakBlock; ++k)
+                {
+                    const size_t at = static_cast<size_t>(k) * static_cast<size_t>(channels_) + static_cast<size_t>(ch);
+                    const float low = level ? peaks_[level - 1][at].mn : samples_[at], high = level ? peaks_[level - 1][at].mx : samples_[at];
+                    if (low < p.mn) p.mn = low;
+                    if (high > p.mx) p.mx = high;
+                }
+                to[static_cast<size_t>(b) * static_cast<size_t>(channels_) + static_cast<size_t>(ch)] = p;
+            }
+        below = blocks;
+    }
     markDirty();
 }
 
 void WaveformView::clearSamples()
 {
     samples_.clear();
+    for (ct::Vector<EnvPair>& level: peaks_) level.clear();
     sampleCount_ = 0;
     channels_ = 1;
     markDirty();
@@ -1145,6 +1167,38 @@ void WaveformView::setViewRange(float start, float end)
     markDirty();
 }
 
+// The lowest and the highest of the samples s0 to s1 (both included) of a channel: whole blocks from the coarsest level that has
+// them, the ends from the ones below. Samples that are not numbers are left out.
+WaveformView::EnvPair WaveformView::peakBetween(int ch, int s0, int s1) const
+{
+    EnvPair p = { 1.0e30f, -1.0e30f };
+    int from = s0, to = s1 + 1; // of the level being read: samples, then blocks of 64, 4096, 262144
+    for (int level = 0; from < to; ++level)
+    {
+        const auto take = [&](int a, int b)
+        {
+            for (int k = a; k < b; ++k)
+            {
+                const size_t at = static_cast<size_t>(k) * static_cast<size_t>(channels_) + static_cast<size_t>(ch);
+                const float low = level ? peaks_[level - 1][at].mn : samples_[at], high = level ? peaks_[level - 1][at].mx : samples_[at];
+                if (low < p.mn) p.mn = low;
+                if (high > p.mx) p.mx = high;
+            }
+        };
+        const int blockFrom = (from + kPeakBlock - 1) / kPeakBlock, blockTo = to / kPeakBlock;
+        if (level == 3 || blockFrom >= blockTo)
+        {
+            take(from, to);
+            break;
+        }
+        take(from, blockFrom * kPeakBlock);
+        take(blockTo * kPeakBlock, to);
+        from = blockFrom;
+        to = blockTo;
+    }
+    return p.mn <= p.mx ? p : EnvPair{ 0.0f, 0.0f };
+}
+
 void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const
 {
     env.clear();
@@ -1157,25 +1211,7 @@ void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, flo
         float t1 = vs + (ve - vs) * (float(px + 1) / pw);
         int s0 = std::clamp(int(t0 * sampleCount_), 0, sampleCount_ - 1);
         int s1 = std::clamp(int(t1 * sampleCount_), s0, sampleCount_ - 1);
-        float mn = 0.f, mx = 0.f;
-        bool first = true;
-        for (int si = s0; si <= s1; ++si)
-        {
-            int idx = si * channels_ + ch;
-            if (idx >= static_cast<int>(samples_.size())) break;
-            float v = samples_[idx];
-            if (first)
-            {
-                mn = mx = v;
-                first = false;
-            }
-            else
-            {
-                mn = std::min(mn, v);
-                mx = std::max(mx, v);
-            }
-        }
-        env[px] = { mn, mx };
+        env[px] = peakBetween(ch, s0, s1);
     }
 }
 
@@ -1214,7 +1250,7 @@ void WaveformView::paint(PaintContext& ctx)
             }
 
             // Waveform envelope via vertical lines
-            const int maxCols = 512;
+            const int maxCols = 8192; // (one for each pixel: fewer left gaps in a wide view)
             const int pw = (b.w >= 1.f) ? static_cast<int>(std::min(static_cast<float>(maxCols), b.w)) : 0;
             const float colW = pw > 0 ? b.w / pw : 0.f;
             buildEnvelope(env_, ch, viewStart_, viewEnd_, pw);
