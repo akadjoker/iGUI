@@ -485,6 +485,97 @@ void testIndexFollowsEdits()
 #undef POOL
 }
 
+const char* const pieces[] = { "a=b*7;", "function f(a,b){return a+b}", "class C{m(){return 1}n(x){}}", "var g=(a)=>{h(a)};", "if(x){y()}", "{", "}", "}",
+    "(", ")", "/*", "*/", "/* c */", "`", "`t`", "\"s\"", "\"", "'", "\\", "#", " ", "  ", "namespace N{", "struct S;", "void go(int a);", "int v=0;", "=", "::", "~", "x",
+    "enum class E{A,B};", "foo.bar=function(){};", ",", ":", "\xC3\xA7", "void k(", "0x1f" };
+
+// Minified code: edits inside one very long line, between lines that open and close blocks around it.
+void testIndexInLongLine()
+{
+    const int count = static_cast<int>(sizeof(pieces) / sizeof(pieces[0]));
+    const int tame = 5; // the first ones leave the scanner as they found it
+    int wrong = 0;
+    for (int run = 0; run < 40 && !wrong; ++run)
+    {
+        gSeed = static_cast<unsigned>(run + 1) * 104729u;
+        ct::Vector<ig::String> lines;
+        if (run % 2) lines.push_back("namespace App {");
+        if (run % 4 == 3) lines.push_back("class Outer {");
+        const int at = static_cast<int>(lines.size());
+        ig::String text;
+        if (run % 5 == 0) text = ig::String(5000, ' ');
+        while (text.size() < static_cast<size_t>(9000 + 500 * run)) text += pieces[roll(run % 3 == 0 ? count : tame)];
+        lines.push_back(text);
+        lines.push_back("}");
+        lines.push_back("void after() { }");
+        lines.push_back("}");
+        ig::syntax::SymbolIndex index;
+        index.update(lines, SymbolSyntax::Braces);
+        size_t place = static_cast<size_t>(roll(static_cast<int>(text.size())));
+        for (int edit = 0; edit < 120 && !wrong; ++edit)
+        {
+            ig::String& line = lines[static_cast<size_t>(at)];
+            if (roll(4) == 0) place = static_cast<size_t>(roll(static_cast<int>(line.size()) + 1));
+            if (place > line.size()) place = line.size();
+            ig::String next = line.substr(0, place);
+            size_t rest = place;
+            if (roll(3) == 0) rest += static_cast<size_t>(roll(roll(20) == 0 ? 9000 : 12));
+            else next += pieces[roll(count)];
+            const size_t typed = next.size();
+            if (rest < line.size()) next += line.substr(rest);
+            place = typed;
+            line = next;
+            index.linesChanged(at, 1, 1);
+            if (!sameSymbols(index.update(lines, SymbolSyntax::Braces), ig::syntax::scanSymbols(lines, SymbolSyntax::Braces))) ++wrong;
+        }
+    }
+    check(wrong == 0, "the index follows edits inside a very long line");
+}
+
+// The colours of a line after an edit in it are those of the line read whole.
+void testColoursFollowEdits()
+{
+    const int count = static_cast<int>(sizeof(pieces) / sizeof(pieces[0]));
+    static const char* const files[] = { "a.cpp", "a.js", "a.frag" };
+    for (const char* file: files)
+    {
+        ig::syntax::SyntaxHighlighter* h = ig::syntax::makeHighlighterForFile(file);
+        int wrong = 0, followed = 0, edits = 0;
+        for (int run = 0; run < 60; ++run)
+        {
+            gSeed = static_cast<unsigned>(run + 1) * 15485863u;
+            ig::String line;
+            const size_t size = static_cast<size_t>(100 + 60 * run);
+            while (line.size() < size) line += pieces[roll(run % 3 == 0 ? count : 5)];
+            const int above = run % 7 == 6 ? 1 : 0; // (a comment that goes on from the line above)
+            ig::syntax::SyntaxHighlighter::HighlightResult now = h->highlightLine(0, line, above);
+            for (int edit = 0; edit < 150; ++edit, ++edits)
+            {
+                const size_t place = static_cast<size_t>(roll(static_cast<int>(line.size()) + 1));
+                ig::String next = line.substr(0, place);
+                size_t rest = place;
+                if (roll(3) == 0) rest += static_cast<size_t>(roll(roll(20) == 0 ? 900 : 12));
+                else next += pieces[roll(count)];
+                if (rest < line.size()) next += line.substr(rest);
+                const ig::syntax::SyntaxHighlighter::HighlightResult whole = h->highlightLine(0, next, above);
+                if (h->highlightEdited(line, next, now.spans, now.state))
+                {
+                    ++followed;
+                    bool same = now.state == whole.state && now.spans.size() == whole.spans.size();
+                    for (size_t k = 0; same && k < whole.spans.size(); ++k)
+                        same = now.spans[k].startCol == whole.spans[k].startCol && now.spans[k].endCol == whole.spans[k].endCol && now.spans[k].type == whole.spans[k].type;
+                    if (!same) ++wrong;
+                }
+                now = whole;
+                line = next;
+            }
+        }
+        check(wrong == 0, file);
+        check(followed > edits / 3, "most edits are followed");
+        delete h;
+    }
+}
+
 // A letter typed in a long file reads what is near it, not the file.
 void testIndexReadsLittle()
 {
@@ -535,6 +626,8 @@ int main()
     testBlitz();
     testHighlightersPickTheScan();
     testIndexFollowsEdits();
+    testIndexInLongLine();
+    testColoursFollowEdits();
     testIndexReadsLittle();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);

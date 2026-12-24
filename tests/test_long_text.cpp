@@ -3,6 +3,7 @@
 #include "RetainedHarness.hpp"
 
 #include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/CodeEditor.hpp>
 #include <igui/widgets/NodeEditor.hpp>
 #include <igui/widgets/ScrollWidgets.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
@@ -339,6 +340,53 @@ void testColours(bool tabs)
     check(complete, tabs ? "colours of a long line with tabs: all there" : "colours of a long line: all there");
 }
 
+// Typing in a long line of code draws what the same text draws when nothing of it was known before.
+void testCodeTyping()
+{
+    Harness h(900, 300);
+    Rng rng(9);
+    const char* const words[] = { "x = 7;", "/*", "*/", "\"", "f(a)", "return ", "{", "}", "\xC3\xA7", " ", "//", "int" };
+    for (int round = 0; round < 3; ++round)
+    {
+        CodeEditor* e = h.root()->createChild<CodeEditor>();
+        e->setRect({ 0, 0, 900, 300 });
+        e->setHighlighterForFile(round == 1 ? "a.js" : "a.cpp");
+        e->setAutocompleteEnabled(false);
+        e->setBracketPairColors(round == 2);
+        String line;
+        while (line.size() < 9000) line += "if (a) { b(\"t\", 12); } // c */ int d = e; /* f */ ";
+        while (line.find("//") != String::npos) line.erase(line.find("//"), 2);
+        e->setText("int before;\n" + line + "\nint after; /* */ \"t\"");
+        h.relayout();
+        h.app.setFocused(e);
+        bool same = true;
+        for (int edit = 0; edit < 60; ++edit)
+        {
+            if (edit % 6 == 0) e->setCursorPos(1, rng.below(9000));
+            if (rng.chance(25)) h.key(Key::Backspace);
+            else h.type(words[rng.below(12)]);
+            h.frame();
+            ct::Vector<DrawVertex> typed;
+            for (const DrawPass& pass: GetDrawData()->passes)
+                for (const DrawVertex& v: pass.list->vertices()) typed.push_back(v);
+            e->setHighlighterForFile(round == 1 ? "a.js" : "a.cpp"); // (forgets the colours)
+            h.frame();
+            size_t n = 0;
+            for (const DrawPass& pass: GetDrawData()->passes)
+                for (const DrawVertex& v: pass.list->vertices())
+                {
+                    same = same && n < typed.size() && typed[n].x == v.x && typed[n].y == v.y && typed[n].u == v.u && typed[n].v == v.v &&
+                            typed[n].color.r == v.color.r && typed[n].color.g == v.color.g && typed[n].color.b == v.color.b;
+                    ++n;
+                }
+            same = same && n == typed.size() && n > 400;
+        }
+        check(same, "typing in a long line of code draws the same as reading it again");
+        h.root()->removeChild(e);
+        h.frame();
+    }
+}
+
 // ── Hit test ─────────────────────────────────────────────────────────
 
 struct Scroller : Widget
@@ -478,6 +526,7 @@ int main()
     testDraw();
     testColours(false);
     testColours(true);
+    testCodeTyping();
     testHit();
     testNodes();
     testLabel();

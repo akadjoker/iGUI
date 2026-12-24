@@ -128,11 +128,16 @@ CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
     const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
     if (!e.valid || e.prevState != prevState || e.text != text)
     {
-        auto result = highlighter_->highlightLine(line, text, prevState);
+        const size_t longLine = 2048;
+        if (!e.valid || e.prevState != prevState || e.text.size() < longLine || text.size() < longLine ||
+                !highlighter_->highlightEdited(e.text, text, e.spans, e.state))
+        {
+            auto result = highlighter_->highlightLine(line, text, prevState);
+            e.state = result.state;
+            e.spans.swap(result.spans);
+        }
         e.text = text;
         e.prevState = prevState;
-        e.state = result.state;
-        e.spans = std::move(result.spans);
         e.valid = true;
         e.converted = false;
     }
@@ -167,6 +172,8 @@ void CodeEditor::installSyntaxCallback()
                     // syntax::Span) while TextEdit slices lines by code point, so a line with
                     // any multi-byte character would otherwise have its spans shifted.
                     e.colorSpans.clear();
+                    e.colorSpans.reserve(e.spans.size());
+                    const bool ascii = ig::detail::allAscii(lineText.c_str(), lineText.size());
                     // (counting goes on from the span before: from the start each time, a line of thousands of letters took seconds)
                     size_t knownByte = 0;
                     int knownCol = 0;
@@ -174,6 +181,7 @@ void CodeEditor::installSyntaxCallback()
                     {
                         const size_t asked = static_cast<size_t>(at > 0 ? at : 0);
                         const size_t byte = asked < lineText.size() ? asked : lineText.size();
+                        if (ascii) return static_cast<int>(byte);
                         if (byte < knownByte)
                         {
                             knownByte = 0;
@@ -188,7 +196,17 @@ void CodeEditor::installSyntaxCallback()
                         }
                         return knownCol + static_cast<int>(byte - knownByte); // (a letter cut in two counts a column for each byte)
                     };
-                    for (auto& sp: e.spans)
+                    Color colors[SyntaxHighlighter::TokenTypeCount];
+                    for (int k = 0; k < SyntaxHighlighter::TokenTypeCount; ++k)
+                        colors[k] = highlighter_->colorFor(static_cast<SyntaxHighlighter::TokenType>(k), light);
+                    if (ascii && depth < 0)
+                    {
+                        const int size = static_cast<int>(lineText.size());
+                        e.colorSpans.resize(e.spans.size());
+                        TextEdit::ColorSpan* out = e.colorSpans.data();
+                        for (const auto& sp: e.spans) *out++ = { sp.startCol < size ? sp.startCol : size, sp.endCol < size ? sp.endCol : size, colors[static_cast<int>(sp.type)] };
+                    }
+                    else for (auto& sp: e.spans)
                     {
                         const int start = columnAt(sp.startCol);
                         const int end = columnAt(sp.endCol);
@@ -210,7 +228,7 @@ void CodeEditor::installSyntaxCallback()
                             }
                             continue;
                         }
-                        e.colorSpans.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
+                        e.colorSpans.push_back({ start, end, colors[static_cast<int>(sp.type)] });
                     }
                     e.converted = true;
                     e.light = light;
@@ -221,6 +239,19 @@ void CodeEditor::installSyntaxCallback()
             });
 }
 
+// The state a line ends in: from its spans when they were already made for this text (typing asks for them before the paint).
+int CodeEditor::lineEndState(int line, int prevState) const
+{
+    const String& text = lineAt(line);
+    const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+    if (slot < spanCache_.size())
+    {
+        const LineSpans& e = spanCache_[slot];
+        if (e.valid && e.prevState == prevState && e.text == text) return e.state;
+    }
+    return highlighter_->endState(line, text, prevState);
+}
+
 void CodeEditor::reHighlight() const
 {
     if (!highlighter_) return;
@@ -229,7 +260,7 @@ void CodeEditor::reHighlight() const
     int state = 0;
     for (int i = 0; i < lc; i++)
     {
-        state = highlighter_->endState(i, lineAt(i), state);
+        state = lineEndState(i, state);
         lineStates_[i] = state;
     }
     hlStarts_.clear();
@@ -251,7 +282,7 @@ void CodeEditor::reHighlightStale() const
         for (; i < lc; ++i)
         {
             const int oldState = lineStates_[i];
-            state = highlighter_->endState(i, lineAt(i), state);
+            state = lineEndState(i, state);
             lineStates_[i] = state;
             if (oldState == state) break;
         }

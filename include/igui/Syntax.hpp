@@ -101,6 +101,10 @@ public:
         return highlightLine(lineIndex, text, prevState).state;
     }
 
+    /// @brief The spans and the end state of a line after an edit in it, from those of the line as it was (`before`, highlighted with
+    /// the same state of the line above): what highlightLine() gives, at the cost of the edit. False, with nothing changed: ask that.
+    bool highlightEdited(const String& before, const String& text, ct::Vector<Span>& spans, int& state) const;
+
     /// @brief Compute the fold level delta for a line.
     ///
     /// Return +1 for lines that open a fold region (e.g. `{` in C++),
@@ -161,6 +165,10 @@ public:
     }
 
 protected:
+    /// @brief For a lexer whose tokens, past the first of a line, do not depend on what is before them: adds the spans of the tokens
+    /// that start in [from, to), `from` being the start of one, and sets the state after them. Returns where it stopped; -1: no such lexer.
+    virtual int lexFrom(const String& /*text*/, int /*from*/, int /*to*/, HighlightResult& /*out*/) const { return -1; }
+
     // ── Helpers for subclass lexers ───────────────────────────────────────
 
     /// @brief Check if a word is in the keyword set.
@@ -171,6 +179,9 @@ protected:
 
     /// @brief Check if a word is a known constant.
     bool isConstant(const String& word) const;
+
+    /// @brief Which of the three sets a word is in (Keyword, Type, Constant, in that order), Default when in none.
+    TokenType wordType(const char* word, size_t size) const;
 
     /// @brief Set the keyword list for this language.
     void setKeywords(const ct::Vector<const char*>& words);
@@ -187,6 +198,13 @@ protected:
     ct::HashSet<String> keywords_;
     ct::HashSet<String> types_;
     ct::HashSet<String> constants_;
+
+    /// @brief For whoever fills the sets by hand, afterwards: wordType() is then faster.
+    void indexWords();
+    // The lengths of the words that start with each letter (bit n: n letters, the last one also for longer words): most names of a
+    // text are told from a keyword without a hash. Read only while the sets have the `indexed_` words they had.
+    uint32_t wordLengths_[128] = {};
+    size_t indexed_ = 0;
 
     /// @brief Colors per token type: paletteColor(type, false) until setColor().
     Color colors_[TokenTypeCount];
@@ -278,6 +296,12 @@ public:
     {
         return { "c", "cpp", "cc", "cxx", "h", "hpp", "hxx", "inl" };
     }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 /// @brief Python syntax highlighter.
@@ -321,6 +345,12 @@ public:
     {
         return { "js", "jsx", "ts", "tsx", "mjs" };
     }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 /// @brief Lua syntax highlighter.
@@ -363,6 +393,12 @@ public:
     {
         return { "glsl", "vert", "frag", "geom", "comp", "tesc", "tese" };
     }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 /// @brief Java syntax highlighter.

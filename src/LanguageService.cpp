@@ -35,23 +35,23 @@ bool isDigit(char c)
 
 size_t byteOf(const String& s, int col)
 {
+    const char* p = s.c_str();
+    const size_t n = s.size();
     size_t i = 0;
     int c = 0;
-    while (i < s.size() && c < col)
+    while (i < n && c < col)
     {
-        ++i;
-        while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
-        ++c;
+        const int step = col - c >= 8 && n - i >= 8 && ig::detail::ascii8(p + i) ? 8 : 1;
+        i += static_cast<size_t>(step);
+        c += step;
+        while (i < n && ig::detail::continuationByte(p[i])) ++i;
     }
     return i;
 }
 
 int colOf(const String& s, size_t byte)
 {
-    int c = 0;
-    for (size_t i = 0; i < byte && i < s.size(); ++i)
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) ++c;
-    return c;
+    return ig::detail::countLetters(s.c_str(), byte < s.size() ? byte : s.size());
 }
 
 bool sameLanguage(const SyntaxHighlighter* h, const char* name)
@@ -164,23 +164,35 @@ void readWords(const LanguageClient& client, int first, LanguageClient::WordBloc
     block.words.clear();
     ct::HashSet<String> seen;
     String word;
+    struct Letters
+    {
+        bool in[256], starts[256];
+        Letters()
+        {
+            for (int k = 0; k < 256; ++k)
+            {
+                in[k] = identChar(static_cast<char>(k));
+                starts[k] = in[k] && !isDigit(static_cast<char>(k));
+            }
+        }
+    };
+    static const Letters letters;
     for (int i = first; i < first + block.lines; ++i)
     {
-        const String& text = client.lineAt(i);
-        const size_t n = text.size();
+        const char* text = client.lineAt(i).c_str();
+        const size_t n = client.lineAt(i).size();
         size_t j = 0;
         while (j < n)
         {
-            const char c = text[j];
-            if (!identChar(c) || isDigit(c))
+            if (!letters.starts[static_cast<unsigned char>(text[j])])
             {
                 ++j;
                 continue;
             }
             const size_t start = j;
-            while (j < n && identChar(text[j])) ++j;
+            while (j < n && letters.in[static_cast<unsigned char>(text[j])]) ++j;
             if (j - start < 3 || j - start > 64) continue;
-            word.assign(text.c_str() + start, j - start);
+            word.assign(text + start, j - start);
             if (seen.contains(word)) continue;
             seen.insert(word);
             block.words.push_back(word);

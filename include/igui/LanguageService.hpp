@@ -25,6 +25,7 @@
 #include "ct/vector.hpp"
 #include "igui/Symbols.hpp"
 #include "igui/Syntax.hpp"
+#include "igui/detail/TextScan.hpp"
 #include "igui/Types.hpp"
 
 namespace ig

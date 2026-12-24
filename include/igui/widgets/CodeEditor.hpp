@@ -780,6 +780,7 @@ private:
     mutable bool hlDirty_ = true;        // full re-highlight needed
     mutable ct::Vector<int> hlStarts_;   // lines an edit changed: highlight again from there
     void reHighlight() const;
+    int lineEndState(int line, int prevState) const;
     void reHighlightStale() const;
 
     // What the highlighter said about a line, kept while the line, the state it starts in and the colours are what they were: a paint

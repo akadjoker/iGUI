@@ -894,13 +894,17 @@ bool CodeEditor::callAtCursor(String& callee, int& openCol, int& parameter) cons
     };
     Open stack[32];
     int depth = 0;
-    for (size_t i = 0; i < end && i < line.size(); ++i)
+    const char* text = line.c_str();
+    static const ig::detail::CharSet stops("\"'#()[]{},");
+    for (size_t i = 0; i < end; ++i)
     {
-        const char c = line[i];
+        i = stops.next(text, i, end);
+        if (i >= end) break;
+        const char c = text[i];
         if (c == '"' || c == '\'')
         {
             ++i;
-            while (i < end && line[i] != c) i += line[i] == '\\' ? 2 : 1;
+            while (i < end && text[i] != c) i += text[i] == '\\' ? 2 : 1;
             continue;
         }
         if (c == '#') return false; // a comment: no call

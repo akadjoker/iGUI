@@ -1955,6 +1955,11 @@ void TextEdit::paint(PaintContext& ctx)
                         knownCol = 0;
                         knownByte = 0;
                     }
+                    while (col - knownCol >= 32 && text.size() - knownByte >= 32 && utf8AsciiRun(text.c_str() + knownByte))
+                    {
+                        knownCol += 32;
+                        knownByte += 32;
+                    }
                     for (; knownCol < col && knownByte < text.size(); ++knownCol) knownByte += static_cast<size_t>(utf8CharLen(text.c_str() + knownByte));
                     return knownByte;
                 };

@@ -1,4 +1,5 @@
 #include "igui/Syntax.hpp"
+#include "igui/detail/TextScan.hpp"
 
 namespace ig
 {
@@ -130,22 +131,107 @@ bool SyntaxHighlighter::isConstant(const String& word) const
     return constants_.contains(word);
 }
 
+void SyntaxHighlighter::indexWords()
+{
+    memset(wordLengths_, 0, sizeof wordLengths_);
+    for (const ct::HashSet<String>* set: { &keywords_, &types_, &constants_ })
+        for (const String& w: *set)
+            if (!w.empty()) wordLengths_[static_cast<unsigned char>(w[0]) & 127u] |= 1u << (w.size() < 31 ? w.size() : 31u);
+    indexed_ = keywords_.size() + types_.size() + constants_.size();
+}
+
+SyntaxHighlighter::TokenType SyntaxHighlighter::wordType(const char* text, size_t size) const
+{
+    if (size == 0) return TokenType::Default;
+    if (indexed_ == keywords_.size() + types_.size() + constants_.size() &&
+            !(wordLengths_[static_cast<unsigned char>(text[0]) & 127u] >> (size < 31 ? size : 31u) & 1u))
+        return TokenType::Default;
+    const String word(text, size);
+    if (isKeyword(word)) return TokenType::Keyword;
+    if (isType(word)) return TokenType::Type;
+    return isConstant(word) ? TokenType::Constant : TokenType::Default;
+}
+
+// Only what the edit touched is read, from the span before it until a token that starts where one started: from there on the spans
+// are the old ones, moved.
+bool SyntaxHighlighter::highlightEdited(const String& before, const String& text, ct::Vector<Span>& spans, int& state) const
+{
+    size_t head = 0, tail = 0;
+    detail::commonEnds(before.c_str(), before.size(), text.c_str(), text.size(), head, tail);
+    const int n = static_cast<int>(text.size()), delta = n - static_cast<int>(before.size());
+    const int editEnd = n - static_cast<int>(tail);
+    const size_t count = spans.size();
+
+    // The last span that ends before the edit (a letter of it is still seen by the token); what is before it looked no further than it
+    size_t low = 0, high = count;
+    while (low < high)
+    {
+        const size_t middle = (low + high) / 2;
+        if (spans[middle].endCol < static_cast<int>(head)) low = middle + 1;
+        else high = middle;
+    }
+    if (low < 2) return false;
+    const size_t keep = low - 1;
+
+    HighlightResult read;
+    read.state = 0;
+    int at = spans[keep].startCol;
+    size_t old = keep, sync = 0;
+    bool joined = false;
+    for (int reach = 256; !joined; reach *= 2)
+    {
+        const size_t first = read.spans.size();
+        const int to = editEnd + reach < n ? editEnd + reach : n;
+        at = lexFrom(text, at, to, read);
+        if (at < 0) return false;
+        for (sync = first; sync < read.spans.size() && !joined; ++sync)
+        {
+            const int start = read.spans[sync].startCol;
+            if (start < editEnd) continue;
+            while (old < count && spans[old].startCol + delta < start) ++old;
+            joined = old < count && spans[old].startCol + delta == start;
+            if (joined) break;
+        }
+        if (at >= n || read.state != 0) break;
+    }
+    if (!joined)
+    {
+        old = count;
+        sync = read.spans.size();
+        state = read.state;
+    }
+    // spans[0, keep) + read[0, sync) + spans[old, count) moved
+    const size_t rest = count - old, total = keep + sync + rest;
+    const size_t to = keep + sync;
+    if (total > count) spans.resize(total);
+    if (to > old)
+        for (size_t k = rest; k-- > 0;) spans[to + k] = { spans[old + k].startCol + delta, spans[old + k].endCol + delta, spans[old + k].type };
+    else
+        for (size_t k = 0; k < rest; ++k) spans[to + k] = { spans[old + k].startCol + delta, spans[old + k].endCol + delta, spans[old + k].type };
+    for (size_t k = 0; k < sync; ++k) spans[keep + k] = read.spans[k];
+    if (total < count) spans.resize(total);
+    return true;
+}
+
 void SyntaxHighlighter::setKeywords(const ct::Vector<const char*>& words)
 {
     keywords_.clear();
     for (auto* w: words) keywords_.insert(w);
+    indexWords();
 }
 
 void SyntaxHighlighter::setTypes(const ct::Vector<const char*>& words)
 {
     types_.clear();
     for (auto* w: words) types_.insert(w);
+    indexWords();
 }
 
 void SyntaxHighlighter::setConstants(const ct::Vector<const char*>& words)
 {
     constants_.clear();
     for (auto* w: words) constants_.insert(w);
+    indexWords();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -250,9 +336,14 @@ int braceDelta(const String& text)
     int delta = 0;
     bool inStr = false;
     char strCh = 0;
-    for (int i = 0; i < static_cast<int>(text.size()); i++)
+    const char* p = text.c_str();
+    const int n = static_cast<int>(text.size());
+    static const detail::CharSet stops("\\\"'/{}");
+    for (int i = 0; i < n; i++)
     {
-        char c = text[i];
+        i = static_cast<int>(stops.next(p, static_cast<size_t>(i), static_cast<size_t>(n)));
+        if (i >= n) break;
+        char c = p[i];
         if (inStr)
         {
             if (c == '\\')
@@ -269,10 +360,10 @@ int braceDelta(const String& text)
             strCh = c;
             continue;
         }
-        if (c == '/' && i + 1 < static_cast<int>(text.size()))
+        if (c == '/' && i + 1 < n)
         {
-            if (text[i + 1] == '/') break; // line comment — stop
-            if (text[i + 1] == '*')
+            if (p[i + 1] == '/') break; // line comment — stop
+            if (p[i + 1] == '*')
             {
                 i++;
                 continue;
@@ -455,7 +546,20 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int CppHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
 
@@ -500,9 +604,8 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
             push(start, i, TT::Comment);
             if (!closed)
             {
-                state = StateBlockComment;
-                result.state = state;
-                return result;
+                result.state = StateBlockComment;
+                return i;
             }
             continue;
         }
@@ -545,14 +648,8 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 // Check if followed by '(' → function
                 int j = i;
@@ -585,7 +682,7 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int CppHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -812,14 +909,8 @@ SyntaxHighlighter::HighlightResult PythonHighlighter::highlightLine(int /*lineIn
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -992,7 +1083,20 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int JsHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1025,7 +1129,7 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
             if (!closed)
             {
                 result.state = StateBlockComment;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1084,14 +1188,8 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
         {
             int start = i;
             while (i < n && (isIdChar(text[i]) || text[i] == '$')) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1125,7 +1223,7 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int JsHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -1337,14 +1435,8 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1545,7 +1637,21 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
         }
     }
 
-    while (i < n)
+    (void) lineIndex;
+    lex(text, i, n, result);
+    return result;
+}
+
+int GlslHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1585,7 +1691,7 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
             if (!closed)
             {
                 result.state = StateBlockComment;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1625,14 +1731,8 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1659,8 +1759,7 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
     }
 
     result.state = StateNormal;
-    (void) lineIndex;
-    return result;
+    return i;
 }
 
 int GlslHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -1876,13 +1975,8 @@ SyntaxHighlighter::HighlightResult BlitzHighlighter::highlightLine(int /*lineInd
             if (i < n && (text[i] == '%' || text[i] == '#' || text[i] == '$'))
                 i++; // type sigil is part of the identifier
             String word = toLowerCopy(text.substr(start, i - start));
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(word.c_str(), word.size());
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -2010,6 +2104,7 @@ DefinedHighlighter::DefinedHighlighter(const SyntaxLanguage& language)
     for (const auto& w: language.types) types_.insert(syntaxWord(w, language.caseSensitive));
     for (const auto& w: language.constants)
         constants_.insert(syntaxWord(w, language.caseSensitive));
+    indexWords();
 }
 
 SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const String& text,
@@ -2104,12 +2199,8 @@ SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const 
             ++i;
             while (i < n && isIdChar(text[i])) ++i;
             const String word = syntaxWord(text.substr(start, i - start), language_.caseSensitive);
-            if (isKeyword(word)) type = TokenType::Keyword;
-            else if (isType(word))
-                type = TokenType::Type;
-            else if (isConstant(word))
-                type = TokenType::Constant;
-            else
+            type = wordType(word.c_str(), word.size());
+            if (type == TokenType::Default)
             {
                 int next = i;
                 while (next < n && asciiIsSpace(text[next])) ++next;
