@@ -256,7 +256,7 @@ contra isto, nem o backend GL com janela real (os testes correm o modo GL do bac
 
 ## 8. O que ficou de fora, e o que desconfio
 
-- (Corrigido na seccao 9: bancada e aplicacoes correram-se depois.) A bancada (`igui_retained_bench`) nao se correu para tempos: a maquina esteve com carga 12 a 26 (outros agentes) durante toda a ronda e os tempos de uma frame ociosa
+- (Corrigido na seccao 9: bancada e aplicacoes correram-se depois.) A bancada (`igui_retained_bench`) nao se correu para tempos: a maquina esteve com carga 12 a 26 (outros programas) durante toda a ronda e os tempos de uma frame ociosa
   varrem 10 a 100% entre corridas; as instrucoes por frame (o que nao depende do ruido) sao iguais nos cinco arneses da ronda 6, e nenhum caminho de frame ou de paint foi
   tocado (so caminhos de sinal). O que se acrescenta a um sinal e a chamada `WidgetApp::instance()` e a comparacao do contador (em `emitGone` e nos `hasGone`), um inteiro a
   subir e a descer por tecla ou clique no CodeEditor.
@@ -268,7 +268,7 @@ contra isto, nem o backend GL com janela real (os testes correm o modo GL do bac
 
 ## 9. Verificacao depois do 745fcc6 (o que se correu e se viu; commits eba3ba5 e seguintes so mexem em testes e no script do Xvfb)
 
-Feita por outro agente sobre o ramo como estava (745fcc6), sem tocar no codigo da biblioteca (a contagem de `std::` nao mudou: nenhum ficheiro de `src`, `include`
+Feita a parte, sobre o ramo como estava (745fcc6), sem tocar no codigo da biblioteca (a contagem de `std::` nao mudou: nenhum ficheiro de `src`, `include`
 ou `adapters` foi tocado). Tudo em scope de 4G, `-j3`, Xvfb proprio, HOME e XDG em scratch. Ficheiros em `<SP>/ig8` (scratchpad da sessao).
 
 **`tools/check.sh --base 43e1ae5 --jobs 3` na ponta 745fcc6** (`<SP>/ig8/check_tip.out`, logs em `<SP>/ig8/chk_tip`, 10 minutos): `PASS nostd`, `PASS release` (47 de 47, 1 skipped:
@@ -309,7 +309,7 @@ Nenhum caminho de clique, arrasto ou escrita ficou mais lento de forma que se no
 
 **Bancada** (`igui_retained_bench`, 140 linhas, o mesmo `bench/retained/RetainedBench.cpp` dos dois lados, Release, `-ffile-prefix-map`, os dois binarios dao os mesmos quatro hashes; fixo ao CPU 10,
 corridas alternadas): 43e1ae5 reconstruida (`<SP>/ig6/bench/bin/b43`, a antiga `tip` era de antes do f7dc0ac) contra a ponta (`bin/r7`).
-- Passagem completa, 5 pares alternados (`runs/r7p_*`), com a maquina a carga 14 a 23 (o `deform` de outro agente ocupava 5 CPUs): **123 das 140 linhas ficam a mais de 3%, nos dois sentidos**
+- Passagem completa, 5 pares alternados (`runs/r7p_*`), com a maquina a carga 14 a 23 (o `deform` ocupava 5 CPUs): **123 das 140 linhas ficam a mais de 3%, nos dois sentidos**
   (de -41% a +55%) e a variacao entre corridas do MESMO binario e de 20 a 150%: e ruido, nao codigo (as linhas do Chart, dos grids e do PianoRoll, cujo caminho de frame a ronda 7 nao mexeu, andam -15% a -40%
   nesta passagem e as dos widgets, +10% a +50%, e o sentido muda de uma passagem para a outra). Nao se le.
 - Corridas focadas, 8 pares alternados com segundos de intervalo (o `fbench.sh` da ronda 6), com a maquina quase quieta (carga 3 a 6; `runs/f7_*`): `input/` (15 linhas: a frame ociosa de uma janela com um
