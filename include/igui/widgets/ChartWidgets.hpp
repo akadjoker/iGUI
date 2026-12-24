@@ -295,6 +295,7 @@ public:
     void setSeriesVisible(int idx, bool v)
     {
         series_[idx].visible = v;
+        dataRangeKnown_ = false;
         markDirty();
     }
 
@@ -371,6 +372,10 @@ private:
     bool userY_ = false;  // the automatic range is off because the view was panned or zoomed
     bool autoY_ = true;
     int maxPoints_ = 0;
+    // The least and the greatest value of the visible series, kept until the data changes (computeAutoRange runs in every paint)
+    bool dataRangeKnown_ = false;
+    bool dataAny_ = false;
+    float dataMin_ = 0, dataMax_ = 1;
 
     bool showGrid_ = true;
     bool showLegend_ = true;

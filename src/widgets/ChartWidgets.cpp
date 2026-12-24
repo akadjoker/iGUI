@@ -559,6 +559,7 @@ int PlotWidget::addSeries(const String& name, const Color& color, PlotType type)
     s.color = color;
     s.type = type;
     series_.push_back(std::move(s));
+    dataRangeKnown_ = false;
     markDirty();
     return static_cast<int>(series_.size()) - 1;
 }
@@ -568,6 +569,7 @@ void PlotWidget::removeSeries(int idx)
     if (idx >= 0 && idx < (int) series_.size())
     {
         series_.erase(series_.begin() + idx);
+        dataRangeKnown_ = false;
         markDirty();
     }
 }
@@ -575,6 +577,7 @@ void PlotWidget::removeSeries(int idx)
 void PlotWidget::clearSeries()
 {
     series_.clear();
+    dataRangeKnown_ = false;
     markDirty();
 }
 
@@ -582,8 +585,19 @@ void PlotWidget::addPoint(int idx, float y)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values.push_back(y);
+    if (!dataAny_ || !Math::isFinite(y)) dataRangeKnown_ = false;
+    else if (series_[idx].visible)
+    {
+        if (y < dataMin_) dataMin_ = y;
+        if (y > dataMax_) dataMax_ = y;
+    }
     if (maxPoints_ > 0 && (int) series_[idx].values.size() > maxPoints_)
+    {
+        // (the range is looked for again only when the point that goes was at one of its ends)
+        const float gone = series_[idx].values[0];
+        if (!(gone > dataMin_ && gone < dataMax_)) dataRangeKnown_ = false;
         series_[idx].values.erase(series_[idx].values.begin());
+    }
     markDirty();
 }
 
@@ -591,6 +605,7 @@ void PlotWidget::setPoints(int idx, const ct::Vector<float>& ys)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values = ys;
+    dataRangeKnown_ = false;
     markDirty();
 }
 
@@ -598,6 +613,7 @@ void PlotWidget::clearPoints(int idx)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values.clear();
+    dataRangeKnown_ = false;
     markDirty();
 }
 
@@ -617,31 +633,34 @@ void PlotWidget::setYRange(float yMin, float yMax)
 void PlotWidget::computeAutoRange()
 {
     if (!autoY_) return;
-    bool first = true;
-    float lo = 0, hi = 1;
-    for (auto& s: series_)
+    if (!dataRangeKnown_)
     {
-        if (!s.visible) continue;
-        for (float v: s.values)
+        bool first = true;
+        float lo = 0, hi = 1;
+        for (auto& s: series_)
         {
-            if (!Math::isFinite(v)) continue;
-            if (first)
+            if (!s.visible) continue;
+            for (float v: s.values)
             {
-                lo = hi = v;
-                first = false;
-            }
-            else
-            {
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
+                if (!Math::isFinite(v)) continue;
+                if (first)
+                {
+                    lo = hi = v;
+                    first = false;
+                }
+                else
+                {
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
             }
         }
+        dataAny_ = !first;
+        dataMin_ = lo;
+        dataMax_ = hi;
+        dataRangeKnown_ = true;
     }
-    if (first)
-    {
-        lo = 0;
-        hi = 1;
-    }
+    const float lo = dataAny_ ? dataMin_ : 0.0f, hi = dataAny_ ? dataMax_ : 1.0f;
     float span = hi - lo;
     if (span < 1e-6f) span = 1.0f;
     viewYMin_ = lo - span * 0.05f;
@@ -754,10 +773,20 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
         if (!s.visible || s.values.empty()) continue;
         int n = (int) s.values.size();
 
+        // Point i is at x = i: the loops go over the ones in the view, a few more at each side (all of them when the view has no width,
+        // where every point is at the left edge)
+        int from = 0, to = n;
+        if (viewXMax_ - viewXMin_ >= 1e-6f)
+        {
+            from = Math::toInt(viewXMin_, 4, 4, n) - 4;
+            to = Math::toInt(viewXMax_, n, -5, n) + 5;
+            to = Math::max2(from, Math::min2(to, n));
+        }
+
         if (s.type == PlotType::Bar)
         {
             float barW = std::max(1.0f, pa.w / (float) n - 1.0f);
-            for (int i = 0; i < n; ++i)
+            for (int i = from; i < to; ++i)
             {
                 float xi = (float) i;
                 float sx = dataToScreenX(xi, pa);
@@ -773,7 +802,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
         }
         else if (s.type == PlotType::Scatter)
         {
-            for (int i = 0; i < n; ++i)
+            for (int i = from; i < to; ++i)
             {
                 float sx = dataToScreenX((float) i, pa);
                 float sy = dataToScreenY(s.values[i], pa);
@@ -785,7 +814,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
         else
         {
             // Line
-            for (int i = 0; i < n - 1; ++i)
+            for (int i = from; i < to && i < n - 1; ++i)
             {
                 float sx0 = dataToScreenX((float) i, pa);
                 float sy0 = dataToScreenY(s.values[i], pa);
