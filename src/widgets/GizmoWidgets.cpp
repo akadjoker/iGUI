@@ -57,6 +57,13 @@ static Mat4f inv4x4(const Mat4f& m)
     return out;
 }
 
+// An angle told in (-180, 180] as the one of its turns nearest to `previous`: a drag that goes through the half turn
+// goes on instead of jumping back a whole turn.
+static float continueTurn(float degrees, float previous)
+{
+    return degrees + 360.0f * roundf((previous - degrees) / 360.0f);
+}
+
 static void thickLine(PaintContext& ctx, float x0, float y0, float x1, float y1, float thickness,
         const Color& c)
 {
@@ -153,6 +160,7 @@ void Gizmo2D::onMousePress(MouseEvent& e)
     dragStartX_ = e.x;
     dragStartY_ = e.y;
     dragStartAngle_ = rotation_;
+    dragMovedX_ = dragMovedY_ = dragTurn_ = 0.0f;
     dragStartScaleX_ = scaleX_;
     dragStartScaleY_ = scaleY_;
     e.consumed = true;
@@ -190,10 +198,15 @@ void Gizmo2D::onMouseMove(MouseEvent& e)
             tx = snap(tx, snapTranslate_);
             ty = snap(ty, snapTranslate_);
         }
+        // The snap is of the whole drag, not of the step since the last event (a slow drag would never leave its place);
+        // what is told is the part that is new.
+        const float movedX = tx, movedY = ty;
+        tx -= dragMovedX_;
+        ty -= dragMovedY_;
+        dragMovedX_ = movedX;
+        dragMovedY_ = movedY;
         posX_ += tx;
         posY_ += ty;
-        dragStartX_ = e.x;
-        dragStartY_ = e.y;
         onTranslate.emit(tx, ty);
     }
     else if (mode_ == GizmoMode::Rotate)
@@ -203,7 +216,7 @@ void Gizmo2D::onMouseMove(MouseEvent& e)
         float cy = pAbs.y + posY_;
         float a1 = std::atan2(dragStartY_ - cy, dragStartX_ - cx);
         float a2 = std::atan2(e.y - cy, e.x - cx);
-        float da = (a2 - a1) * 180.0f / kPi;
+        float da = dragTurn_ = continueTurn((a2 - a1) * 180.0f / kPi, dragTurn_);
         if (snapRotate_ > 0) da = snap(da, snapRotate_);
         rotation_ = dragStartAngle_ + da;
         onRotate.emit(rotation_);
@@ -690,6 +703,7 @@ void Gizmo3D::onMousePress(MouseEvent& e)
     dragStartRot_ = targetRot_;
     dragStartScale_ = targetScale_;
     dragRingStart_ = Vec3f();
+    dragTurn_ = 0.0f;
     if (mode_ == GizmoMode3D::Rotate && hit >= GizmoAxis3D::X && hit <= GizmoAxis3D::Z)
     {
         const Vec3f axes3[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
@@ -782,6 +796,7 @@ void Gizmo3D::onMouseMove(MouseEvent& e)
             if (ringPointOn(e.x, e.y, normal, local))
                 da = sweptAngle(normal, dragRingStart_, local) * 180.0f / kPi;
         }
+        da = dragTurn_ = continueTurn(da, dragTurn_);
         if (snapR_ > 0) da = snap(da, snapR_);
 
         Vec3f rot = dragStartRot_;

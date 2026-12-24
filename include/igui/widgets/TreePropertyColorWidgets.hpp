@@ -484,6 +484,7 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseLeave() override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;

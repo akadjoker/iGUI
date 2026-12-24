@@ -286,6 +286,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         src/widgets/Range.cpp
         src/widgets/ScrollWidgets.cpp
         src/widgets/SideTabBar.cpp
+        src/widgets/TitleBar.cpp
+        src/widgets/BusyIndicator.cpp
+        src/widgets/CommandPalette.cpp
+        src/widgets/ImageWorkspace.cpp
+        src/widgets/RangeSlider.cpp
+        src/widgets/ShortcutEdit.cpp
         src/widgets/SpinSlider.cpp
         src/widgets/StateMachineEditor.cpp
         src/widgets/SymbolOutline.cpp
@@ -497,6 +503,30 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_include_directories(igui_retained_viewcube_tests PRIVATE adapters/zen/include)
         target_link_libraries(igui_retained_viewcube_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_viewcube COMMAND igui_retained_viewcube_tests)
+        # Items removed, moved or disabled while they are selected, edited or dragged; grids where a float stops advancing.
+        add_executable(igui_retained_editing_tests tests/test_retained_editing.cpp)
+        target_compile_features(igui_retained_editing_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_retained_editing_tests PRIVATE igui_widgets)
+        add_test(NAME igui_retained_editing COMMAND igui_retained_editing_tests)
+        set_tests_properties(igui_retained_editing PROPERTIES TIMEOUT 300)
+        # The title bar of a window that draws its own: what drags the window, the window buttons, a narrow window.
+        add_executable(igui_retained_titlebar_tests tests/test_retained_titlebar.cpp)
+        target_compile_features(igui_retained_titlebar_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_retained_titlebar_tests PRIVATE igui_widgets)
+        add_test(NAME igui_retained_titlebar COMMAND igui_retained_titlebar_tests)
+        # RangeSlider, ShortcutEdit, BusyIndicator, CommandPalette, TilePalette, SpriteSheetEditor; checks in a tree, buttons that stay down, drop handlers.
+        add_executable(igui_retained_newwidgets_tests tests/test_retained_newwidgets.cpp)
+        target_compile_features(igui_retained_newwidgets_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_retained_newwidgets_tests PRIVATE igui_widgets)
+        add_test(NAME igui_retained_newwidgets COMMAND igui_retained_newwidgets_tests)
+        # Every widget through the same checks: sizes, painting inside its rectangle, hover, drags cut short, disabled, random events.
+        add_executable(igui_retained_every_widget_tests tests/test_retained_every_widget.cpp)
+        target_compile_features(igui_retained_every_widget_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_retained_every_widget_tests PRIVATE igui_widgets)
+        foreach(part RANGE 0 3)
+            add_test(NAME igui_retained_every_widget_${part} COMMAND igui_retained_every_widget_tests --part=${part}/4)
+            set_tests_properties(igui_retained_every_widget_${part} PROPERTIES TIMEOUT 1500)
+        endforeach()
         # Where widgets put their text: a long text stays in its own rectangle and does not run over the
         # part next to it (pixels of the software rasteriser).
         add_executable(igui_retained_textbounds_tests tests/test_retained_textbounds.cpp adapters/zen/SoftRaster.cpp)
@@ -1012,6 +1042,10 @@ if((IGUI_BUILD_ZEN_ADAPTER OR IGUI_BUILD_ZEN_DEMO) AND TARGET igui_widgets)
         add_executable(igui_zen_sidetabs_tests tests/test_zen_sidetabs.cpp)
         target_link_libraries(igui_zen_sidetabs_tests PRIVATE igui_zen)
         igui_add_window_test(igui_zen_sidetabs igui_zen_sidetabs_tests)
+
+        add_executable(igui_zen_titlebar_tests tests/test_zen_titlebar.cpp)
+        target_link_libraries(igui_zen_titlebar_tests PRIVATE igui_zen)
+        igui_add_window_test(igui_zen_titlebar igui_zen_titlebar_tests)
     endif()
 
     if(IGUI_BUILD_TESTS)

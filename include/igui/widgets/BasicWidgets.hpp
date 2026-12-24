@@ -187,7 +187,17 @@ public:
     ~Button() override;
     void setAction(Action* action);
     Action* action() const { return action_; }
+    /// @brief Whether it is drawn held down: its action is checked, or setChecked without one.
     bool isChecked() const;
+    /// @brief A button that stays down: each click turns it over and emits toggled, before clicked. With an action, the
+    ///        action says it.
+    void setCheckable(bool checkable);
+    bool isCheckable() const;
+    /// @brief Turn a checkable button on or off; no signal. With an action nothing is done.
+    void setChecked(bool checked);
+    /// @brief The person turned it over.
+    Signal<bool> toggled;
+    void onMouseRelease(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
 
     /// @brief Set the button label text.
@@ -234,6 +244,9 @@ public:
 
 private:
     void syncAction();
+    bool checkable_ = false;
+    bool checked_ = false;
+    bool turnOver(); // (emits; false when the button is gone)
     Action* action_ = nullptr;
     Signal<>::SlotId actionChanged_ = 0;
     Signal<>::SlotId actionDestroyed_ = 0;

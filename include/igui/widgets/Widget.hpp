@@ -885,6 +885,9 @@ public:
     {
         (void) p;
     }
+    /// @brief Make this widget a drop target without a subclass: @p accepts says which payloads, @p received gets one that
+    ///        was dropped. It is asked before acceptsDrop. Empty functions take it away.
+    void setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received);
     /// @brief A drag passes over this widget or one inside it (window coordinates).
     virtual void onDragHover(const DragPayload& p, float x, float y)
     {
@@ -1169,6 +1172,7 @@ protected:
     bool focused_ = false;
     bool hovered_ = false;
     bool pressed_ = false;
+    bool tookPress_ = false; // a press was dispatched to it and its release was not yet (WidgetApp::bubble)
     bool acceptsFocus_ = false;
     bool tabStop_ = true;
     bool dirty_ = true;
@@ -1192,6 +1196,9 @@ protected:
     float tooltipDelay_ = 0.6f; // seconds before tooltip appears
     CursorType cursor_ = CursorType::Arrow;
     Menu* contextMenu_ = nullptr;                      // owned - deleted in ~Widget
+    struct DropHandler;
+    DropHandler* dropHandler_ = nullptr;
+    bool dropHere(const DragPayload& p); // false: not taken (emits)
     const ig::retained::Font* overrideFont_ = nullptr; // optional per-widget font
 };
 

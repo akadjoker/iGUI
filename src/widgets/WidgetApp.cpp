@@ -837,9 +837,8 @@ void WidgetApp::dispatchMouseRelease(float x, float y, int btn)
             Widget* w = target;
             while (w)
             {
-                if (w->acceptsDrop(*s_.dragPayload_))
+                if (w->dropHere(*s_.dragPayload_))
                 {
-                    w->onDropReceive(*s_.dragPayload_);
                     accepted = true;
                     break;
                 }
@@ -1913,6 +1912,7 @@ void WidgetApp::bubble(Widget* target, MouseEvent& e, Func handler)
     Widget** chain = deep.empty() ? stack : deep.data();
     if (!deep.empty()) count = deep.size();
 
+    const bool press = handler == &Widget::onMousePress, release = handler == &Widget::onMouseRelease;
     uint32_t seen = deletions_;
     for (size_t i = 0; i < count && !e.consumed; ++i)
     {
@@ -1924,7 +1924,23 @@ void WidgetApp::bubble(Widget* target, MouseEvent& e, Func handler)
             if (!isWidgetInTrees(w)) return;
             seen = deletions_;
         }
-        if (!w->isEnabledInTree()) continue;
+        const bool took = w->tookPress_;
+        if (press) w->tookPress_ = w->isEnabledInTree() || (took && (s_.pressedButtons_ & (s_.pressedButtons_ - 1)) != 0);
+        else if (release && s_.pressedButtons_ == 0)
+            w->tookPress_ = false;
+        if (!w->isEnabledInTree())
+        {
+            // Disabled since it took the press: its drag has to end, or it goes on by itself once it is enabled again.
+            // The release is told as one outside it, so nothing is clicked.
+            if (!release || !took) continue;
+            const Rect abs = w->absoluteRect();
+            MouseEvent out = e;
+            out.x = abs.x - 1.0f;
+            out.y = abs.y - 1.0f;
+            fillLocal(w, out);
+            w->onMouseRelease(out);
+            continue;
+        }
         fillLocal(w, e);
         (w->*handler)(e);
     }

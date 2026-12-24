@@ -1,4 +1,5 @@
 #include "MenuWidgets.hpp"
+#include "FitClip.hpp"
 #include "BasicWidgets.hpp"
 #include "pch.hpp"
 
@@ -321,15 +322,53 @@ void Button::syncAction()
 
 bool Button::isChecked() const
 {
-    return action_ && action_->isCheckable() && action_->isChecked();
+    return action_ ? action_->isCheckable() && action_->isChecked() : checkable_ && checked_;
+}
+
+bool Button::isCheckable() const
+{
+    return action_ ? action_->isCheckable() : checkable_;
+}
+
+void Button::setCheckable(bool checkable)
+{
+    if (checkable_ == checkable) return;
+    checkable_ = checkable;
+    checked_ = false;
+    markDirty();
+}
+
+void Button::setChecked(bool checked)
+{
+    if (action_ || !checkable_ || checked_ == checked) return;
+    checked_ = checked;
+    markDirty();
+}
+
+bool Button::turnOver()
+{
+    if (action_ || !checkable_) return true;
+    checked_ = !checked_;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    toggled.emit(checked_);
+    return !app.hasGone(this, seen);
+}
+
+void Button::onMouseRelease(MouseEvent& e)
+{
+    const bool click = pressed_ && e.button == 0 && isEnabledInTree() && absoluteRect().contains(e.x, e.y);
+    if (click && !turnOver()) return;
+    Widget::onMouseRelease(e);
 }
 
 void Button::onKeyPress(KeyEvent& e)
 {
-    if (!action_ || !focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
+    if ((!action_ && !checkable_) || !focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
     if (e.key != Key::Return && e.key != Key::KPEnter && e.key != Key::Space) return;
     e.consumed = true;
-    clicked.emit();
+    if (turnOver()) clicked.emit();
 }
 
 void Button::setText(const String& t)
@@ -409,6 +448,13 @@ void Button::paint(PaintContext& ctx)
         ctx.line.SetColor(bc.r, bc.g, bc.b, bc.a);
         ctx.line.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
                 false);
+
+        if (isChecked() && isEnabledInTree() && clipped.w > 12.0f && clipped.h > 8.0f)
+        {
+            // It stays down: told by a bar too, since the background of some themes hardly changes.
+            ctx.fill.SetColor(t.focusColor);
+            ctx.fillRect(clipped.x + 6.0f, clipped.bottom() - 4.0f, clipped.w - 12.0f, 2.0f);
+        }
 
         if (t.buttonHoverRing.a > 0 && hovered_ && !pressed_ && isEnabledInTree())
         {
@@ -1179,6 +1225,14 @@ void Toolbar::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    float needW = 0.0f, needH = 0.0f;
+    for (const Widget* c: children_)
+        if (c->isVisible())
+        {
+            needW = Math::max2(needW, c->rect().x + c->rect().w);
+            needH = Math::max2(needH, c->rect().y + c->rect().h);
+        }
+    FitClip fit(ctx, abs, needW, needH);
 
     Color bg = bgColor_.a > 0 ? bgColor_ : Theme::instance().panelColor;
     Rect clipped;

@@ -260,6 +260,7 @@ private:
         ConnectPin
     };
     DragMode dragMode_ = DragMode::None;
+    void endDrag();
     float dragStartX_ = 0, dragStartY_ = 0;
     float panStartX_ = 0, panStartY_ = 0;
     int dragNode_ = -1;

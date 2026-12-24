@@ -50,6 +50,12 @@ void NodeEditor::removeNode(int nodeId)
                          { return l.srcNode == nodeId || l.dstNode == nodeId; }),
             links_.end());
     nodes_.erase(nodes_.begin() + nodeId);
+    // The drag goes on with its node, or ends with it
+    if ((dragMode_ == DragMode::MoveNode && dragNode_ == nodeId) ||
+            (dragMode_ == DragMode::ConnectPin && connSrcNode_ == nodeId))
+        endDrag();
+    if (dragNode_ > nodeId) --dragNode_;
+    if (connSrcNode_ > nodeId) --connSrcNode_;
     // Fix link indices after removal
     for (auto& l: links_)
     {
@@ -59,8 +65,18 @@ void NodeEditor::removeNode(int nodeId)
     markDirty();
 }
 
+void NodeEditor::endDrag()
+{
+    dragMode_ = DragMode::None;
+    dragNode_ = -1;
+    connSrcNode_ = -1;
+    connSrcPin_ = -1;
+    dragMoved_ = false;
+}
+
 void NodeEditor::clearAll()
 {
+    endDrag();
     nodes_.clear();
     links_.clear();
     markDirty();

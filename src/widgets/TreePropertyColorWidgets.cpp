@@ -2551,6 +2551,16 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
     }
 }
 
+void PropertyGrid::onMouseLeave()
+{
+    if (hoveredRow_ != -1)
+    {
+        hoveredRow_ = -1;
+        markDirty();
+    }
+    Widget::onMouseLeave(); // (last: a handler may take the grid out of the tree)
+}
+
 void PropertyGrid::onMouseScroll(MouseEvent& e)
 {
     if (!visible_ || !isEnabledInTree()) return;

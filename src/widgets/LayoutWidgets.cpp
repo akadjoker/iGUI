@@ -1,5 +1,6 @@
 #include "LayoutWidgets.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  GridLayout
@@ -370,6 +371,7 @@ void Collapsible::paint(PaintContext& ctx)
 
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 0.0f, headerH_);
 
     const auto& t = Theme::instance();
 
@@ -760,6 +762,9 @@ void FormLayout::layout()
         }
     }
 
+    // (a long label leaves the fields some room)
+    const float least = Math::min2(60.0f, Math::max2(0.0f, availW) * 0.4f);
+    if (labelWidth_ <= 0 && availW - labelW - spacingH_ < least) labelW = Math::max2(0.0f, availW - spacingH_ - least);
     float widgetW = availW - labelW - spacingH_;
     if (widgetW < 0) widgetW = 0;
 
@@ -1482,6 +1487,7 @@ void TabLayout::paint(PaintContext& ctx)
 
     Rect barR, contentR;
     computeRects(barR, contentR);
+    FitClip fit(ctx, abs, barR.w, barR.h + 1.0f);
 
     // Tab bar background
     Rect absBar = { abs.x + barR.x, abs.y + barR.y, barR.w, barR.h };
@@ -1751,6 +1757,8 @@ void Carousel::removePage(int index)
     // removeChild() erases it, tells the widget manager (the hover/focus/press
     // pointers into a page would otherwise dangle) and deletes it.
     removeChild(p);
+    animating_ = false; // (its page indices are the ones of before)
+    if (index < currentPage_) --currentPage_; // the page on screen stays
     if (currentPage_ >= static_cast<int>(pages_.size()))
         currentPage_ = static_cast<int>(pages_.size()) - 1;
     if (currentPage_ < 0) currentPage_ = 0;
@@ -1847,6 +1855,7 @@ void Carousel::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 90.0f, 60.0f + dotsHeight()); // (the arrows)
 
     const auto& theme = Theme::instance();
 

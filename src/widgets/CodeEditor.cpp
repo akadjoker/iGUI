@@ -2,6 +2,7 @@
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -1793,6 +1794,7 @@ void CodeEditor::paint(PaintContext& ctx)
 
     // What follows the horizontal scroll stays right of the gutter.
     updateGutterWidth(ctx);
+    FitClip fit(ctx, abs, gutterW_ + 1.0f, 0.0f);
     updateWrap(ctx);
     const Rect textRect = { abs.x + gutterW_, abs.y, std::max(0.0f, abs.w - gutterW_), abs.h };
 

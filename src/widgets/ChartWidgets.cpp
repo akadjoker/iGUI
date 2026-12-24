@@ -1,4 +1,6 @@
 #include "ChartWidgets.hpp"
+#include "FitClip.hpp"
+#include "GridSteps.hpp"
 #include "Theme.hpp"
 #include <algorithm>
 #include <cmath>
@@ -16,6 +18,26 @@ inline float setupFont(PaintContext& ctx, const Color& color)
     ctx.font.SetBatch(&ctx.text);
     ctx.font.SetColor(color);
     return ctx.font.GetAscender();
+}
+// A title in the middle of the top of a chart, cut with dots when it is wider than the chart.
+inline void paintTitle(PaintContext& ctx, const Rect& b, const String& title, const Color& color)
+{
+    const float asc = setupFont(ctx, color);
+    const float room = Math::max2(0.0f, b.w - 8.0f);
+    const float w = Math::min2(room, ctx.font.GetTextWidth(title.c_str()));
+    ctx.printElided({ b.x + (b.w - w) * 0.5f, b.y, w + 0.5f, b.h }, title, b.y + 4 + asc, asc);
+}
+// Of the grid lines `px` pixels apart, every how many has a number, for numbers to be `room` pixels apart.
+inline int labelEvery(float px, float room)
+{
+    int every = 1;
+    for (const int next: { 2, 5, 10, 20, 50, 100 })
+        if (px * static_cast<float>(every) < room) every = next;
+    return every;
+}
+inline bool hasLabel(float value, float step, int every)
+{
+    return fabsf(remainderf(value, step * static_cast<float>(every))) < step * 0.5f;
 }
 inline float setupFont(PaintContext& ctx, const Color& color, float size)
 {
@@ -51,11 +73,15 @@ GradientEditor::GradientEditor()
 
 void GradientEditor::addStop(float pos, const Color& color)
 {
-    pos = std::clamp(pos, 0.0f, 1.0f);
-    stops_.push_back({ pos, color });
-    sortStops();
+    insertStop(pos, color);
     markDirty();
     emit();
+}
+
+int GradientEditor::insertStop(float pos, const Color& color)
+{
+    stops_.push_back({ pos > 0.0f ? Math::min2(pos, 1.0f) : 0.0f, color }); // (NaN is the start)
+    return placeStop(static_cast<int>(stops_.size()) - 1);
 }
 
 void GradientEditor::removeStop(int idx)
@@ -63,7 +89,10 @@ void GradientEditor::removeStop(int idx)
     if ((int) stops_.size() <= kMinStops) return;
     if (idx < 0 || idx >= (int) stops_.size()) return;
     stops_.erase(stops_.begin() + idx);
-    if (selected_ >= (int) stops_.size()) selected_ = (int) stops_.size() - 1;
+    if (selected_ > idx || selected_ >= (int) stops_.size()) --selected_;
+    if (dragging_ == idx) dragging_ = -1;
+    else if (dragging_ > idx)
+        --dragging_;
     markDirty();
     emit();
 }
@@ -79,8 +108,8 @@ void GradientEditor::setStopColor(int idx, const Color& color)
 void GradientEditor::setStopPos(int idx, float pos)
 {
     if (idx < 0 || idx >= (int) stops_.size()) return;
-    stops_[idx].pos = std::clamp(pos, 0.0f, 1.0f);
-    sortStops();
+    stops_[idx].pos = pos > 0.0f ? Math::min2(pos, 1.0f) : 0.0f;
+    placeStop(idx);
     markDirty();
     emit();
 }
@@ -89,6 +118,7 @@ void GradientEditor::clearStops()
 {
     stops_.clear();
     selected_ = -1;
+    dragging_ = -1;
     markDirty();
 }
 
@@ -132,6 +162,12 @@ Rect GradientEditor::handleRect(int idx) const
 
 int GradientEditor::hitStop(float mx, float my) const
 {
+    // the selected one first: of two at the same place it is the one that was put there
+    if (selected_ >= 0 && selected_ < (int) stops_.size())
+    {
+        const Rect hr = handleRect(selected_);
+        if (mx >= hr.x && mx <= hr.x + hr.w && my >= hr.y && my <= hr.y + hr.h) return selected_;
+    }
     for (int i = 0; i < (int) stops_.size(); ++i)
     {
         const Rect hr = handleRect(i);
@@ -141,10 +177,23 @@ int GradientEditor::hitStop(float mx, float my) const
     return -1;
 }
 
-void GradientEditor::sortStops()
+// Takes a stop whose position changed to its place in the order, with the selection and the drag that are on it or on
+// the ones it passes. Stops at the same position keep their order, so one dragged onto another is still itself.
+int GradientEditor::placeStop(int idx)
 {
-    std::sort(stops_.begin(), stops_.end(),
-            [](const GradientStop& a, const GradientStop& b) { return a.pos < b.pos; });
+    const auto swapWith = [this](int a, int b)
+    {
+        const auto held = stops_[a];
+        stops_[a] = stops_[b];
+        stops_[b] = held;
+        for (int* index: { &selected_, &dragging_ })
+            if (*index == a) *index = b;
+            else if (*index == b)
+                *index = a;
+    };
+    for (; idx > 0 && stops_[idx].pos < stops_[idx - 1].pos; --idx) swapWith(idx, idx - 1);
+    for (; idx + 1 < (int) stops_.size() && stops_[idx].pos > stops_[idx + 1].pos; ++idx) swapWith(idx, idx + 1);
+    return idx;
 }
 
 void GradientEditor::emit()
@@ -281,16 +330,9 @@ void GradientEditor::onMousePress(MouseEvent& e)
     {
         float t = (e.x - br.x) / br.w;
         Color c = sample(t);
-        addStop(t, c);
-        for (int i = 0; i < (int) stops_.size(); ++i)
-        {
-            if (std::fabs(stops_[i].pos - t) < 0.002f)
-            {
-                selected_ = i;
-                break;
-            }
-        }
+        selected_ = insertStop(t, c);
         markDirty();
+        emit(); // (last: a handler may take the editor out of the tree, see WidgetApp::hasGone)
     }
 }
 
@@ -308,16 +350,8 @@ void GradientEditor::onMouseMove(MouseEvent& e)
     t = std::clamp(t, 0.0f, 1.0f);
 
     stops_[dragging_].pos = t;
-    sortStops();
-    for (int i = 0; i < (int) stops_.size(); ++i)
-    {
-        if (std::fabs(stops_[i].pos - t) < 1e-5f)
-        {
-            dragging_ = i;
-            selected_ = i;
-            break;
-        }
-    }
+    placeStop(dragging_);
+    selected_ = dragging_;
     markDirty();
     emit();
 }
@@ -406,6 +440,7 @@ void HistogramWidget::paint(PaintContext& ctx)
 {
     if (!visible_) return;
     const Rect b = absoluteRect();
+    FitClip fit(ctx, b, 300.0f, 80.0f);
 
     // Background
     ctx.fill.SetColor(28, 28, 32, 255);
@@ -419,9 +454,7 @@ void HistogramWidget::paint(PaintContext& ctx)
     // Title
     if (!title_.empty())
     {
-        float asc = setupFont(ctx, Color(200, 200, 200, 255));
-        float tw = ctx.font.GetTextWidth(title_.c_str());
-        ctx.font.Print(title_.c_str(), b.x + (b.w - tw) * 0.5f, b.y + 4 + asc);
+        paintTitle(ctx, b, title_, Color(200, 200, 200, 255));
     }
 
     if (bins_.empty()) return;
@@ -568,6 +601,19 @@ void PlotWidget::clearPoints(int idx)
     markDirty();
 }
 
+void PlotWidget::setYRange(float yMin, float yMax)
+{
+    autoY_ = false;
+    userY_ = false;
+    fixedY_ = Math::isFinite(yMin) && Math::isFinite(yMax) && yMin != yMax;
+    if (fixedY_)
+    {
+        yMin_ = viewYMin_ = Math::min2(yMin, yMax);
+        yMax_ = viewYMax_ = Math::max2(yMin, yMax);
+    }
+    markDirty();
+}
+
 void PlotWidget::computeAutoRange()
 {
     if (!autoY_) return;
@@ -578,6 +624,7 @@ void PlotWidget::computeAutoRange()
         if (!s.visible) continue;
         for (float v: s.values)
         {
+            if (!Math::isFinite(v)) continue;
             if (first)
             {
                 lo = hi = v;
@@ -603,8 +650,8 @@ void PlotWidget::computeAutoRange()
 
 Rect PlotWidget::plotArea(const Rect& b) const
 {
-    return { b.x + kPlotPadL, b.y + kPlotPadT, b.w - kPlotPadL - kPlotPadR,
-        b.h - kPlotPadT - kPlotPadB };
+    return { b.x + kPlotPadL, b.y + kPlotPadT, Math::max2(0.0f, b.w - kPlotPadL - kPlotPadR),
+        Math::max2(0.0f, b.h - kPlotPadT - kPlotPadB) };
 }
 
 float PlotWidget::dataToScreenX(float x, const Rect& pa) const
@@ -637,24 +684,37 @@ void PlotWidget::resetView()
     for (auto& s: series_) maxN = std::max(maxN, (int) s.values.size());
     viewXMin_ = 0;
     viewXMax_ = (float) maxN;
+    if (fixedY_)
+    {
+        viewYMin_ = yMin_;
+        viewYMax_ = yMax_;
+    }
+    else if (userY_)
+        autoY_ = true;
+    userY_ = false;
     computeAutoRange();
     markDirty();
 }
 
 void PlotWidget::paintGrid(PaintContext& ctx, const Rect& pa)
 {
+    if (pa.w < 1.0f || pa.h < 1.0f || !(viewXMax_ > viewXMin_) || !(viewYMax_ > viewYMin_)) return;
     // Y grid lines
     float ySpan = viewYMax_ - viewYMin_;
     float yStep = std::pow(10.0f, std::floor(std::log10(ySpan / 5.0f)));
     float yFirst = std::ceil(viewYMin_ / yStep) * yStep;
 
-    for (float y = yFirst; y <= viewYMax_ + yStep * 0.01f; y += yStep)
+    // (counted: a step under what the float can tell apart, large values close together, never gets to the end)
+    const int yEvery = labelEvery(yStep / ySpan * pa.h, Theme::instance().fontSize + 4.0f);
+    int yLeft = stepLimit(yFirst, viewYMax_ + yStep * 0.01f, yStep, pixelCap(pa.h));
+    for (float y = yFirst; yLeft > 0 && y <= viewYMax_ + yStep * 0.01f; y += yStep, --yLeft)
     {
         float sy = dataToScreenY(y, pa);
         if (sy < pa.y || sy > pa.y + pa.h) continue;
 
         ctx.fill.SetColor(55, 55, 60, 255);
         ctx.fillRect(pa.x, sy, pa.w, 1);
+        if (!hasLabel(y, yStep, yEvery)) continue;
 
         char buf[16];
         if (fabsf(y) < 1e4f && fabsf(y) >= 0.01f) numtext::cformat(buf, sizeof(buf), "%.4g", y);
@@ -669,13 +729,16 @@ void PlotWidget::paintGrid(PaintContext& ctx, const Rect& pa)
     float xStep = std::pow(10.0f, std::floor(std::log10(xSpan / 5.0f)));
     float xFirst = std::ceil(viewXMin_ / xStep) * xStep;
 
-    for (float x = xFirst; x <= viewXMax_ + xStep * 0.01f; x += xStep)
+    const int xEvery = labelEvery(xStep / xSpan * pa.w, 44.0f);
+    int xLeft = stepLimit(xFirst, viewXMax_ + xStep * 0.01f, xStep, pixelCap(pa.w));
+    for (float x = xFirst; xLeft > 0 && x <= viewXMax_ + xStep * 0.01f; x += xStep, --xLeft)
     {
         float sx = dataToScreenX(x, pa);
         if (sx < pa.x || sx > pa.x + pa.w) continue;
 
         ctx.fill.SetColor(55, 55, 60, 255);
         ctx.fillRect(sx, pa.y, 1, pa.h);
+        if (!hasLabel(x, xStep, xEvery)) continue;
 
         char buf[16];
         numtext::cformat(buf, sizeof(buf), "%.4g", x);
@@ -703,7 +766,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
                 sy0 = std::clamp(sy0, pa.y, pa.y + pa.h);
                 float top = std::min(sy, sy0);
                 float h = std::fabs(sy0 - sy);
-                if (sx < pa.x || sx > pa.x + pa.w) continue;
+                if (sx < pa.x || sx > pa.x + pa.w || !Math::isFinite(sy)) continue;
                 ctx.fill.SetColor(s.color.r, s.color.g, s.color.b, 180);
                 ctx.fillRect(sx - barW * 0.5f, top, barW, h);
             }
@@ -714,7 +777,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
             {
                 float sx = dataToScreenX((float) i, pa);
                 float sy = dataToScreenY(s.values[i], pa);
-                if (sx < pa.x || sx > pa.x + pa.w) continue;
+                if (sx < pa.x || sx > pa.x + pa.w || !Math::isFinite(sy)) continue;
                 ctx.fill.SetColor(s.color.r, s.color.g, s.color.b, 220);
                 ctx.fillCircle(sx, sy, 3);
             }
@@ -733,7 +796,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
 
                 float dx = sx1 - sx0, dy = sy1 - sy0;
                 float len = std::sqrt(dx * dx + dy * dy);
-                if (len < 0.5f) continue;
+                if (len < 0.5f || !Math::isFinite(len)) continue;
                 float nx = -dy / len * 1.5f;
                 float ny = dx / len * 1.5f;
 
@@ -773,9 +836,7 @@ void PlotWidget::paintAxes(PaintContext& ctx, const Rect& b, const Rect& pa)
     // Title
     if (!title_.empty())
     {
-        float ascT = setupFont(ctx, Color(210, 210, 210, 255));
-        float tw = ctx.font.GetTextWidth(title_.c_str());
-        ctx.font.Print(title_.c_str(), b.x + (b.w - tw) * 0.5f, b.y + 4 + ascT);
+        paintTitle(ctx, b, title_, Color(210, 210, 210, 255));
     }
 
     // X label
@@ -791,6 +852,7 @@ void PlotWidget::paint(PaintContext& ctx)
 {
     if (!visible_) return;
     const Rect b = absoluteRect();
+    FitClip fit(ctx, b, 200.0f, 100.0f);
     const Rect pa = plotArea(b);
     plotArea_ = pa;
 
@@ -804,8 +866,11 @@ void PlotWidget::paint(PaintContext& ctx)
     ctx.fill.SetColor(20, 20, 24, 255);
     ctx.fillRect(pa.x, pa.y, pa.w, pa.h);
 
-    ctx.pushClip(pa);
+    // (the numbers of the grid are outside the plot area, which would clip them away)
+    ctx.pushClip(b);
     if (showGrid_) paintGrid(ctx, pa);
+    ctx.popClip();
+    ctx.pushClip(pa);
     paintSeries(ctx, pa);
     ctx.popClip();
 
@@ -846,6 +911,7 @@ void PlotWidget::onMouseMove(MouseEvent& e)
     viewXMax_ = viewXMin_ + spanX;
     viewYMin_ = panViewY0_ + dyData;
     viewYMax_ = viewYMin_ + spanY;
+    userY_ = userY_ || autoY_;
     autoY_ = false;
     markDirty();
 }
@@ -853,17 +919,25 @@ void PlotWidget::onMouseMove(MouseEvent& e)
 void PlotWidget::onMouseScroll(MouseEvent& e)
 {
     const Rect pa = plotArea_;
-    if (pa.w < 1) return;
+    if (pa.w < 1 || pa.h < 1) return;
 
+    if (e.scrollY == 0.0f) return;
     float factor = (e.scrollY > 0) ? 0.85f : 1.0f / 0.85f;
 
     float mx = screenToDataX(e.x, pa);
     float my = screenToDataY(e.y, pa);
 
-    viewXMin_ = mx + (viewXMin_ - mx) * factor;
-    viewXMax_ = mx + (viewXMax_ - mx) * factor;
-    viewYMin_ = my + (viewYMin_ - my) * factor;
-    viewYMax_ = my + (viewYMax_ - my) * factor;
+    // (a view narrower than what a float tells apart, or without end, has nothing to show: that side stays)
+    const auto zoomSide = [factor](float& lo, float& hi, float at) {
+        const float a = at + (lo - at) * factor, b = at + (hi - at) * factor;
+        const float least = Math::max2(1e-5f, Math::max2(fabsf(a), fabsf(b)) * 1e-5f);
+        if (!Math::isFinite(a) || !Math::isFinite(b) || (factor < 1.0f && b - a < least) || b - a > 1e30f) return;
+        lo = a;
+        hi = b;
+    };
+    zoomSide(viewXMin_, viewXMax_, mx);
+    zoomSide(viewYMin_, viewYMax_, my);
+    userY_ = userY_ || autoY_;
     autoY_ = false;
     markDirty();
 }
@@ -888,6 +962,9 @@ void CurveEditor::removeCurve(int curveId)
     if (curveId >= 0 && curveId < (int) curves_.size())
     {
         curves_.erase(curves_.begin() + curveId);
+        if (dragCurve_ == curveId) endKeyDrag();
+        else if (dragCurve_ > curveId)
+            --dragCurve_;
         markDirty();
     }
 }
@@ -895,6 +972,7 @@ void CurveEditor::removeCurve(int curveId)
 void CurveEditor::clearCurves()
 {
     curves_.clear();
+    endKeyDrag();
     markDirty();
 }
 
@@ -911,6 +989,7 @@ int CurveEditor::addKey(int curveId, float time, float value)
             [](const CurveKey& a, const CurveKey& b) { return a.time < b.time; });
     int idx = static_cast<int>(it - keys.begin());
     keys.insert(it, k);
+    if (dragCurve_ == curveId && dragKey_ >= idx) ++dragKey_;
 
     autoTangents(curves_[curveId], idx);
     if (idx > 0) autoTangents(curves_[curveId], idx - 1);
@@ -927,6 +1006,15 @@ void CurveEditor::removeKey(int curveId, int keyIdx)
     auto& keys = curves_[curveId].keys;
     if (keyIdx < 0 || keyIdx >= (int) keys.size()) return;
     keys.erase(keys.begin() + keyIdx);
+    if (dragCurve_ == curveId)
+    {
+        if (dragKey_ == keyIdx) endKeyDrag();
+        else if (dragKey_ > keyIdx)
+            --dragKey_;
+    }
+    // the two that are neighbours now
+    autoTangents(curves_[curveId], keyIdx - 1);
+    autoTangents(curves_[curveId], keyIdx);
     markDirty();
     onKeyRemoved.emit(curveId, keyIdx);
 }
@@ -938,9 +1026,33 @@ void CurveEditor::setKey(int curveId, int keyIdx, float time, float value)
     if (keyIdx < 0 || keyIdx >= (int) keys.size()) return;
     keys[keyIdx].time = time;
     keys[keyIdx].value = value;
-    autoTangents(curves_[curveId], keyIdx);
+    // Keys are in time order, the curve is evaluated between neighbours: the key goes to its place, the drag with it.
+    const int from = keyIdx;
+    const auto pass = [&](int to)
+    {
+        const auto held = keys[keyIdx];
+        keys[keyIdx] = keys[to];
+        keys[to] = held;
+        if (dragCurve_ == curveId)
+        {
+            if (dragKey_ == keyIdx) dragKey_ = to;
+            else if (dragKey_ == to)
+                dragKey_ = keyIdx;
+        }
+        keyIdx = to;
+    };
+    while (keyIdx > 0 && keys[keyIdx].time < keys[keyIdx - 1].time) pass(keyIdx - 1);
+    while (keyIdx + 1 < (int) keys.size() && keys[keyIdx].time > keys[keyIdx + 1].time) pass(keyIdx + 1);
+    for (int i = (from < keyIdx ? from : keyIdx) - 1; i <= (from < keyIdx ? keyIdx : from) + 1; ++i) autoTangents(curves_[curveId], i);
     markDirty();
     onKeyChanged.emit(curveId, keyIdx, time, value);
+}
+
+void CurveEditor::endKeyDrag()
+{
+    dragging_ = false;
+    dragCurve_ = -1;
+    dragKey_ = -1;
 }
 
 void CurveEditor::setViewRange(float minT, float maxT, float minV, float maxV)
@@ -966,6 +1078,7 @@ void CurveEditor::fitView()
             vMax = std::max(vMax, k.value);
         }
     }
+    if (tMax < tMin) return; // no keys to fit
     float tPad = std::max(0.1f, (tMax - tMin) * 0.1f);
     float vPad = std::max(0.1f, (vMax - vMin) * 0.1f);
     setViewRange(tMin - tPad, tMax + tPad, vMin - vPad, vMax + vPad);
@@ -975,28 +1088,30 @@ float CurveEditor::timeToX(float t) const
 {
     Rect b = absoluteRect();
     float margin = 40;
-    return b.x + margin + (t - viewMinT_) / (viewMaxT_ - viewMinT_) * (b.w - margin * 2);
+    const float span = viewMaxT_ - viewMinT_;
+    return b.x + margin + (span != 0.0f ? (t - viewMinT_) / span : 0.0f) * (b.w - margin * 2);
 }
 
 float CurveEditor::valueToY(float v) const
 {
     Rect b = absoluteRect();
     float margin = 24;
-    return b.y + b.h - margin - (v - viewMinV_) / (viewMaxV_ - viewMinV_) * (b.h - margin * 2);
+    const float span = viewMaxV_ - viewMinV_;
+    return b.y + b.h - margin - (span != 0.0f ? (v - viewMinV_) / span : 0.0f) * (b.h - margin * 2);
 }
 
 float CurveEditor::xToTime(float x) const
 {
     Rect b = absoluteRect();
     float margin = 40;
-    return viewMinT_ + (x - b.x - margin) / (b.w - margin * 2) * (viewMaxT_ - viewMinT_);
+    return viewMinT_ + (x - b.x - margin) / Math::max2(1.0f, b.w - margin * 2) * (viewMaxT_ - viewMinT_);
 }
 
 float CurveEditor::yToValue(float y) const
 {
     Rect b = absoluteRect();
     float margin = 24;
-    return viewMinV_ + (b.y + b.h - margin - y) / (b.h - margin * 2) * (viewMaxV_ - viewMinV_);
+    return viewMinV_ + (b.y + b.h - margin - y) / Math::max2(1.0f, b.h - margin * 2) * (viewMaxV_ - viewMinV_);
 }
 
 float CurveEditor::snap(float val, float grid) const
@@ -1260,8 +1375,8 @@ void CurveEditor::onMouseMove(MouseEvent& e)
 
         Rect b = absoluteRect();
         float margin = 40;
-        float tPerPx = (panStartMaxT_ - panStartMinT_) / (b.w - margin * 2);
-        float vPerPx = (panStartMaxV_ - panStartMinV_) / (b.h - 48);
+        float tPerPx = (panStartMaxT_ - panStartMinT_) / Math::max2(1.0f, b.w - margin * 2);
+        float vPerPx = (panStartMaxV_ - panStartMinV_) / Math::max2(1.0f, b.h - 48);
 
         viewMinT_ = panStartMinT_ - dx * tPerPx;
         viewMaxT_ = panStartMaxT_ - dx * tPerPx;
@@ -1274,6 +1389,12 @@ void CurveEditor::onMouseMove(MouseEvent& e)
 
     if (!dragging_) return;
     e.consumed = true;
+    if (dragCurve_ < 0 || dragCurve_ >= (int) curves_.size() || dragKey_ < 0 ||
+            dragKey_ >= (int) curves_[dragCurve_].keys.size())
+    {
+        endKeyDrag(); // (the application changed the keys itself, through curve())
+        return;
+    }
 
     float t = xToTime(e.x);
     float v = yToValue(e.y);
@@ -1347,12 +1468,21 @@ void CurveEditor::onMouseScroll(MouseEvent& e)
     float tAtMouse = xToTime(mx);
     float vAtMouse = yToValue(my);
 
+    if (e.scrollY == 0.0f) return;
     float zoomFactor = (e.scrollY > 0) ? 0.9f : 1.1f;
 
-    viewMinT_ = tAtMouse + (viewMinT_ - tAtMouse) * zoomFactor;
-    viewMaxT_ = tAtMouse + (viewMaxT_ - tAtMouse) * zoomFactor;
-    viewMinV_ = vAtMouse + (viewMinV_ - vAtMouse) * zoomFactor;
-    viewMaxV_ = vAtMouse + (viewMaxV_ - vAtMouse) * zoomFactor;
+    // Each axis stops where the float it is told in runs out, or where there is nothing more to see.
+    const auto zoom = [zoomFactor](float& lo, float& hi, float at)
+    {
+        const float newLo = at + (lo - at) * zoomFactor, newHi = at + (hi - at) * zoomFactor;
+        const float span = newHi - newLo;
+        const float least = Math::max2(1e-6f, Math::max2(fabsf(newLo), fabsf(newHi)) * 1e-5f);
+        if (zoomFactor < 1.0f ? !(span > least) : !(span < 1e12f)) return;
+        lo = newLo;
+        hi = newHi;
+    };
+    zoom(viewMinT_, viewMaxT_, tAtMouse);
+    zoom(viewMinV_, viewMaxV_, vAtMouse);
 
     markDirty();
     e.consumed = true;
@@ -1404,7 +1534,8 @@ void CurveEditor::paintGrid(PaintContext& ctx, const Rect& b)
 
     // Time grid (vertical lines)
     float tStart = std::floor(viewMinT_ / tStep) * tStep;
-    for (float t = tStart; t <= viewMaxT_; t += tStep)
+    int tLeft = stepLimit(tStart, viewMaxT_, tStep, pixelCap(b.w));
+    for (float t = tStart; tLeft > 0 && t <= viewMaxT_; t += tStep, --tLeft)
     {
         float x = timeToX(t);
         if (x < b.x + 40 || x > b.x + b.w - 40) continue;
@@ -1421,7 +1552,8 @@ void CurveEditor::paintGrid(PaintContext& ctx, const Rect& b)
 
     // Value grid (horizontal lines)
     float vStart = std::floor(viewMinV_ / vStep) * vStep;
-    for (float v = vStart; v <= viewMaxV_; v += vStep)
+    int vLeft = stepLimit(vStart, viewMaxV_, vStep, pixelCap(b.h));
+    for (float v = vStart; vLeft > 0 && v <= viewMaxV_; v += vStep, --vLeft)
     {
         float y = valueToY(v);
         if (y < b.y || y > b.y + b.h - 24) continue;

@@ -780,8 +780,48 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
 //  Widget — tree / geometry / paint
 // ═════════════════════════════════════════════════════════════════════════════
 
+struct Widget::DropHandler
+{
+    ct::Function<bool(const DragPayload&)> accepts;
+    ct::Function<void(const DragPayload&)> received;
+    int running = 0;
+    bool dead = false; // replaced, or its widget deleted, from inside one of the two
+    void drop()
+    {
+        dead = true;
+        if (running == 0) delete this;
+    }
+};
+
+void Widget::setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received)
+{
+    if (dropHandler_) dropHandler_->drop();
+    dropHandler_ = nullptr;
+    if (!accepts || !received) return;
+    dropHandler_ = new DropHandler();
+    dropHandler_->accepts = accepts;
+    dropHandler_->received = received;
+}
+
+bool Widget::dropHere(const DragPayload& p)
+{
+    if (DropHandler* h = dropHandler_)
+    {
+        ++h->running;
+        const bool taken = h->accepts(p);
+        if (taken && !h->dead) h->received(p);
+        const bool gone = --h->running == 0 && h->dead;
+        if (gone) delete h;
+        if (taken || gone) return true;
+    }
+    if (!acceptsDrop(p)) return false;
+    onDropReceive(p);
+    return true;
+}
+
 Widget::~Widget()
 {
+    if (dropHandler_) dropHandler_->drop();
     destroyed.emit();
     // Anything still holding a pointer into this widget - the hover/focus/press
     // pointers, the tooltip, a popup being painted - has to hear about it before
@@ -964,9 +1004,9 @@ void Widget::onMousePress(MouseEvent& e)
 
 void Widget::onMouseRelease(MouseEvent& e)
 {
-    if (!isEnabledInTree()) return;
     bool wasPressed = pressed_;
     pressed_ = false;
+    if (!isEnabledInTree()) return; // (disabled while it was held: up again, and nothing is told)
     const uint32_t deletions = WidgetApp::instance().deletions();
     released.emit(e.button);
     if (WidgetApp::instance().deletions() == deletions)

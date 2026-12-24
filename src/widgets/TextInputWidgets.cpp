@@ -3,6 +3,7 @@
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -239,7 +240,7 @@ void TextInput::insertText(const String& t, ig::detail::TextHistory::Kind kind)
 void TextInput::ensureCursorVisible(float cx)
 {
     float pad = Theme::instance().padding;
-    float fieldW = rect_.w - pad * 2;
+    float fieldW = Math::max2(0.0f, rect_.w - pad * 2);
     if (cx - scrollX_ < 0) scrollX_ = cx;
     else if (cx - scrollX_ > fieldW)
         scrollX_ = cx - fieldW;
@@ -1740,6 +1741,7 @@ void TextEdit::paint(PaintContext& ctx)
     if (overrideFont_) ctx.pushFont(overrideFont_);
 
     updateGutterWidth(ctx);
+    FitClip fit(ctx, abs, gutterW_ + 1.0f, 0.0f);
 
     updateWrap(ctx);
     scrollX_ = std::max(0.0f, std::min(scrollX_, maxScrollX()));

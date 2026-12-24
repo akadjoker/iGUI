@@ -3,6 +3,7 @@
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
 #include "Utf8.hpp"
+#include "FitClip.hpp"
 
 namespace ig { namespace retained
 {
@@ -439,6 +440,9 @@ void SideTabBar::paint(PaintContext& ctx)
 
     const Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    Rect last;
+    const bool buttons = pageCount() > 0 && buttonRect(pageCount() - 1, last);
+    FitClip fit(ctx, abs, railWidth(), buttons ? last.y + last.h - abs.y : 0.0f);
 
     const Theme& t = Theme::instance();
     const Rect rail = railRect();

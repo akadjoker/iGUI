@@ -390,7 +390,12 @@ void SpinSlider::onMousePress(MouseEvent& e)
 void SpinSlider::onMouseRelease(MouseEvent& e)
 {
     e.consumed = true;
-    if (!readOnly_ && isEnabledInTree() && e.button == 0)
+    if (e.button == 0 && (readOnly_ || !isEnabledInTree()))
+    {
+        dropGrab();
+        return;
+    }
+    if (e.button == 0)
     {
         const uint32_t deletions = WidgetApp::instance().deletions();
         const bool grabbing = grabbingSpinner_;
@@ -492,6 +497,18 @@ void SpinSlider::grabEnd()
         mousewheelOverGrabber_ = false;
         ungrabbed.emit();
     }
+}
+
+// The field was disabled or made read only while it was held: it is let go, and no click is made of it.
+void SpinSlider::dropGrab()
+{
+    const bool told = grabbingSpinner_ || grabbingGrabber_;
+    if (grabbingSpinner_) WidgetApp::instance().setMouseCaptured(false);
+    grabbingSpinnerAttempt_ = grabbingSpinner_ = false;
+    grabbingGrabber_ = mousewheelOverGrabber_ = false;
+    pressed_ = false;
+    markDirty();
+    if (told) ungrabbed.emit(); // (last)
 }
 
 TextInput* SpinSlider::lineEdit()
@@ -687,7 +704,12 @@ void SpinSlider::grabberPress(MouseEvent& e)
 
 void SpinSlider::grabberRelease(MouseEvent& e)
 {
-    if (readOnly_ || !isEnabledInTree() || e.button != 0) return;
+    if (e.button != 0) return;
+    if (readOnly_ || !isEnabledInTree())
+    {
+        dropGrab();
+        return;
+    }
     if (grabbingGrabber_)
     {
         grabbingGrabber_ = false;
