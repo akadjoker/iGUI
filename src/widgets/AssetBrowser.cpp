@@ -99,6 +99,17 @@ AssetBrowser::GridLayout AssetBrowser::computeGrid(const Rect& b) const
     return g;
 }
 
+// The items of the rows that can be seen in `view`, a row more at each side, when the first row starts at `top`.
+void AssetBrowser::itemsInSight(float top, float pitch, int cols, const Rect& view, int& first, int& end) const
+{
+    const int count = static_cast<int>(items_.size());
+    const int rows = (count + cols - 1) / cols;
+    const int from = Math::toInt((view.y - top) / pitch, 0, 0, rows);
+    const int to = Math::toInt((view.y + view.h - top) / pitch, rows, 0, rows);
+    first = Math::min2(count, Math::max2(0, from - 2) * cols);
+    end = to + 2 >= rows ? count : Math::min2(count, (to + 2) * cols);
+}
+
 int AssetBrowser::hitItem(float mx, float my) const
 {
     const Rect b = absoluteRect();
@@ -181,7 +192,9 @@ void AssetBrowser::paint(PaintContext& ctx)
         auto g = computeGrid(b);
         const float gap = 6.f;
 
-        for (int i = 0; i < static_cast<int>(items_.size()); ++i)
+        int first, end;
+        itemsInSight(g.startY - scrollY_, g.cellH + gap, g.cols, ca, first, end);
+        for (int i = first; i < end; ++i)
         {
             const auto& it = items_[i];
             int col = i % g.cols;
@@ -228,7 +241,9 @@ void AssetBrowser::paint(PaintContext& ctx)
     {
         // ── List view ────────────────────────────────────────────────────
         const float rowH = 22.f;
-        for (int i = 0; i < static_cast<int>(items_.size()); ++i)
+        int first, end;
+        itemsInSight(ca.y - scrollY_, rowH, 1, ca, first, end);
+        for (int i = first; i < end; ++i)
         {
             const auto& it = items_[i];
             float ry = ca.y + i * rowH - scrollY_;
