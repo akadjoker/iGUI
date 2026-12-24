@@ -9,6 +9,7 @@
 #include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
 #include <igui/widgets/AutomotiveWidgets.hpp>
+#include <igui/widgets/ChartWidget.hpp>
 #include <igui/widgets/ComboBox.hpp>
 #include <igui/widgets/InputWidgets.hpp>
 #include <igui/widgets/SpinSlider.hpp>
@@ -959,6 +960,59 @@ void testComboBoxKeysAndSearch()
     check(GetDrawList().vertices().size() == bare + 5 * 4, "a placeholder shows in a box without items");
 }
 
+// ---- Chart: the dots that do not show are left out ----
+
+void testChartHiddenDots()
+{
+    Screen s(500.0f, 320.0f);
+    Chart* c = s.h.root()->createChild<Chart>();
+    c->setRect({ 0, 0, 500, 320 });
+    ct::Vector<float> xs, ys;
+    for (int i = 0; i < 12000; ++i)
+    {
+        xs.push_back(static_cast<float>(i) * 0.01f);
+        ys.push_back(50.0f * sinf(static_cast<float>(i) * 0.002f) + static_cast<float>(i % 7) * 4.0f);
+    }
+    c->scatter(xs, ys, String("dots"));
+    s.h.relayout();
+    size_t vertices = 0;
+    for (const DrawPass& pass: GetDrawData()->passes) vertices += pass.list->vertices().size();
+    const Shot thin = s.take();
+    const Color solid = c->series(0).color;
+    c->setSeriesColor(0, Color(solid.r, solid.g, solid.b, 254)); // (nothing is left out of dots that show what is under them)
+    s.h.frame();
+    size_t whole = 0;
+    for (const DrawPass& pass: GetDrawData()->passes) whole += pass.list->vertices().size();
+    const Shot all = s.take();
+    int differ = 0, inside = 0;
+    for (size_t i = 0; i < all.px.size(); ++i)
+    {
+        int most = 0;
+        for (int shift = 0; shift < 24; shift += 8)
+        {
+            const int d = static_cast<int>((all.px[i] >> shift) & 255) - static_cast<int>((thin.px[i] >> shift) & 255);
+            most = d > most ? d : (-d > most ? -d : most);
+        }
+        if (most <= 24) continue;
+        ++differ;
+        // (only the soft edge of the heap may differ, where many edges one over another made it harder: never a dot missing)
+        const size_t w = static_cast<size_t>(all.w);
+        const size_t around[] = { i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1 };
+        bool edge = false;
+        for (size_t k: around)
+        {
+            int apart = 0;
+            for (int shift = 0; shift < 24; shift += 8)
+                apart += abs(static_cast<int>((all.px[k] >> shift) & 255) - static_cast<int>((all.px[i] >> shift) & 255));
+            edge = edge || apart > 60;
+        }
+        if (!edge) ++inside;
+    }
+    printf("  a heap of dots: %zu vertices of %zu, %d pixels of its edge differ, %d inside\n", vertices, whole, differ, inside);
+    check(vertices * 3 < whole, "a heap of dots draws only the ones that show");
+    check(inside == 0 && differ < 600, "and looks the same");
+}
+
 // ---- RadialGauge: what the readout says ----
 
 void testRadialGaugeReadout()
@@ -1099,6 +1153,7 @@ int main(int argc, char** argv)
     RUN(testComboBoxItemsAskForLayoutOnlyWhenTheWidestChanges);
     RUN(testComboBoxKeysAndSearch);
     RUN(testRadialGaugeReadout);
+    RUN(testChartHiddenDots);
     shutdown();
     if (failures()) printf("%d checks failed\n", failures());
     else

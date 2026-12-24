@@ -418,7 +418,30 @@ private:
     ct::Vector<Vec2> quad_;
     ct::Vector<Vec2> polyline_;
     ct::Vector<Vec2> bandCells_;
-    ct::Vector<float> bandRows_;
+
+    // What the points of the lines and scatters give on screen, kept while neither the data nor the place of the plot changes:
+    // a chart of many points that is painted again (a pointer over it, a neighbour that moves) reads none of them.
+    unsigned dataVersion_ = 1; // goes up with everything that moves a point or gives it another look
+    struct XYRange
+    {
+        unsigned version = 0;
+        bool numericX = false, any = false;
+        double xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0;
+        int maxCount = 0;
+    } range_;
+    struct XYSeries
+    {
+        size_t first = 0, last = 0;  // its points in points_
+        bool   band = false;         // the line is drawn as a band, from rows
+        ct::Vector<float> rows;
+        ct::Vector<Vec2>  dots;      // when they go in one piece: where, absolute
+    };
+    ct::Vector<XYSeries> xy_;
+    unsigned xyVersion_ = 0;         // of the data xy_ and points_ are of; 0: none
+    double   xyKey_[14] = {};
+    void placePoints(int s, const Rect& b, const Rect& area, float xpad, double xScale, double yScale);
+    void keepSeen(ct::Vector<Vec2>& dots, const Rect& area);
+    ct::Vector<uint64_t> covered_;   // scratch for it
 
     // The numbers as doubles (a vector of double is used as it is, without a copy).
     template<typename T>

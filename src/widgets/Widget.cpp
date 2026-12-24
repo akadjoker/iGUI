@@ -1051,6 +1051,7 @@ void Widget::paint(PaintContext& ctx)
 
     for (auto& c: children_)
     {
+        if (!c->visible_) continue;
         ctx.fontHeight_ = 0.0f; // each widget starts from the theme's text size
         c->paint(ctx);
     }

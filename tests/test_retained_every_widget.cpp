@@ -1,6 +1,7 @@
 // Every widget of the toolkit, one at a time, through the same checks. The other tests know one widget well; this one
 // knows nothing about any of them, so a new widget only needs a line in kWidgets to get all of it:
 //
+//   hidden   with setVisible(false) it draws nothing
 //   sizes    at sizes from nothing to larger than the window the geometry is finite and the draw data well formed
 //   inside   at reasonable sizes nothing is painted outside the widget's own rectangle
 //   hover    the pointer passing over the widget and leaving leaves the picture as it was
@@ -301,6 +302,32 @@ void checkPlaced(const Entry& e)
     if (!s.placed) report(e, "placed", why);
 }
 
+// A hidden widget draws nothing: not from its parent, nor when a container of the application paints it itself.
+void checkHidden(const Entry& e)
+{
+    struct Painter : Holder
+    {
+        void paint(PaintContext& ctx) override
+        {
+            for (Widget* c: children()) c->paint(ctx);
+        }
+    };
+    Harness h(640.0f, 480.0f);
+    h.frames(3);
+    const size_t bare = GetDrawList().vertices().size();
+    for (int own = 0; own < 2; ++own)
+    {
+        Widget* holder = own ? h.root()->createChild<Painter>() : h.root()->createChild<Holder>();
+        Widget* w = e.make(holder);
+        w->setRect(Rect(100.0f, 100.0f, 320.0f, 200.0f));
+        h.relayout();
+        w->setVisible(false);
+        h.frames(3);
+        if (GetDrawList().vertices().size() != bare) report(e, "hidden", own ? "it draws when it is painted" : "it draws");
+        h.root()->removeChild(holder);
+    }
+}
+
 void checkSizes(const Entry& e)
 {
     const float sizes[][2] = { { 0, 0 }, { 1, 1 }, { 3, 200 }, { 300, 3 }, { 10, 10 }, { 25, 18 }, { 60, 40 }, { 320, 200 }, { 5000, 4000 }, { -20, -5 } };
@@ -532,7 +559,7 @@ struct Check
     const char* name;
     void (*run)(const Entry&);
 };
-const Check kChecks[] = { { "placed", checkPlaced }, { "sizes", checkSizes }, { "inside", checkInside }, { "hover", checkHover }, { "release", checkRelease },
+const Check kChecks[] = { { "placed", checkPlaced }, { "hidden", checkHidden }, { "sizes", checkSizes }, { "inside", checkInside }, { "hover", checkHover }, { "release", checkRelease },
     { "disabled", checkDisabled }, { "random", checkRandom } };
 
 } // namespace
