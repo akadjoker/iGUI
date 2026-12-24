@@ -323,6 +323,8 @@ struct PaintContext
     ///        @p width is the width of @p text when the caller has measured it
     ///        already (a negative one is measured here).
     String fitText(const String& text, float room, float width = -1.0f);
+    /// @brief The same, cut in the middle: a path keeps its start and, longer, its end.
+    String fitTextMiddle(const String& text, float room);
     /// @brief Prints @p text (@p width wide) from x, with its baseline at y. Text that runs past a
     ///        side of @p bounds is cut there: a widget never draws over its neighbours. Up and
     ///        down the clip is loose, so a taller font is not cut. Text that fits is printed
@@ -1148,6 +1150,29 @@ public:
         return layoutAlign_;
     }
 
+    /// @brief The size a BoxLayout gives the widget in place of its sizeHint(): 0 keeps the hint's.
+    ///        Along the box a stretch wins over it; across the box it counts with an alignment
+    ///        other than Fill.
+    void setFixedSize(float w, float h)
+    {
+        if (fixedSize_.x == w && fixedSize_.y == h) return;
+        fixedSize_ = { w, h };
+        markDirty();
+        invalidateLayout();
+    }
+    Vec2f fixedSize() const
+    {
+        return fixedSize_;
+    }
+    /// @brief sizeHint() with the fixed size over it: what a BoxLayout asks for.
+    Vec2f layoutHint() const
+    {
+        Vec2f hint = fixedSize_.x > 0.0f && fixedSize_.y > 0.0f ? fixedSize_ : sizeHint();
+        if (fixedSize_.x > 0.0f) hint.x = fixedSize_.x;
+        if (fixedSize_.y > 0.0f) hint.y = fixedSize_.y;
+        return hint;
+    }
+
     /// @brief Set stretch factor for parent layout expansion.
     void setStretch(float s)
     {
@@ -1185,6 +1210,7 @@ protected:
     Edges margins_;
     Align layoutAlign_ = Align::Fill;
     float stretch_ = 0.0f;
+    Vec2f fixedSize_;
 
     String id_;
     ct::HashSet<String> tags_;

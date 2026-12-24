@@ -30,15 +30,6 @@ namespace FileSystem
 //  Path manipulation (pure string, no I/O)
 // ═════════════════════════════════════════════════════════════════════════════
 
-static char pathSep()
-{
-#if defined(_WIN32)
-    return '\\';
-#else
-    return '/';
-#endif
-}
-
 String fileName(const String& path)
 {
     auto pos = path.find_last_of("/\\");
@@ -68,7 +59,7 @@ String joinPath(const String& a, const String& b)
     if (b.empty()) return a;
     char last = a.back();
     if (last == '/' || last == '\\') return a + b;
-    return a + pathSep() + b;
+    return a + '/' + b; // on Windows too: the system takes it, and a path has one form
 }
 
 String normalizePath(const String& path)

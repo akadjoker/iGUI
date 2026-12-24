@@ -115,6 +115,14 @@ public:
         showLabels_ = s;
         syncScroll();
     }
+    /// @brief Items as cards: pictures with round corners, a face under the pointer, the selected
+    ///        one in the theme's dialogBtnPrimary, and a label of that height.
+    void setCards(float radius, float labelSize)
+    {
+        cardRadius_ = radius;
+        labelSize_ = labelSize;
+        syncScroll();
+    }
     /// @brief Set the background color.
     void setBgColor(const Color& c)
     {
@@ -153,6 +161,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseLeave() override;
     bool isDragSource() const override;
     DragPayload onDragBegin() override;
     bool acceptsDrop(const DragPayload& p) override;
@@ -170,6 +179,8 @@ private:
     float thumbH_ = 80.f;
     float spacing_ = 8.f;
     bool showLabels_ = true;
+    float cardRadius_ = 0.f; // 0: no cards
+    float labelSize_ = 9.f;
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's editor.thumbBg
     ScrollBar* vbar_ = nullptr;
     float scrollY_ = 0.f;

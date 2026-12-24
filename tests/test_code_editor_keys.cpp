@@ -361,6 +361,109 @@ void testFormat()
     check(c.line(1) == "\tif (x) {" && c.line(2) == "\t\treturn 1;", "an indent unit of 0 means tabs");
 }
 
+void testTypedEdits()
+{
+    Bench b("one two\n", "a.cs");
+    b.editor->setCursorPos(0, 0);
+    b.key(Key::End, false, true);
+    b.type("x");
+    check(b.line(0) == "x", "typing replaces the selection");
+    b.key(Key::Z, true);
+    check(b.line(0) == "one two", "undo brings the selection back");
+    b.key(Key::Y, true);
+    check(b.line(0) == "x", "redo types it again");
+    b.type("abc def");
+    b.key(Key::Z, true);
+    check(b.line(0) == "xabc ", "a word is one undo step");
+    b.key(Key::Z, true);
+    b.key(Key::Z, true);
+    check(b.line(0) == "x", "the space and the word before it are the next ones");
+
+    Bench u("a\xC3\xA3\xC3\xA9z needle needles\n", "a.cs");
+    u.editor->setCursorPos(0, 3);
+    u.key(Key::Backspace);
+    check(u.line(0) == "a\xC3\xA3z needle needles", "Backspace takes the whole character");
+    u.key(Key::Z, true);
+    check(u.line(0) == "a\xC3\xA3\xC3\xA9z needle needles", "undo puts all its bytes back");
+    u.key(Key::Delete);
+    u.key(Key::Z, true);
+    check(u.line(0) == "a\xC3\xA3\xC3\xA9z needle needles", "the same after Delete");
+    u.editor->setCursorPos(0, 0);
+    u.key(Key::F, true);
+    u.type("needle");
+    u.key(Key::Return);
+    check(u.editor->selectedText() == "needle", "a match after accented letters is selected exactly");
+    u.key(Key::Escape);
+
+    Bench t("class A\n{\n}\n", "a.cs");
+    t.editor->setCursorPos(1, 1);
+    t.key(Key::Return);
+    check(t.line(2) == "\t", "tabs unless an indent unit was set");
+    t.key(Key::Z, true);
+    t.editor->setIndentUnit(4);
+    t.key(Key::Return);
+    check(t.line(2) == "    " && t.cursorCol() == 4, "Return after a brace indents by the unit");
+    t.type("void F()");
+    t.key(Key::Return);
+    t.type("{");
+    check(t.line(3) == "    {}", "the brace is paired");
+    t.key(Key::Return);
+    check(t.line(3) == "    {" && t.line(4) == "        " && t.line(5) == "    }" && t.cursorLine() == 4 && t.cursorCol() == 8,
+          "Return between two braces opens the block");
+    t.key(Key::Tab);
+    check(t.line(4) == "            ", "Tab types the unit");
+    t.key(Key::Backspace);
+    check(t.line(4) == "        ", "Backspace in the indentation goes one level back");
+    t.key(Key::Z, true);
+    t.key(Key::Z, true);
+    t.key(Key::Z, true);
+    check(t.line(3) == "    {}" && t.line(4) == "}", "the opened block is one undo step");
+
+    Bench c("class A\n{\n    void F()\n    {\n        G();\n        \n", "a.cs");
+    c.editor->setIndentUnit(4);
+    c.editor->setCursorPos(5, 8);
+    c.type("}");
+    check(c.line(5) == "    }" && c.cursorCol() == 5, "a closing brace goes to its block's indentation");
+    c.key(Key::Z, true);
+    check(c.line(5) == "        ", "in one undo step");
+
+    Bench l("a\n  b\n\nc\n", "a.cs");
+    l.editor->setCursorPos(0, 0);
+    l.key(Key::Down, false, true);
+    l.key(Key::Down, false, true);
+    l.key(Key::Slash, true);
+    check(l.line(0) == "// a" && l.line(1) == "//   b" && l.line(2) == "" && l.line(3) == "c", "Ctrl+/ comments the selected lines");
+    l.key(Key::Slash, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "and uncomments them");
+    l.key(Key::Z, true);
+    l.key(Key::Z, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "both undo");
+    l.editor->setCursorPos(0, 0);
+    l.editor->moveLineDown();
+    check(l.line(0) == "  b" && l.line(1) == "a", "a line moves down");
+    l.key(Key::Z, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "undo moves it back");
+    l.editor->duplicateLine();
+    check(l.line(0) == "a" && l.line(1) == "a", "a line is duplicated");
+    l.key(Key::Z, true);
+    check(l.line(1) == "  b", "undo removes the copy");
+
+    Bench m("foo\nfoo\nfoo\n", "a.cs");
+    m.editor->setCursorPos(0, 0);
+    m.key(Key::D, true);
+    m.key(Key::D, true);
+    m.key(Key::D, true);
+    m.type("x");
+    m.type("y");
+    check(m.line(0) == "xy" && m.line(1) == "xy" && m.line(2) == "xy", "every cursor types over its selection");
+    m.key(Key::Backspace);
+    check(m.line(0) == "x" && m.line(2) == "x", "and erases");
+    m.key(Key::Z, true);
+    m.key(Key::Z, true);
+    m.key(Key::Z, true);
+    check(m.line(0) == "foo" && m.line(1) == "foo" && m.line(2) == "foo", "undo covers all the cursors");
+}
+
 } // namespace
 
 int main()
@@ -373,6 +476,7 @@ int main()
     testCursorsBookmarksDefinition();
     testSignatureHelp();
     testFormat();
+    testTypedEdits();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

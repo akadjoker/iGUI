@@ -44,6 +44,26 @@ void Label::setAlign(TextAlign a)
     markDirty();
 }
 
+void Label::setTextSize(float height)
+{
+    if (textSize_ == height) return;
+    textSize_ = height;
+    markDirty();
+    invalidateLayoutIfHintChanged(hint_);
+}
+void Label::setLines(int lines)
+{
+    if (lines < 1) lines = 1;
+    if (lines_ == lines) return;
+    lines_ = lines;
+    markDirty();
+    invalidateLayoutIfHintChanged(hint_);
+}
+float Label::textHeight() const
+{
+    return textSize_ > 0.0f ? textSize_ : Theme::instance().fontSize;
+}
+
 float Label::dotsWidth() const
 {
     const auto& t = Theme::instance();
@@ -63,10 +83,12 @@ Widget::Vec2f Label::sizeHint() const
     // The width of the text as the font measures it (the estimate of 0.6 em a letter only where there is no font to measure
     // with). An eliding label asks for no more than a few dots: paint cuts it to whatever room the layout gives it, and a
     // long text must not widen what it sits in (a scroll area's content, a row of a panel); give it room with a stretch.
+    const float size = textHeight();
+    if (lines_ > 1) return hint_.note(Vec2f{ dotsWidth() + t.padding * 2, size * 1.3f * lines_ + t.padding * 2 });
     float w = 0.0f;
     if (!text_.empty())
     {
-        const float estimate = text_.size() * t.fontSize * 0.6f;
+        const float estimate = text_.size() * size * 0.6f;
         const float room = elide_ ? dotsWidth() : 0.0f;
         if (elide_ && room > 0.0f && estimate > room)
         {
@@ -74,12 +96,40 @@ Widget::Vec2f Label::sizeHint() const
         }
         else
         {
-            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_);
+            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_, size / t.fontSize);
             if (!(w > 0.0f)) w = estimate;
             if (elide_ && room > 0.0f && w > room) w = room;
         }
     }
-    return hint_.note(Vec2f{ w + t.padding * 2, t.fontSize + t.padding * 2 });
+    return hint_.note(Vec2f{ w + t.padding * 2, size + t.padding * 2 });
+}
+
+void Label::paintLines(PaintContext& ctx, const Rect& area)
+{
+    const float step = textHeight() * 1.3f;
+    float y = area.y + ctx.font.GetAscender();
+    size_t at = 0;
+    for (int line = 0; line < lines_ && at < text_.size(); ++line, y += step)
+    {
+        const size_t rest = text_.size() - at;
+        size_t length = rest;
+        if (line + 1 < lines_)
+        {
+            // as many whole words as there is room for, never less than one
+            size_t end = 0;
+            while (end < rest)
+            {
+                size_t next = text_.find(' ', at + end + (end > 0 ? 1 : 0));
+                next = next == String::npos ? rest : next - at;
+                if (end > 0 && ctx.font.GetTextWidth(text_.substr(at, next).c_str()) > area.w) break;
+                end = next > end ? next : end + 1;
+            }
+            length = end;
+        }
+        ctx.printElided({ area.x, area.y, area.w, area.h }, text_.substr(at, length), y, ctx.font.GetAscender());
+        at += length;
+        while (at < text_.size() && text_[at] == ' ') ++at;
+    }
 }
 
 void Label::paint(PaintContext& ctx)
@@ -93,9 +143,16 @@ void Label::paint(PaintContext& ctx)
     const Color& c = isEnabledInTree() ? (color_.a > 0 ? color_ : (ctx.rowText.a > 0 ? ctx.rowText : t.textColor)) : t.textDisabled;
 
     if (overrideFont_) ctx.pushFont(overrideFont_);
-    ctx.font.SetFontSize(t.fontSize);
+    ctx.font.SetFontSize(textHeight());
     ctx.font.SetColor(c);
     ctx.font.SetBatch(&ctx.text);
+    if (lines_ > 1)
+    {
+        paintLines(ctx, { abs.x + t.padding, abs.y + t.padding, abs.w - t.padding * 2, abs.h - t.padding * 2 });
+        if (overrideFont_) ctx.popFont();
+        Widget::paint(ctx);
+        return;
+    }
 
     float textW = ctx.font.GetTextWidth(text_.c_str());
     // an eliding label wider than its rectangle is cut with "..." instead of spilling over its
@@ -384,12 +441,19 @@ void Button::setAlign(TextAlign a)
     markDirty();
 }
 
+void Button::setIconSize(float size)
+{
+    if (iconSize_ == size) return;
+    iconSize_ = size;
+    markDirty();
+    invalidateLayoutIfHintChanged(hint_);
+}
 Widget::Vec2f Button::sizeHint() const
 {
     const auto& t = Theme::instance();
     // paint cuts a label wider than the width less its four paddings and the icon, so the hint holds all of it
     const float textW = hintedTextWidth(text_, overrideFont_, text_.size() * t.fontSize * 0.6f);
-    float iconW = (iconId_ != IconId::None) ? (t.fontSize + 2.f) : 0.f;
+    float iconW = (iconId_ != IconId::None) ? ((iconSize_ > 0.f ? iconSize_ : t.fontSize) + iconGap()) : 0.f;
     return hint_.note(Vec2f{ textW + iconW + t.padding * 4, t.buttonHeight });
 }
 
@@ -425,10 +489,18 @@ void Button::paint(PaintContext& ctx)
         else
         {
             bg = (pressed_ || isChecked()) ? t.buttonPressed : (hovered_ ? t.buttonHover : t.buttonNormal);
+            if (look_ == Look::Primary)
+                bg = pressed_ ? Theme::shade(t.dialogBtnPrimary, 0, 0.25f)
+                              : (hovered_ ? t.dialogBtnPrimaryHover : t.dialogBtnPrimary);
+            else if (look_ == Look::Flat && isChecked())
+                bg = t.toolbarChecked;
         }
         if (!isEnabledInTree()) bg = t.panelColor;
+        const bool bare = look_ == Look::Flat && bgColor_.a == 0 &&
+                          (!isEnabledInTree() || (!pressed_ && !hovered_ && !isChecked()));
+        if (bare) bg.a = 0;
 
-        const bool shaded = t.controlGradient > 0.0f && isEnabledInTree();
+        const bool shaded = !bare && t.controlGradient > 0.0f && isEnabledInTree();
         if (shaded)
         {
             // Lighter above, darker below; a pressed button is the other way round.
@@ -437,7 +509,7 @@ void Button::paint(PaintContext& ctx)
             if (pressed_) std::swap(lit, dim);
             ctx.fillRoundedRectGradient(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, lit, dim);
         }
-        else
+        else if (!bare)
         {
             ctx.fill.SetColor(bg.r, bg.g, bg.b, bg.a);
             ctx.fill.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
@@ -445,9 +517,13 @@ void Button::paint(PaintContext& ctx)
         }
 
         Color bc = focused_ ? t.focusColor : t.buttonBorder;
-        ctx.line.SetColor(bc.r, bc.g, bc.b, bc.a);
-        ctx.line.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
-                false);
+        if (look_ == Look::Primary && !focused_ && isEnabledInTree()) bc = Theme::shade(bg, 255, 0.18f);
+        if (look_ == Look::Normal || focused_ || (look_ == Look::Primary) || (pressed_ && !bare))
+        {
+            ctx.line.SetColor(bc.r, bc.g, bc.b, bc.a);
+            ctx.line.RoundedRectangle(clipped.x, clipped.y, clipped.w, clipped.h, t.borderRadius, 6,
+                    false);
+        }
 
         if (isChecked() && isEnabledInTree() && clipped.w > 12.0f && clipped.h > 8.0f)
         {
@@ -470,13 +546,19 @@ void Button::paint(PaintContext& ctx)
 
     if (overrideFont_) ctx.pushFont(overrideFont_);
     ctx.font.SetFontSize(t.fontSize);
-    ctx.font.SetColor(isEnabledInTree() ? t.textColor : t.textDisabled);
+    Color face = isEnabledInTree() ? t.textColor : t.textDisabled;
+    if (look_ == Look::Primary && isEnabledInTree()) face = Color(255, 255, 255, 255);
+    else if (look_ == Look::Flat && isEnabledInTree() && isChecked())
+        face = t.isLight() ? t.textColor : Color(255, 255, 255, 255);
+    ctx.font.SetColor(face);
     ctx.font.SetBatch(&ctx.text);
     float textW = ctx.font.GetTextWidth(text_.c_str());
 
     // an icon-only button gives the icon the button's height
-    float iconSz = text_.empty() ? std::max(t.fontSize, std::min(abs.w, abs.h) - 6.f) : t.fontSize;
-    float iconW = (iconId_ != IconId::None) ? (iconSz + (text_.empty() ? 0.f : 2.f)) : 0.f;
+    float iconSz = iconSize_ > 0.f ? iconSize_
+                   : text_.empty() ? std::max(t.fontSize, std::min(abs.w, abs.h) - 6.f)
+                                   : t.fontSize;
+    float iconW = (iconId_ != IconId::None) ? (iconSz + (text_.empty() ? 0.f : iconGap())) : 0.f;
 
     // a label wider than the button is cut with "..." instead of spilling over its neighbours
     String cutText;
@@ -508,7 +590,9 @@ void Button::paint(PaintContext& ctx)
     if (iconId_ != IconId::None)
     {
         float iy = abs.y + (abs.h - iconSz) * 0.5f;
-        ctx.drawIcon(iconId_, tx, iy, iconSz);
+        Color tint = t.iconColor;
+        if (!isEnabledInTree()) tint.a = static_cast<unsigned char>(tint.a * 0.35f);
+        ctx.drawIcon(iconId_, tx, iy, iconSz, tint);
         tx += iconW;
     }
 

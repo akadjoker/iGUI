@@ -371,6 +371,8 @@ public:
         int depth = 0;
         bool expanded = true;
         bool readOnly = false;
+        uint32_t markedCells = 0; // a bit for each marked column (setCellMarked)
+        String key;               // the application's own name for the node; the grid does not look at it
         IconId iconId = IconId::None;
         /// Tint of the icon: alpha 0 (the default) follows the theme's iconColor, so a sprite icon recolours with the theme; a colour wins.
         Color iconColor = Color(0, 0, 0, 0);
@@ -407,6 +409,23 @@ public:
         ///        checked node, so a lazy node can be checked before it has any. A partial node whose children are cleared to be
         ///        made again stays partial; they start unchecked, and which ones were checked is for the application to put back.
         void setChecked(bool checked);
+
+        /// @brief Draw a cell in the theme's gridCellMarked colour (a value that changed); columns 0 to 31.
+        void setCellMarked(int col, bool marked);
+        bool cellMarked(int col) const
+        {
+            return col >= 0 && col < 32 && (markedCells >> col & 1u) != 0;
+        }
+        /// @brief Whether it can be opened: it has children, or it will when asked for them.
+        bool hasRows() const
+        {
+            return lazyChildren || !children.empty();
+        }
+        /// @brief Whether its children are shown: a lazy node is closed until it is opened, whatever `expanded` says.
+        bool isOpen() const
+        {
+            return expanded && !lazyChildren;
+        }
 
     private:
         friend class TreeGrid;
@@ -489,6 +508,8 @@ public:
     {
         return selectedNode_;
     }
+    /// @brief Select a node (nullptr: none) without a signal; with @p reveal, open what it is in and scroll to it.
+    void setSelectedNode(Node* n, bool reveal = false);
     /// @brief Get all selected nodes.
     const ct::Vector<Node*>& selectedNodes() const
     {
@@ -506,6 +527,11 @@ public:
     {
         zebraStripes_ = z;
         markDirty();
+    }
+    /// @brief The column Return edits (default 0); a double click edits the one under the pointer.
+    void setKeyEditColumn(int col)
+    {
+        keyEditCol_ = col;
     }
     /// @brief Set the entire tree as read-only.
     void setReadOnly(bool r)
@@ -647,6 +673,25 @@ public:
     bool isDragSource() const override;
     DragPayload onDragBegin() override;
 
+protected:
+    /// @brief An edit was accepted by the user: true puts the text in the cell and emits cellEdited. The last thing
+    ///        commitEdit does when it returns false, so it may emit a signal of its own.
+    virtual bool acceptEdit(Node*, int, const String&)
+    {
+        return true;
+    }
+    /// @brief A node that is not in the tree yet, for replaceChildren.
+    Node* makeNode(const ct::Vector<String>& cells);
+    /// @brief The children of @p parent (nullptr: the roots) become @p next, in that order: nodes of makeNode and any
+    ///        of the present ones, which keep their children, their selection and their edit. The others are deleted.
+    void replaceChildren(Node* parent, ct::Vector<Node*>& next);
+    /// @brief Opens or closes a node, asking for its children when it is lazy; true when a handler took the grid
+    ///        out of the tree.
+    bool toggle(Node* n, bool expand)
+    {
+        return setNodeExpanded(n, expand, false);
+    }
+
 private:
     struct Column
     {
@@ -677,7 +722,7 @@ private:
     void flattenNode(Node* n, int depth, bool filtered) const;
     bool rowOpen(const FlatEntry& e) const;
     int rowOf(const Node* n) const;
-    void setNodeExpanded(Node* n, bool e, bool filteredRow);
+    bool setNodeExpanded(Node* n, bool e, bool filteredRow); // true: a handler took the grid out of the tree
     bool markMatches(Node* n) const;
     bool cellMatch(const String& text, size_t& at) const;
     bool filterOpen(const Node* n) const;
@@ -691,6 +736,7 @@ private:
         if (flatDirty_) rebuildFlatList();
     }
     void deleteNodes(Node* n);
+    void setDepth(Node* n, int depth);
     void startEdit(Node* node, int col);
     void commitEdit();
     void cancelEdit();
@@ -746,6 +792,7 @@ private:
     bool multiSelect_ = false;
     bool zebraStripes_ = true;
     bool readOnly_ = false;
+    int keyEditCol_ = 0;
     float indentWidth_ = 16.f;
 
     float rowHeight_ = 24.f;

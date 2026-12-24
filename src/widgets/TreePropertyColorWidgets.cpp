@@ -326,6 +326,13 @@ void TreeNode::clearIconColor()
     setIconColor(Color(0, 0, 0, 0));
 }
 
+void TreeNode::setTextColor(const Color& color)
+{
+    if (textColor_.r == color.r && textColor_.g == color.g && textColor_.b == color.b && textColor_.a == color.a) return;
+    textColor_ = color;
+    if (view_) view_->markDirty();
+}
+
 void TreeNode::setSecondaryText(const String& text)
 {
     if (secondary_ == text) return;
@@ -787,7 +794,7 @@ void TreeView::paint(PaintContext& ctx)
         if (toggles > 0) textRight = toggleEdge(abs) - toggleSlot() * toggles - 4.f;
         float labelRight = textRight;
 
-        Color labelColor = t.textColor;
+        Color labelColor = row.node->textColor_.a ? row.node->textColor_ : t.textColor;
         if (row.node->dimmed()) labelColor.a = uint8_t(labelColor.a * 0.5f);
         float ty = rowY + (rowHeight_ - t.fontSize) * 0.5f + asc;
 
@@ -1666,6 +1673,18 @@ void PropertyGrid::setVec2(int row, float x, float y)
         markDirty();
     }
 }
+void PropertyGrid::setIntegerVector(int row, bool integer)
+{
+    if (row < 0 || row >= (int) rows_.size()) return;
+    const PropType type = rows_[row].type;
+    if (type != PropType::Vec2 && type != PropType::Vec3 && type != PropType::Vec4) return;
+    auto& d = std::get<PropVec>(rows_[row].data);
+    d.integer = integer;
+    if (integer)
+        for (int c = 0; c < d.components; ++c) d.value[c] = std::round(d.value[c]);
+    markDirty();
+}
+
 void PropertyGrid::setDragStep(int row, float perPixel)
 {
     if (row >= 0 && row < (int) rows_.size() && std::isfinite(perPixel))
@@ -1750,6 +1769,35 @@ int PropertyGrid::hitRow(float localY) const
     int vi = static_cast<int>((localY + scrollOffset_) / rowHeight_);
     if (vi < 0 || vi >= (int) vis.size()) return -1;
     return vis[vi];
+}
+
+void PropertyGrid::setRowMarked(int row, bool marked)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].marked == marked) return;
+    rows_[row].marked = marked;
+    markDirty();
+}
+
+int PropertyGrid::rowAt(float y) const
+{
+    const Rect abs = absoluteRect();
+    if (y < abs.y || y >= abs.y + gridHeight()) return -1;
+    return hitRow(y - abs.y);
+}
+
+bool PropertyGrid::rowRect(int row, Rect& out) const
+{
+    const auto& vis = visibleRows();
+    for (int i = 0; i < (int) vis.size(); ++i)
+    {
+        if (vis[i] != row) continue;
+        const Rect abs = absoluteRect();
+        const float y = static_cast<float>(i) * rowHeight_ - scrollOffset_;
+        if (y + rowHeight_ <= 0.0f || y >= gridHeight()) return false;
+        out = Rect{ abs.x, abs.y + y, abs.w, rowHeight_ };
+        return true;
+    }
+    return false;
 }
 
 Widget::Vec2f PropertyGrid::sizeHint() const
@@ -1854,6 +1902,7 @@ void PropertyGrid::commitEdit()
         {
             auto& d = std::get<PropVec>(r.data);
             d.value[dragComponent_] = static_cast<float>(typed < d.min ? d.min : (typed > d.max ? d.max : typed));
+            if (d.integer) d.value[dragComponent_] = std::round(d.value[dragComponent_]);
             if (r.type == PropType::Vec2 && d.onChange2) d.onChange2(d.value[0], d.value[1]);
             if (r.type == PropType::Vec3 && d.onChange3)
                 d.onChange3(d.value[0], d.value[1], d.value[2]);
@@ -1942,6 +1991,12 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
     {
         ctx.fill.SetColor(0, 0, 0, 10);
         ctx.fillRect(abs.x, y, abs.w, rowHeight_);
+    }
+
+    if (row.marked)
+    {
+        ctx.fill.SetColor(t.focusColor.r, t.focusColor.g, t.focusColor.b, 255);
+        ctx.fillRect(abs.x, y + 1.0f, 3.0f, rowHeight_ - 2.0f);
     }
 
     // Label
@@ -2073,7 +2128,10 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
             {
                 float cx2 = valTextX + c * (compW + gap);
                 char buf[32];
-                numtext::cformat(buf, 32, "%s %.1f", cls[c], d.value[c]);
+                if (d.integer)
+                    numtext::cformat(buf, 32, "%s %d", cls[c], static_cast<int>(std::lround(d.value[c])));
+                else
+                    numtext::cformat(buf, 32, "%s %.1f", cls[c], d.value[c]);
                 Color bc = ccs[c];
                 if (draggingSlider_ && activeRow_ == idx && dragComponent_ == c)
                     bc = Color(std::min(255, bc.r + 30), std::min(255, bc.g + 30),
@@ -2520,7 +2578,7 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
             else
             {
                 auto& d = std::get<PropVec>(row.data);
-                d.value[dragComponent_] = newVal;
+                d.value[dragComponent_] = d.integer ? std::round(newVal) : newVal;
                 if (row.type == PropType::Vec2 && d.onChange2) d.onChange2(d.value[0], d.value[1]);
                 else if (row.type == PropType::Vec3 && d.onChange3)
                     d.onChange3(d.value[0], d.value[1], d.value[2]);

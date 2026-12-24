@@ -28,6 +28,14 @@ inline bool isIdChar(char c)
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
 
+int columnOfByte(const String& line, size_t byte)
+{
+    int col = 0;
+    for (size_t i = 0; i < byte && i < line.size(); ++i)
+        if ((static_cast<unsigned char>(line[i]) & 0xC0) != 0x80) ++col;
+    return col;
+}
+
 // Count leading whitespace, expanding tabs to the next multiple of tabSize.
 int leadingIndent(const String& text, int tabSize = 4)
 {
@@ -323,6 +331,7 @@ void CodeEditor::onLinesChanged(int line, int removed, int inserted)
             if (inserted == 0)
             {
                 breakpoints_.erase(breakpoints_.begin() + i);
+                breakpointOff_.erase(breakpointOff_.begin() + i);
                 continue;
             }
             at = line + inserted - 1;
@@ -469,6 +478,7 @@ void CodeEditor::setBreakpoint(int line, bool on)
             if (!on)
             {
                 breakpoints_.erase(breakpoints_.begin() + i);
+                breakpointOff_.erase(breakpointOff_.begin() + i);
                 markDirty();
             }
             return;
@@ -476,6 +486,7 @@ void CodeEditor::setBreakpoint(int line, bool on)
     if (on && line >= 0)
     {
         breakpoints_.push_back(line);
+        breakpointOff_.push_back(0);
         markDirty();
     }
 }
@@ -484,6 +495,23 @@ bool CodeEditor::hasBreakpoint(int line) const
 {
     for (int at: breakpoints_)
         if (at == line) return true;
+    return false;
+}
+
+void CodeEditor::setBreakpointEnabled(int line, bool enabled)
+{
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+        if (breakpoints_[i] == line && (breakpointOff_[i] != 0) == enabled)
+        {
+            breakpointOff_[i] = enabled ? 0 : 1;
+            markDirty();
+        }
+}
+
+bool CodeEditor::isBreakpointEnabled(int line) const
+{
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+        if (breakpoints_[i] == line) return breakpointOff_[i] == 0;
     return false;
 }
 
@@ -513,12 +541,15 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         ctx.fill.SetColor(255, 205, 65, 45);
         ctx.fill.Rectangle(abs.x + gutterW_, y, abs.w - gutterW_, lh, true);
     }
-    for (int line: breakpoints_)
+    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
     {
+        const int line = breakpoints_[i];
         if (line < 0 || line >= lineCount() || isLineHidden(line)) continue;
         const float y = abs.y + logicalToVisualRow(line) * lh - scrollY_;
         if (y + lh < abs.y || y > abs.y + abs.h) continue;
-        ctx.fill.SetColor(220, 60, 60, 255);
+        if (breakpointOff_[i]) ctx.fill.SetColor(130, 130, 138, 255);
+        else
+            ctx.fill.SetColor(220, 60, 60, 255);
         ctx.fillCircle(columnX + bpW * 0.5f, y + lh * 0.5f, std::min(bpW, lh) * 0.3f);
     }
     if (executionLine_ >= 0 && executionLine_ < lineCount() && !isLineHidden(executionLine_))
@@ -592,6 +623,27 @@ void CodeEditor::recordInsert(TextPos pos, const String& text, TextPos oldCursor
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
+// The letters of a word, and the spaces after it, undo together.
+void CodeEditor::recordTyped(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor)
+{
+    if (recording_) return;
+    clearRedoStack();
+    const auto kind = [this](char c) { return c == ' ' ? 1 : isWordChar(c) ? 2 : 0; };
+    if (!undoStack_.empty() && undoGroup_ == 0 && !text.empty())
+    {
+        EditAction& last = undoStack_.back();
+        const int typing = kind(text[0]);
+        if (last.typed && last.group == 0 && last.newCursor == pos && typing != 0 && typing == kind(last.newText[last.newText.size() - 1]))
+        {
+            last.newText += text;
+            last.newCursor = newCursor;
+            return;
+        }
+    }
+    undoStack_.push_back({ EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_, true });
+    undoRedoChanged.emit(canUndo(), canRedo());
+}
+
 void CodeEditor::recordDelete(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor)
 {
     if (recording_) return;
@@ -629,6 +681,7 @@ void CodeEditor::undo()
 {
     WidgetApp::DeletionHold hold; // (a handler of what the undo emits may take the editor out of the tree)
     if (undoStack_.empty()) return;
+    clearExtraCursors();
     // The actions of a group (a replace-all, an indent of several lines) go
     // back together.
     const int group = undoStack_.back().group;
@@ -641,7 +694,6 @@ void CodeEditor::undo()
         recording_ = false;
         redoStack_.push_back(action);
     } while (group != 0 && !undoStack_.empty() && undoStack_.back().group == group);
-    hlDirty_ = true;
     markDirty();
     undoRedoChanged.emit(canUndo(), canRedo());
 }
@@ -650,6 +702,7 @@ void CodeEditor::redo()
 {
     WidgetApp::DeletionHold hold; // (a handler of what the redo emits may take the editor out of the tree)
     if (redoStack_.empty()) return;
+    clearExtraCursors();
     const int group = redoStack_.back().group;
     do
     {
@@ -660,7 +713,6 @@ void CodeEditor::redo()
         recording_ = false;
         undoStack_.push_back(action);
     } while (group != 0 && !redoStack_.empty() && redoStack_.back().group == group);
-    hlDirty_ = true;
     markDirty();
     undoRedoChanged.emit(canUndo(), canRedo());
 }
@@ -726,18 +778,7 @@ void CodeEditor::applyAction(const EditAction& action, bool isUndo)
             cursor_ = pos;
             selAnchor_ = pos;
             // Set selection to the text range and delete
-            TextPos end = pos;
-            // Calculate end position from old text
-            for (char c: action.oldText)
-            {
-                if (c == '\n')
-                {
-                    end.line++;
-                    end.col = 0;
-                }
-                else
-                    end.col++;
-            }
+            TextPos end = advance(pos, action.oldText);
             clampPos(end);
             selAnchor_ = pos;
             cursor_ = end;
@@ -1188,7 +1229,8 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
 
     // Only the blocks that reach the lines on screen draw anything
     const int firstLine = lineAtVisualRow(std::max(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    if (lastLine < 0) lastLine = lineCount() - 1;
 
     // The innermost block the cursor is in draws its line stronger.
     int active = -1;
@@ -1299,8 +1341,9 @@ void CodeEditor::rebuildSearchMatches()
             {
                 std::size_t start = m.start();
                 std::size_t end = m.end();
-                searchMatches_.push_back({ line, static_cast<int>(start) });
-                searchMatchLengths_.push_back(static_cast<int>(end - start));
+                const int from = columnOfByte(ln, start);
+                searchMatches_.push_back({ line, from });
+                searchMatchLengths_.push_back(columnOfByte(ln, end) - from);
                 pos = end;
                 if (start == end) ++pos; // avoid looping on a zero-width match
                 (void) mustAdvance;
@@ -1347,8 +1390,8 @@ void CodeEditor::rebuildSearchMatches()
                 }
             }
 
-            searchMatches_.push_back({ line, static_cast<int>(found) });
-            searchMatchLengths_.push_back(static_cast<int>(searchTerm_.size()));
+            searchMatches_.push_back({ line, columnOfByte(ln, found) });
+            searchMatchLengths_.push_back(utf8Length(searchTerm_));
             pos = found + 1;
         }
     }
@@ -1488,7 +1531,6 @@ int CodeEditor::replaceAll(const String& find, const String& replace, bool caseS
     cursor_ = keep;
     clampPos(cursor_);
     selAnchor_ = cursor_;
-    hlDirty_ = true;
     markDirty();
     return count;
 }
@@ -1507,13 +1549,12 @@ void CodeEditor::paintSearchHighlights(PaintContext& ctx, const Rect& abs)
         auto& m = searchMatches_[idx];
         if (isLineHidden(m.line)) continue;
 
-        int vRow = logicalToVisualRow(m.line);
-        float x = textX + pad + colToPixelX(m.line, m.col) - scrollX_;
-        float y = abs.y + vRow * lh - scrollY_;
-        int matchEnd = m.col + searchMatchLengths_[idx];
-        float w = colToPixelX(m.line, matchEnd) - colToPixelX(m.line, m.col);
-
-        if (y + lh < abs.y || y > abs.y + abs.h) continue;
+        const float y = abs.y + logicalToVisualRow(m.line) * lh - scrollY_;
+        if (y + lh < abs.y) continue;
+        if (y > abs.y + abs.h) break;
+        const float from = colToPixelX(m.line, m.col);
+        const float x = textX + pad + from - scrollX_;
+        const float w = colToPixelX(m.line, m.col + searchMatchLengths_[idx]) - from;
 
         if (idx == searchMatchIdx_)
         {
@@ -2010,9 +2051,13 @@ void CodeEditor::handleKeyPress(KeyEvent& e)
                 if (!readOnly_)
                 {
                     // Insert tab at all cursors (reuse onTextInput path)
-                    KeyEvent tabE;
-                    std::strcpy(tabE.text, "\t");
-                    handleTextInput(tabE);
+                    editAtCursors(
+                            [this](int, CursorEdit& edit)
+                            {
+                                const String unit = typedIndent();
+                                if (unit[0] == '\t') edit.text = unit;
+                                else edit.text.resize(unit.size() - static_cast<size_t>(visColAt(edit.from.line, edit.from.col)) % unit.size(), ' ');
+                            });
                 }
                 break;
             case ig::retained::Key::Return:
@@ -2061,31 +2106,42 @@ void CodeEditor::handleKeyPress(KeyEvent& e)
         // Multi-cursor: clear extras for Enter (too complex to handle per-cursor)
         if (!extraCursors_.empty()) clearExtraCursors();
 
-        TextPos oldCur = cursor_;
-        String indent = getLineIndent(cursor_.line);
-        if (static_cast<int>(indent.size()) > cursor_.col)
-            indent = indent.substr(0, static_cast<size_t>(cursor_.col));
+        insertNewline();
+        e.consumed = true;
+        return;
+    }
 
-        // Extra indent after { or : before the cursor
-        const String head = utf8Substr(lineAt(cursor_.line), 0, cursor_.col);
-        int last = static_cast<int>(head.size()) - 1;
-        while (last >= 0 && (head[last] == ' ' || head[last] == '\t')) last--;
-        if (last >= 0 && (head[last] == '{' || head[last] == ':')) indent += "\t";
+    if (extraCursors_.empty() && !readOnly_ && !e.alt && e.key == ig::retained::Key::Tab && !e.ctrl && !e.shift)
+    {
+        const String unit = typedIndent();
+        KeyEvent tab;
+        const TextPos at = selectionStart();
+        const size_t count = unit[0] == '\t' ? 1 : unit.size() - static_cast<size_t>(visColAt(at.line, at.col)) % unit.size();
+        for (size_t i = 0; i < count && i + 1 < sizeof tab.text; ++i) tab.text[i] = unit[0];
+        handleTextInput(tab);
+        e.consumed = true;
+        return;
+    }
 
-        // Record for undo
-        String insertedText = "\n" + indent;
-
-        splitLine();
-
-        // Insert indent on new line
-        if (!indent.empty())
+    if (extraCursors_.empty() && e.ctrl && !e.alt && !e.super)
+    {
+        if (e.key == ig::retained::Key::Left || e.key == ig::retained::Key::Right)
         {
-            insertTextAtCursor(indent);
+            if (e.key == ig::retained::Key::Left) moveLeft(e.shift, true);
+            else moveRight(e.shift, true);
+            e.consumed = true;
+            return;
         }
+        if (!readOnly_ && !e.shift && (e.key == ig::retained::Key::Backspace || e.key == ig::retained::Key::Delete))
+        {
+            deleteWord(e.key == ig::retained::Key::Backspace);
+            e.consumed = true;
+            return;
+        }
+    }
 
-        recordInsert(oldCur, insertedText, oldCur, cursor_);
-        ensureCursorVisible();
-        markDirty();
+    if (extraCursors_.empty() && !readOnly_ && !e.ctrl && !e.alt && e.key == ig::retained::Key::Backspace && backspaceIndent())
+    {
         e.consumed = true;
         return;
     }
@@ -2094,92 +2150,17 @@ void CodeEditor::handleKeyPress(KeyEvent& e)
     if (!extraCursors_.empty() && !readOnly_ && !e.ctrl &&
             (e.key == ig::retained::Key::Backspace || e.key == ig::retained::Key::Delete))
     {
-        dropStaleExtraCursors();
-        if (extraCursors_.empty()) return;
-
-        struct CursorInfo
-        {
-            TextPos pos;
-            TextPos anchor;
-            int idx;
-        };
-        ct::Vector<CursorInfo> all;
-        all.push_back({ cursor_, selAnchor_, -1 });
-        for (int i = 0; i < static_cast<int>(extraCursors_.size()); i++)
-            all.push_back({ extraCursors_[i].pos, extraCursors_[i].anchor, i });
-
-        // Sort bottom-to-top
-        std::sort(all.begin(), all.end(),
-                [](const CursorInfo& a, const CursorInfo& b)
+        const bool backward = e.key == ig::retained::Key::Backspace;
+        editAtCursors(
+                [this, backward](int, CursorEdit& edit)
                 {
-                    TextPos aMax = a.pos > a.anchor ? a.pos : a.anchor;
-                    TextPos bMax = b.pos > b.anchor ? b.pos : b.anchor;
-                    return aMax > bMax;
+                    if (edit.from != edit.to) return;
+                    TextPos& end = backward ? edit.from : edit.to;
+                    if (backward && end.col > 0) end.col = utf8GraphemeStep(lines_[end.line], end.col, false);
+                    else if (backward && end.line > 0) end = { end.line - 1, lineColCount(end.line - 1) };
+                    else if (!backward && end.col < lineColCount(end.line)) end.col = utf8GraphemeStep(lines_[end.line], end.col, true);
+                    else if (!backward && end.line < lineCount() - 1) end = { end.line + 1, 0 };
                 });
-
-        for (auto& ci: all)
-        {
-            cursor_ = ci.pos;
-            selAnchor_ = ci.anchor;
-
-            if (hasSelection())
-            {
-                deleteSelection();
-            }
-            else if (e.key == ig::retained::Key::Backspace)
-            {
-                if (cursor_.col > 0)
-                {
-                    size_t byteEnd = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-                    cursor_.col--;
-                    size_t byteStart = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-                    lines_[cursor_.line].erase(byteStart, byteEnd - byteStart);
-                    selAnchor_ = cursor_;
-                    linesChanged(cursor_.line, 1, 1);
-                }
-                else if (cursor_.line > 0)
-                {
-                    mergeWithPrevLine();
-                }
-            }
-            else
-            { // Delete
-                if (cursor_.col < lineColCount(cursor_.line))
-                {
-                    size_t bs = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-                    size_t be = utf8ByteOffset(lines_[cursor_.line], cursor_.col + 1);
-                    lines_[cursor_.line].erase(bs, be - bs);
-                    selAnchor_ = cursor_;
-                    linesChanged(cursor_.line, 1, 1);
-                }
-                else if (cursor_.line < lineCount() - 1)
-                {
-                    mergeWithNextLine();
-                }
-            }
-            ci.pos = cursor_;
-            ci.anchor = selAnchor_;
-        }
-
-        // Write back
-        for (auto& ci: all)
-        {
-            if (ci.idx == -1)
-            {
-                cursor_ = ci.pos;
-                selAnchor_ = ci.anchor;
-            }
-            else
-            {
-                extraCursors_[ci.idx].pos = ci.pos;
-                extraCursors_[ci.idx].anchor = ci.anchor;
-            }
-        }
-
-        ensureCursorVisible();
-        markDirty();
-        textChanged.emit();
-        cursorMoved.emit(cursor_);
         e.consumed = true;
         return;
     }
@@ -2196,26 +2177,17 @@ void CodeEditor::handleKeyPress(KeyEvent& e)
         if (e.key == ig::retained::Key::Backspace || e.key == ig::retained::Key::Delete)
         {
             String deletedText;
-            if (hasSelection())
+            const String& line = lineAt(cursor_.line);
+            const size_t byte = utf8ByteOffset(line, cursor_.col);
+            if (hasSelection()) deletedText = selectedText();
+            else if (e.key == ig::retained::Key::Backspace)
             {
-                deletedText = selectedText();
+                const size_t from = utf8PrevOffset(line, byte);
+                if (cursor_.col > 0) deletedText = line.substr(from, byte - from);
+                else if (cursor_.line > 0) deletedText = "\n";
             }
-            else if (e.key == ig::retained::Key::Backspace && cursor_.col > 0)
-            {
-                deletedText = String(1, lineAt(cursor_.line)[cursor_.col - 1]);
-            }
-            else if (e.key == ig::retained::Key::Backspace && cursor_.line > 0)
-            {
-                deletedText = "\n";
-            }
-            else if (e.key == ig::retained::Key::Delete && cursor_.col < lineColCount(cursor_.line))
-            {
-                deletedText = String(1, lineAt(cursor_.line)[cursor_.col]);
-            }
-            else if (e.key == ig::retained::Key::Delete && cursor_.line < lineCount() - 1)
-            {
-                deletedText = "\n";
-            }
+            else if (byte < line.size()) deletedText = line.substr(byte, utf8NextOffset(line, byte) - byte);
+            else if (cursor_.line < lineCount() - 1) deletedText = "\n";
 
             TextEdit::onKeyPress(e);
 
@@ -2239,80 +2211,240 @@ void CodeEditor::handleTextInput(KeyEvent& e)
         return;
     }
 
-    TextPos before = cursor_;
-    String inputText = e.text;
-
+    const String inputText = e.text;
     if (!extraCursors_.empty() && !inputText.empty())
     {
-        // Collect all cursor info as VALUES (not pointers)
-        dropStaleExtraCursors();
-        if (extraCursors_.empty()) return;
-
-        struct CursorInfo
-        {
-            TextPos pos;
-            TextPos anchor;
-            int idx;
-        }; // idx: -1 = primary
-        ct::Vector<CursorInfo> all;
-        all.push_back({ cursor_, selAnchor_, -1 });
-        for (int i = 0; i < static_cast<int>(extraCursors_.size()); i++)
-            all.push_back({ extraCursors_[i].pos, extraCursors_[i].anchor, i });
-
-        // Sort bottom-to-top (by the END of selection, not just pos)
-        std::sort(all.begin(), all.end(),
-                [](const CursorInfo& a, const CursorInfo& b)
-                {
-                    TextPos aMax = a.pos > a.anchor ? a.pos : a.anchor;
-                    TextPos bMax = b.pos > b.anchor ? b.pos : b.anchor;
-                    return aMax > bMax;
-                });
-
-        // Process each cursor bottom-to-top
-        for (auto& ci: all)
-        {
-            cursor_ = ci.pos;
-            selAnchor_ = ci.anchor;
-            if (hasSelection()) deleteSelection();
-            // Direct insert (no signal spam)
-            size_t bytePos = utf8ByteOffset(lines_[cursor_.line], cursor_.col);
-            lines_[cursor_.line].insert(bytePos, inputText);
-            linesChanged(cursor_.line, 1, 1);
-            cursor_.col += utf8Length(inputText);
-            selAnchor_ = cursor_;
-            ci.pos = cursor_;
-            ci.anchor = selAnchor_;
-        }
-
-        // Write back all positions
-        for (auto& ci: all)
-        {
-            if (ci.idx == -1)
-            {
-                cursor_ = ci.pos;
-                selAnchor_ = ci.anchor;
-            }
-            else
-            {
-                extraCursors_[ci.idx].pos = ci.pos;
-                extraCursors_[ci.idx].anchor = ci.anchor;
-            }
-        }
-
-        ensureCursorVisible();
-        markDirty();
-        textChanged.emit();
-        cursorMoved.emit(cursor_);
+        editAtCursors([&inputText](int, CursorEdit& edit) { edit.text = inputText; });
         e.consumed = true;
         return;
     }
 
+    const TextPos before = cursor_;
+    const TextPos start = selectionStart();
+    const String replaced = selectedText();
     TextEdit::onTextInput(e);
+    if (inputText.empty()) return;
+    if (!replaced.empty()) recordReplace(start, replaced, inputText, before, cursor_);
+    else recordTyped(start, inputText, before, cursor_);
+    if (inputText == "}") alignClosingBrace(start);
+}
 
-    if (!inputText.empty() && cursor_ != before)
+// ── Typed edits ──────────────────────────────────────────────────────────────
+
+String CodeEditor::typedIndent() const
+{
+    if (!typesIndentUnit_ || indentUnit_ <= 0) return "\t";
+    String unit;
+    unit.resize(static_cast<size_t>(indentUnit_), ' ');
+    return unit;
+}
+
+bool CodeEditor::isIndentation(int line, int col) const
+{
+    const String& text = lineAt(line);
+    const size_t end = utf8ByteOffset(text, col);
+    for (size_t i = 0; i < end; ++i)
+        if (text[i] != ' ' && text[i] != '\t') return false;
+    return true;
+}
+
+// Return keeps the indentation, one level more after an opening brace or a colon. Between two braces the closing one gets a line of its own.
+bool CodeEditor::insertNewline()
+{
+    const TextPos before = cursor_;
+    const TextPos start = selectionStart();
+    TextPos end = selectionEnd();
+    const String indent = utf8Substr(getLineIndent(start.line), 0, start.col);
+    const String& line = lineAt(start.line);
+    size_t last = utf8ByteOffset(line, start.col);
+    while (last > 0 && (line[last - 1] == ' ' || line[last - 1] == '\t')) --last;
+    const char opener = last > 0 ? line[last - 1] : '\0';
+
+    String text = "\n" + indent;
+    TextPos cursor = { start.line + 1, utf8Length(indent) };
+    if (opener == '{' || opener == ':')
     {
-        recordInsert(before, inputText, before, cursor_);
+        const String unit = typedIndent();
+        text += unit;
+        cursor.col += static_cast<int>(unit.size());
     }
+    if (opener == '{')
+    {
+        const String& tail = lineAt(end.line);
+        size_t next = utf8ByteOffset(tail, end.col);
+        const size_t from = next;
+        while (next < tail.size() && (tail[next] == ' ' || tail[next] == '\t')) ++next;
+        if (next < tail.size() && tail[next] == '}')
+        {
+            end.col += static_cast<int>(next - from);
+            text += "\n" + indent;
+        }
+    }
+    replaceRange(start, end, text);
+    cursor_ = cursor;
+    clampPos(cursor_);
+    selAnchor_ = cursor_;
+    if (!undoStack_.empty())
+    {
+        undoStack_.back().oldCursor = before;
+        undoStack_.back().newCursor = cursor_;
+    }
+    ensureCursorVisible();
+    cursorMoved.emit(cursor_);
+    return true;
+}
+
+// A closing brace that starts its line goes to the indentation of the line that opened it.
+bool CodeEditor::alignClosingBrace(TextPos brace)
+{
+    if (!autoIndent_ || !highlighter_ || brace.col == 0 || !isIndentation(brace.line, brace.col) || inStringOrComment(brace.line, brace.col))
+        return false;
+    int depth = 0;
+    for (int line = brace.line - 1; line >= 0; --line)
+    {
+        // Lines with no brace are most of them: only the others are looked at with the lexer.
+        const String& text = lineAt(line);
+        for (size_t i = text.size(); i > 0; --i)
+        {
+            const char c = text[i - 1];
+            if ((c != '{' && c != '}') || inStringOrComment(line, columnOfByte(text, i - 1))) continue;
+            if (c == '}') ++depth;
+            else if (depth-- == 0)
+            {
+                const String indent = getLineIndent(line);
+                if (indent == utf8Substr(lineAt(brace.line), 0, brace.col)) return false;
+                const int group = undoStack_.empty() ? 0 : undoStack_.back().group;
+                if (group == 0 && !undoStack_.empty()) undoStack_.back().group = nextGroup_++;
+                const int keep = undoGroup_;
+                undoGroup_ = undoStack_.empty() ? 0 : undoStack_.back().group;
+                replaceRange({ brace.line, 0 }, brace, indent);
+                undoGroup_ = keep;
+                setCursorPos(brace.line, utf8Length(indent) + 1);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// In an indentation of spaces Backspace goes back one level.
+bool CodeEditor::backspaceIndent()
+{
+    const int unit = typesIndentUnit_ ? indentUnit_ : 0;
+    if (unit < 2 || hasSelection() || cursor_.col < 2 || !isIndentation(cursor_.line, cursor_.col)) return false;
+    const String& line = lineAt(cursor_.line);
+    int count = 0;
+    while (count < (cursor_.col - 1) % unit + 1 && line[static_cast<size_t>(cursor_.col - count - 1)] == ' ') ++count;
+    if (count < 2) return false;
+    replaceRange({ cursor_.line, cursor_.col - count }, cursor_, String());
+    ensureCursorVisible();
+    return true;
+}
+
+void CodeEditor::deleteWord(bool backward)
+{
+    const TextPos before = cursor_;
+    TextPos from = selectionStart(), to = selectionEnd();
+    if (from == to)
+    {
+        if (backward)
+        {
+            if (from.col == 0 && from.line > 0) from = { from.line - 1, lineColCount(from.line - 1) };
+            else
+            {
+                const String& line = lineAt(from.line);
+                while (from.col > 0 && line[utf8ByteOffset(line, from.col) - 1] == ' ') --from.col;
+                const TextPos word = findWordStart(from);
+                if (word != from) from = word;
+                else if (from == to && from.col > 0) --from.col;
+            }
+        }
+        else if (to.col >= lineColCount(to.line) && to.line < lineCount() - 1) to = { to.line + 1, 0 };
+        else
+        {
+            const String& line = lineAt(to.line);
+            const int count = lineColCount(to.line);
+            const TextPos word = findWordEnd(to);
+            if (word != to) to = word;
+            else if (to.col < count) ++to.col;
+            while (to.col < count && line[utf8ByteOffset(line, to.col)] == ' ') ++to.col;
+        }
+    }
+    if (from == to) return;
+    replaceRange(from, to, String());
+    if (!undoStack_.empty()) undoStack_.back().oldCursor = before;
+    ensureCursorVisible();
+}
+
+void CodeEditor::editAtCursors(const ct::Function<void(int index, CursorEdit& edit)>& edit)
+{
+    dropStaleExtraCursors();
+    struct Item
+    {
+        CursorState cursor;
+        int extra;
+    };
+    ct::Vector<Item> all;
+    all.push_back({ { cursor_, selAnchor_ }, -1 });
+    for (int i = 0; i < static_cast<int>(extraCursors_.size()); ++i) all.push_back({ extraCursors_[static_cast<size_t>(i)], i });
+    ct::sort(all.begin(), all.end(),
+            [](const Item& a, const Item& b)
+            { return (a.cursor.pos < a.cursor.anchor ? a.cursor.pos : a.cursor.anchor) < (b.cursor.pos < b.cursor.anchor ? b.cursor.pos : b.cursor.anchor); });
+
+    const bool grouped = undoGroup_ != 0;
+    if (!grouped) beginUndoGroup();
+    // From the last cursor to the first: an edit moves only the ones that are done.
+    for (size_t k = all.size(); k-- > 0;)
+    {
+        const TextPos before = all[k].cursor.pos;
+        CursorEdit change;
+        change.from = all[k].cursor.pos < all[k].cursor.anchor ? all[k].cursor.pos : all[k].cursor.anchor;
+        change.to = all[k].cursor.pos < all[k].cursor.anchor ? all[k].cursor.anchor : all[k].cursor.pos;
+        edit(static_cast<int>(k), change);
+        selAnchor_ = change.from;
+        cursor_ = change.to;
+        const String old = selectedText();
+        if (old.empty() && change.text.empty())
+        {
+            all[k].cursor = { change.from, change.from };
+            continue;
+        }
+        if (hasSelection()) deleteSelection();
+        cursor_ = change.from;
+        if (!change.text.empty())
+        {
+            lines_[static_cast<size_t>(cursor_.line)].insert(utf8ByteOffset(lines_[static_cast<size_t>(cursor_.line)], cursor_.col), change.text);
+            linesChanged(cursor_.line, 1, 1);
+            cursor_.col += utf8Length(change.text);
+        }
+        selAnchor_ = cursor_;
+        recordReplace(change.from, old, change.text, before, cursor_);
+        all[k].cursor = { cursor_, cursor_ };
+        for (size_t done = k + 1; done < all.size(); ++done)
+        {
+            TextPos& pos = all[done].cursor.pos;
+            if (pos.line == change.to.line) pos = { cursor_.line, cursor_.col + pos.col - change.to.col };
+            else pos.line -= change.to.line - change.from.line;
+            all[done].cursor.anchor = pos;
+        }
+    }
+    if (!grouped) endUndoGroup();
+
+    for (const Item& item: all)
+    {
+        if (item.extra >= 0)
+        {
+            extraCursors_[static_cast<size_t>(item.extra)] = item.cursor;
+            continue;
+        }
+        cursor_ = item.cursor.pos;
+        selAnchor_ = item.cursor.anchor;
+    }
+    mergeCursorsIfNeeded();
+    ensureCursorVisible();
+    markDirty();
+    textChanged.emit();
+    cursorMoved.emit(cursor_);
 }
 
 void CodeEditor::clipReplaceSelection(const String& text)
@@ -2353,6 +2485,19 @@ void CodeEditor::onMousePress(MouseEvent& e)
     {
         if (completionMouse(e)) return;
         closeCompletion();
+    }
+    // The open bar covers the text under it; a click picks its field.
+    if (bar_ != Bar::None && barRect_.contains(e.x, e.y))
+    {
+        const int field = bar_ == Bar::Replace && e.y > barRect_.y + barRect_.h * 0.5f ? 1 : 0;
+        if (e.button == 0 && field != barField_)
+        {
+            clearPreEdit();
+            barField_ = field;
+            markDirty();
+        }
+        e.consumed = true;
+        return;
     }
     // A click on a sticky line goes to it.
     if (e.button == 0 && !stickyLines_.empty() && e.localY < stickyHeight_ && e.localX >= gutterW_ &&
@@ -2818,11 +2963,14 @@ void CodeEditor::moveLineUp()
 {
     if (readOnly_ || cursor_.line <= 0) return;
     int ln = cursor_.line;
+    const TextPos before = cursor_;
+    const String old = lines_[ln - 1] + "\n" + lines_[ln];
     std::swap(lines_[ln], lines_[ln - 1]);
     linesChanged(ln - 1, 2, 2);
     swapLineMarkers(ln - 1, ln);
     cursor_.line--;
     selAnchor_ = cursor_;
+    recordReplace({ ln - 1, 0 }, old, lines_[ln - 1] + "\n" + lines_[ln], before, cursor_);
     ensureCursorVisible();
     markDirty();
     textChanged.emit();
@@ -2832,11 +2980,14 @@ void CodeEditor::moveLineDown()
 {
     if (readOnly_ || cursor_.line >= lineCount() - 1) return;
     int ln = cursor_.line;
+    const TextPos before = cursor_;
+    const String old = lines_[ln] + "\n" + lines_[ln + 1];
     std::swap(lines_[ln], lines_[ln + 1]);
     linesChanged(ln, 2, 2);
     swapLineMarkers(ln, ln + 1);
     cursor_.line++;
     selAnchor_ = cursor_;
+    recordReplace({ ln, 0 }, old, lines_[ln] + "\n" + lines_[ln + 1], before, cursor_);
     ensureCursorVisible();
     markDirty();
     textChanged.emit();
@@ -2901,10 +3052,13 @@ void CodeEditor::duplicateLine()
 {
     if (readOnly_) return;
     int ln = cursor_.line;
-    lines_.insert(lines_.begin() + ln + 1, lines_[ln]);
+    const TextPos before = cursor_;
+    const String copy = lines_[ln];
+    lines_.insert(lines_.begin() + ln + 1, copy);
     linesChanged(ln + 1, 0, 1);
     cursor_.line++;
     selAnchor_ = cursor_;
+    recordInsert({ ln, lineColCount(ln) }, "\n" + copy, before, cursor_);
     markDirty();
     textChanged.emit();
 }
@@ -2917,8 +3071,9 @@ void CodeEditor::indent()
         return;
     }
     const TextPos keep = cursor_;
-    replaceRange({cursor_.line, 0}, {cursor_.line, 0}, "\t");
-    cursor_ = {keep.line, keep.col + 1};
+    const String unit = typedIndent();
+    replaceRange({cursor_.line, 0}, {cursor_.line, 0}, unit);
+    cursor_ = {keep.line, keep.col + static_cast<int>(unit.size())};
     selAnchor_ = cursor_;
 }
 
@@ -2956,30 +3111,47 @@ String CodeEditor::commentPrefix() const
 void CodeEditor::toggleComment()
 {
     if (readOnly_) return;
-    int ln = cursor_.line;
-    String prefix = commentPrefix();
-    // Check if line starts with comment prefix (ignoring leading whitespace)
-    String& line = lines_[ln];
-    size_t ws = line.find_first_not_of(" \t");
-    if (ws == String::npos) return;
-    if (line.compare(ws, prefix.size(), prefix) == 0)
+    const TextPos start = selectionStart(), end = selectionEnd();
+    // A selection ending at the start of a line does not include that line.
+    const int last = end.col == 0 && end.line > start.line ? end.line - 1 : end.line;
+    const String prefix = commentPrefix();
+    const String mark = prefix.substr(0, prefix.size() - 1);
+    size_t column = String::npos;
+    bool commented = true;
+    for (int ln = start.line; ln <= last; ++ln)
     {
-        // Remove comment
-        line.erase(ws, prefix.size());
-        if (cursor_.col > static_cast<int>(ws))
-            cursor_.col =
-                    std::max(static_cast<int>(ws), cursor_.col - static_cast<int>(prefix.size()));
+        const size_t text = lines_[ln].find_first_not_of(" \t");
+        if (text == String::npos) continue;
+        if (text < column) column = text;
+        commented = commented && lines_[ln].compare(text, mark.size(), mark) == 0;
     }
-    else
+    if (column == String::npos) return;
+
+    TextPos cursor = cursor_, anchor = selAnchor_;
+    const bool selected = hasSelection();
+    beginUndoGroup();
+    for (int ln = start.line; ln <= last; ++ln)
     {
-        // Add comment
-        line.insert(ws, prefix);
-        if (cursor_.col >= static_cast<int>(ws)) cursor_.col += static_cast<int>(prefix.size());
+        const size_t text = lines_[ln].find_first_not_of(" \t");
+        if (text == String::npos) continue;
+        // Uncommented lines get the mark in one column, the least indented one's.
+        const int at = static_cast<int>(commented ? text : column);
+        const int length = static_cast<int>(!commented ? prefix.size() : lines_[ln].compare(text, prefix.size(), prefix) == 0 ? prefix.size() : mark.size());
+        if (commented) replaceRange({ ln, at }, { ln, at + length }, String());
+        else replaceRange({ ln, at }, { ln, at }, prefix);
+        for (TextPos* pos: { &cursor, &anchor })
+        {
+            if (pos->line != ln || pos->col < at || (pos->col == 0 && selected)) continue;
+            pos->col = commented ? std::max(at, pos->col - length) : pos->col + length;
+        }
     }
-    linesChanged(ln, 1, 1);
-    selAnchor_ = cursor_;
+    endUndoGroup();
+    cursor_ = cursor;
+    selAnchor_ = anchor;
+    clampPos(cursor_);
+    clampPos(selAnchor_);
     markDirty();
-    textChanged.emit();
+    cursorMoved.emit(cursor_);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

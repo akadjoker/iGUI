@@ -2,9 +2,11 @@
 
 #include "Signal.hpp"
 #include "TextClip.hpp"
+#include "TextInputWidgets.hpp"
 #include "Theme.hpp"
 #include "Widget.hpp"
 #include <ct/deque.hpp>
+#include <igui/detail/SplitterHandle.hpp>
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  ConsoleWidget — full-featured developer console / log viewer
@@ -25,6 +27,8 @@
 //    - Copy selected line(s) to clipboard (Ctrl+C)
 //    - Timestamps (optional, toggleable)
 //    - Scrollbar
+//    - Messages of several lines: a row shows the first ones (setRowLines), and the
+//      details below the list the whole text of the selected one (setShowDetails)
 // ═════════════════════════════════════════════════════════════════════════════
 
 namespace ig
@@ -45,6 +49,8 @@ struct LogEntry
     String message;
     float timestamp = 0; // seconds since app start
     int count = 1;       // collapse duplicate consecutive messages
+    int lines = 1;       // lines of the message (ConsoleWidget::log counts them)
+    uint64_t tag = 0;    // of the host: what the message is about
 };
 
 class ConsoleWidget : public Widget, public LineClipTarget
@@ -54,8 +60,8 @@ public:
 
     ConsoleWidget();
 
-    /// @brief Log a message at a given level.
-    void log(LogLevel level, const String& message);
+    /// @brief Log a message at a given level. The tag comes back in the entry (LogEntry::tag).
+    void log(LogLevel level, const String& message, uint64_t tag = 0);
     /// @brief Log a printf-style formatted message.
     void logf(LogLevel level, const char* fmt, ...);
     /// @brief Clear all log entries.
@@ -132,6 +138,34 @@ public:
         return showInput_;
     }
 
+    /// @brief The most lines of a message its row shows (default 2, never less than 1). A row is as tall as the
+    ///        lines it shows; a message that has more ends with "...".
+    void setRowLines(int n);
+    int rowLines() const
+    {
+        return rowLines_;
+    }
+
+    /// @brief Show below the list the whole text of the selected message, read only, to select and copy, with a
+    ///        handle between the two that is dragged (default false).
+    void setShowDetails(bool v);
+    bool showDetails() const
+    {
+        return showDetails_;
+    }
+    /// @brief The height the details ask for; the list and the details each keep a minimum when there is room.
+    ///        Until it is set, or the handle dragged, they take no more than two fifths.
+    void setDetailsHeight(float h);
+    float detailsHeight() const
+    {
+        return detailsH_;
+    }
+    /// @brief The text of the details; nullptr until setShowDetails(true).
+    TextEdit* detailsView() const
+    {
+        return details_;
+    }
+
     /// @brief Show or hide a log level in the output.
     void setFilter(LogLevel level, bool show);
     /// @brief Check if a log level is visible.
@@ -176,7 +210,12 @@ public:
     /// @brief A press on a line of the log: the entry under the pointer. A
     /// host turns "file:line:" messages into a jump to the editor.
     Signal<const LogEntry&> entryActivated;
-    /// @brief The line last pressed, or nullptr.
+    /// @brief A double click on a message of the list, or Return with it selected.
+    Signal<const LogEntry&> entryOpened;
+    /// @brief A double click on a line of the details, or Return on it: the text of the line (a frame of a stack
+    ///        trace, the place of an error). What it means is up to the host.
+    Signal<const String&> detailActivated;
+    /// @brief The message last pressed, or nullptr: none, or it is filtered out or gone from the log.
     const LogEntry* selectedEntry() const;
 
     // ── Overrides ────────────────────────────────────────────────────────
@@ -188,6 +227,8 @@ public:
     void layout() override;
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
+    void onMouseMove(MouseEvent& e) override;
+    void onMouseLeave() override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
@@ -214,14 +255,29 @@ private:
 
     // Entries that pass the filters, by serial number (entries_[i] is serial
     // firstSerial_ + i): kept as lines are logged and trimmed, rebuilt when the
-    // filters or the search differ from the ones the list was built with.
+    // filters or the search differ from the ones the list was built with. A row
+    // is 1 to rowLines_ lines tall; `top` is the lines of the rows before it,
+    // counted from the first one ever put in the list (the front may be past 0),
+    // so the row at a height is found by bisection.
+    struct ShownRow
+    {
+        size_t serial;
+        size_t top;
+    };
     size_t firstSerial_ = 0;
-    mutable ct::Deque<size_t> shownLines_;
+    int rowLines_ = 2;
+    mutable ct::Deque<ShownRow> shownRows_;
     mutable bool visibleValid_ = false;
     mutable bool builtTrace_ = true, builtInfo_ = true, builtWarn_ = true, builtError_ = true;
     mutable String builtSearch_;
-    const ct::Deque<size_t>& visibleLines() const;
-    const LogEntry& visibleEntry(int line) const;
+    const ct::Deque<ShownRow>& visibleRows() const;
+    void appendRow(size_t serial) const;
+    const LogEntry& rowEntry(int row) const;
+    int linesOf(const LogEntry& e) const;
+    float rowTop(int row) const;
+    float contentHeight() const;
+    int rowAt(float y) const;
+    int firstRowFrom(size_t serial) const;
 
     // ── Counts ───────────────────────────────────────────────────────────
     int countTrace_ = 0, countInfo_ = 0, countWarn_ = 0, countError_ = 0;
@@ -232,8 +288,31 @@ private:
     bool scrollLocked_ = false; // user scrolled up manually
     float barW_ = 8.0f;         // the thickness of its bar: the theme's (ScrollBar::thickness()) at the last layout, 8 before
 
+    void scrollBy(float dy);
+    void showRow(int row);
+
     // ── Selection ────────────────────────────────────────────────────────
-    int selectedLine_ = -1;
+    static constexpr size_t kNoSerial = static_cast<size_t>(-1);
+    size_t selected_ = kNoSerial;
+    void select(size_t serial);
+
+    // ── Details ──────────────────────────────────────────────────────────
+    static constexpr float kHandleH = 5.f;
+    static constexpr float kMinPartH = 36.f;
+    bool showDetails_ = false;
+    float detailsH_ = 96.f;
+    bool detailsSized_ = false;
+    TextEdit* details_ = nullptr;
+    size_t detailsSerial_ = kNoSerial; // the message details_ shows
+    bool draggingHandle_ = false;
+    bool hoverHandle_ = false;
+    ig::detail::SplitterGesture handleGesture_;
+    float listSpace() const;
+    float shownDetailsHeight() const;
+    Rect logRect(const Rect& abs) const;
+    ig::detail::SplitterHandle handle(const Rect& abs) const;
+    void syncDetails();
+    void hoverAt(float x, float y);
 
     // ── Command input ────────────────────────────────────────────────────
     String inputBuf_;
@@ -264,6 +343,8 @@ private:
     }
     static constexpr float kLineH = 18.f;
 
+    String lineScratch_; // the line being painted
+
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the console colours' background
     ConsoleColors colors_;
     bool ownColors_ = false;
@@ -276,7 +357,9 @@ private:
     void paintToolbar(PaintContext& ctx, const Rect& area);
     void paintLog(PaintContext& ctx, const Rect& area);
     void paintInput(PaintContext& ctx, const Rect& area);
+    void paintMessage(PaintContext& ctx, const LogEntry& e, const Rect& area, float x, float lineY);
     void paintScrollbar(PaintContext& ctx, const Rect& logArea, float totalH);
+    void paintHandle(PaintContext& ctx, const Rect& abs);
 
     void submitCommand();
     void historyUp();
