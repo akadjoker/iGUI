@@ -601,6 +601,9 @@ private:
     float verticalScroll_ = 0;
     bool wheelScrollsTracks_ = false;
     ScrollBar* vbar_ = nullptr;
+    mutable ct::Vector<int> firstChild_; // linkChildren: by track + 1 (0: the tracks with no parent), -1: none
+    mutable ct::Vector<int> nextSibling_;
+    void linkChildren() const;
     float maxVerticalScroll() const;
     void syncScrollBar();
     static constexpr float kRulerH = 24;

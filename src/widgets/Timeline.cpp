@@ -269,18 +269,35 @@ ct::Vector<int> Timeline::visibleTracks() const
     return rows;
 }
 
+// The children of each track as lists, in the order of the tracks: a walk of the tree then looks at each track once. (Made for every
+// walk: track() gives the tracks out to be changed.)
+void Timeline::linkChildren() const
+{
+    const int count = trackCount();
+    firstChild_.clear();
+    firstChild_.resize(static_cast<size_t>(count) + 1, -1);
+    nextSibling_.resize(static_cast<size_t>(count));
+    for (int i = count - 1; i >= 0; --i)
+    {
+        const int parent = tracks_[i].parent;
+        if (parent < -1 || parent >= count) continue;
+        nextSibling_[i] = firstChild_[parent + 1];
+        firstChild_[parent + 1] = i;
+    }
+}
+
 // The rows into a vector that is kept from call to call (an idle frame must not allocate).
 void Timeline::collectVisibleTracks(ct::Vector<int>& rows) const
 {
     rows.clear();
+    linkChildren();
     auto visit = [&](auto&& self, int parent) -> void
     {
-        for (int i = 0; i < trackCount(); ++i)
-            if (tracks_[i].parent == parent)
-            {
-                rows.push_back(i);
-                if (tracks_[i].expanded) self(self, i);
-            }
+        for (int i = firstChild_[parent + 1]; i >= 0; i = nextSibling_[i])
+        {
+            rows.push_back(i);
+            if (tracks_[i].expanded) self(self, i);
+        }
     };
     visit(visit, -1);
 }
@@ -289,14 +306,14 @@ void Timeline::collectVisibleTracks(ct::Vector<int>& rows) const
 int Timeline::visibleTrackCount() const
 {
     int count = 0;
+    linkChildren();
     auto visit = [&](auto&& self, int parent) -> void
     {
-        for (int i = 0; i < trackCount(); ++i)
-            if (tracks_[i].parent == parent)
-            {
-                ++count;
-                if (tracks_[i].expanded) self(self, i);
-            }
+        for (int i = firstChild_[parent + 1]; i >= 0; i = nextSibling_[i])
+        {
+            ++count;
+            if (tracks_[i].expanded) self(self, i);
+        }
     };
     visit(visit, -1);
     return count;
@@ -2278,9 +2295,7 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
         float nameY = ty + (kTrackH - 10.0f) * 0.5f + ascName;
         int depth = 0;
         for (int p = trk.parent; p >= 0; p = tracks_[p].parent) ++depth;
-        bool children = false;
-        for (const auto& child: tracks_)
-            if (child.parent == ti) children = true;
+        const bool children = firstChild_[ti + 1] >= 0; // (linked by collectVisibleTracks above)
         ctx.pushClip({ b.x, b.y + kRulerH, kHeaderW - 2 * kBtn - kBtnGap - 10.0f,
             std::max(0.0f, b.h - kRulerH) });
         if (children) ctx.font.Print(trk.expanded ? "v" : ">", b.x + 6 + depth * 14, nameY);
