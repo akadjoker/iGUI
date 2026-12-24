@@ -2,6 +2,7 @@
 // and the outline (Symbols.cpp) come from one pass over a line.
 
 #include "igui/Syntax.hpp"
+#include "igui/detail/TextScan.hpp"
 
 namespace ig
 {
@@ -251,6 +252,12 @@ struct PrevToken
     }
 };
 
+// Just after a `;` `{` or `}` of the code.
+bool atRest(const PrevToken& prev, const char* s, int i, int n)
+{
+    return i > 0 && i < n && prev.kind == Prev::Punct && (prev.ch == ';' || prev.ch == '{' || prev.ch == '}') && s[i - 1] == prev.ch;
+}
+
 // ── C# ──────────────────────────────────────────────────────────────────
 
 enum CsLeaf
@@ -383,10 +390,12 @@ public:
     {
     }
 
-    int run()
+    int run(int from)
     {
-        int i = 0;
-        if (st_.leaf != LeafNone)
+        int i = from;
+        if (from > 0)
+            prev_.punct(s_[from - 1]);
+        else if (st_.leaf != LeafNone)
         {
             i = continueLeaf(0, 0);
             if (st_.leaf != LeafNone) return packCs(st_);
@@ -406,6 +415,8 @@ public:
                 i = stringText(i, i);
             else
                 i = code(i);
+            if (sink_ && st_.levels == 0 && !attr_ && st_.leaf == LeafNone && genericEnd_ <= i && atRest(prev_, s_, i, n_) && sink_->rest(i, packCs(st_)))
+                return packCs(st_);
         }
         // a regular interpolated string ends with its line
         while (st_.levels > 0 && !top().inHole && top().kind == KindRegular) --st_.levels;
@@ -1026,11 +1037,18 @@ public:
     {
     }
 
-    int run()
+    int run(int from)
     {
-        int i = 0;
-        if (state_ != JavaNormal) i = resume(0, 0);
-        while (i < n_) i = code(i);
+        int i = from;
+        if (from > 0)
+            prev_.punct(s_[from - 1]);
+        else if (state_ != JavaNormal)
+            i = resume(0, 0);
+        while (i < n_)
+        {
+            i = code(i);
+            if (sink_ && state_ == JavaNormal && genericEnd_ <= i && atRest(prev_, s_, i, n_) && sink_->rest(i, state_)) break;
+        }
         return state_;
     }
 
@@ -1343,6 +1361,106 @@ private:
     const String& text_;
 };
 
+// The spans of a line after an edit: those of the tokens from a mark on, until a mark of the old line that finds the lexer as it was.
+class EditSink : public TokenSink
+{
+public:
+    using Marks = SyntaxHighlighter::LineMarks;
+    static constexpr int step = 512;
+
+    EditSink(const String& text, Marks& marks)
+            : text_(text), marks_(marks)
+    {
+    }
+    void token(int start, int end, TT type, int nested) override
+    {
+        spans.push_back({ start, end, type });
+        if (nested != 0 || type != TT::Bracket || end != start + 1) return;
+        const char c = text_[static_cast<size_t>(start)];
+        if (c == '{') ++braces;
+        if (c == '}') --braces;
+    }
+    bool rest(int at, int state) override
+    {
+        while (next < old.size() && old[next].at + delta < at) ++next;
+        if (at > editEnd && next < old.size() && old[next].at + delta == at && old[next].state == state)
+        {
+            joined = true;
+            return true;
+        }
+        if (at >= (marks_.list.empty() ? 0 : marks_.list.back().at) + step) marks_.list.push_back({ at, state, braces, keep + spans.size() });
+        return false;
+    }
+
+    ct::Vector<SyntaxHighlighter::Span> spans;
+    ct::Vector<Marks::Mark> old;
+    size_t next = 0;
+    size_t keep = 0;
+    int editEnd = 0;
+    int delta = 0;
+    int braces = 0;
+    bool joined = false;
+
+private:
+    const String& text_;
+    Marks& marks_;
+};
+
+// How far into the line the edit must be for the lexer not to have seen it from `at` back: it looks 512 letters ahead, and past blanks.
+bool settled(const String& text, int at, int head)
+{
+    const int n = static_cast<int>(text.size());
+    const int seen = at + 520;
+    return seen < head && skipBlanks(text.c_str(), seen, n) + 4 <= head;
+}
+
+// `lex(state, sink, from)`. Returns the state at the end; false in `joined` when all the rest was read.
+template<typename Lex>
+int readEdit(Lex lex, const String& before, const String& text, int above, const ct::Vector<SyntaxHighlighter::Span>& spans, int endState,
+        SyntaxHighlighter::LineMarks& marks, EditSink& sink, size_t& oldSpan)
+{
+    size_t head = 0, tail = 0;
+    detail::commonEnds(before.c_str(), before.size(), text.c_str(), text.size(), head, tail);
+    const int n = static_cast<int>(text.size());
+    sink.delta = n - static_cast<int>(before.size());
+    sink.editEnd = n - static_cast<int>(tail);
+    size_t good = 0;
+    while (good < marks.list.size() && marks.list[good].at + 520 < static_cast<int>(head)) ++good;
+    while (good > 0 && !settled(text, marks.list[good - 1].at, static_cast<int>(head))) --good;
+    for (size_t k = good; k < marks.list.size(); ++k) sink.old.push_back(marks.list[k]);
+    marks.list.resize(good);
+    int from = 0, state = above;
+    if (good > 0)
+    {
+        const EditSink::Marks::Mark& mark = marks.list.back();
+        from = mark.at;
+        state = mark.state;
+        sink.braces = mark.braces;
+        sink.keep = mark.spans;
+    }
+    state = lex(state, &sink, from);
+    oldSpan = spans.size();
+    if (sink.joined)
+    {
+        const EditSink::Marks::Mark mark = sink.old[sink.next];
+        oldSpan = mark.spans;
+        const int braces = sink.braces - mark.braces;
+        const size_t now = sink.keep + sink.spans.size();
+        for (size_t k = sink.next; k < sink.old.size(); ++k)
+        {
+            const EditSink::Marks::Mark& m = sink.old[k];
+            marks.list.push_back({ m.at + sink.delta, m.state, m.braces + braces, m.spans + now - mark.spans });
+        }
+        marks.braces += braces;
+        state = endState;
+    }
+    else
+        marks.braces = sink.braces;
+    const int first = skipBlanks(text.c_str(), 0, n);
+    marks.folds = above == 0 && !(first < n && text[static_cast<size_t>(first)] == '#');
+    return state;
+}
+
 } // anonymous namespace
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1371,9 +1489,18 @@ CSharpHighlighter::CSharpHighlighter()
     for (const char* w: contextual) contextual_.insert(String(w));
 }
 
-int CSharpHighlighter::lex(const String& text, int prevState, TokenSink* sink) const
+int CSharpHighlighter::lex(const String& text, int prevState, TokenSink* sink, int from) const
 {
-    return CsLexer(keywords_, types_, constants_, contextual_, text, prevState, sink).run();
+    return CsLexer(keywords_, types_, constants_, contextual_, text, prevState, sink).run(from);
+}
+
+bool CSharpHighlighter::highlightEdited(const String& before, const String& text, int above, ct::Vector<Span>& spans, int& state, LineMarks& marks) const
+{
+    EditSink sink(text, marks);
+    size_t old = 0;
+    state = readEdit([&](int from, TokenSink* to, int at) { return lex(text, from, to, at); }, before, text, above, spans, state, marks, sink, old);
+    spliceSpans(spans, sink.keep, sink.spans, sink.spans.size(), old, sink.delta);
+    return true;
 }
 
 SyntaxHighlighter::HighlightResult CSharpHighlighter::highlightLine(int, const String& text, int prevState) const
@@ -1421,9 +1548,18 @@ JavaHighlighter::JavaHighlighter()
     setConstants({ "true", "false", "null" });
 }
 
-int JavaHighlighter::lex(const String& text, int prevState, TokenSink* sink) const
+int JavaHighlighter::lex(const String& text, int prevState, TokenSink* sink, int from) const
 {
-    return JavaLexer(keywords_, types_, constants_, text, prevState, sink).run();
+    return JavaLexer(keywords_, types_, constants_, text, prevState, sink).run(from);
+}
+
+bool JavaHighlighter::highlightEdited(const String& before, const String& text, int above, ct::Vector<Span>& spans, int& state, LineMarks& marks) const
+{
+    EditSink sink(text, marks);
+    size_t old = 0;
+    state = readEdit([&](int from, TokenSink* to, int at) { return lex(text, from, to, at); }, before, text, above, spans, state, marks, sink, old);
+    spliceSpans(spans, sink.keep, sink.spans, sink.spans.size(), old, sink.delta);
+    return true;
 }
 
 SyntaxHighlighter::HighlightResult JavaHighlighter::highlightLine(int, const String& text, int prevState) const

@@ -128,10 +128,10 @@ CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
     const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
     if (!e.valid || e.prevState != prevState || e.text != text)
     {
-        const size_t longLine = 2048;
-        if (!e.valid || e.prevState != prevState || e.text.size() < longLine || text.size() < longLine ||
-                !highlighter_->highlightEdited(e.text, text, e.spans, e.state))
+        if (!e.valid || e.prevState != prevState || e.text.size() < kLongLine || text.size() < kLongLine ||
+                !highlighter_->highlightEdited(e.text, text, prevState, e.spans, e.state, e.marks))
         {
+            e.marks.clear();
             auto result = highlighter_->highlightLine(line, text, prevState);
             e.state = result.state;
             e.spans.swap(result.spans);
@@ -248,6 +248,10 @@ int CodeEditor::lineEndState(int line, int prevState) const
     {
         const LineSpans& e = spanCache_[slot];
         if (e.valid && e.prevState == prevState && e.text == text) return e.state;
+        // A long line that was edited: its spans are read from the edit on
+        if (e.valid && e.prevState == prevState && text.size() >= kLongLine && e.text.size() >= kLongLine &&
+                prevState == (line > 0 ? lineStates_[line - 1] : 0))
+            return lineSpans(line, text).state;
     }
     return highlighter_->endState(line, text, prevState);
 }
@@ -296,7 +300,16 @@ void CodeEditor::reHighlightStale() const
 int CodeEditor::lineFoldDelta(int line)
 {
     if (foldDeltas_[line] == unknownLine)
-        foldDeltas_[line] = highlighter_->foldDelta(line, lineAt(line));
+    {
+        const String& text = lineAt(line);
+        const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+        const LineSpans* e = text.size() >= kLongLine && slot < spanCache_.size() ? &spanCache_[slot] : nullptr;
+        int delta = 0;
+        const bool spans = e && e->valid && e->text == text;
+        if (spans && e->marks.folds) delta = e->marks.braces;
+        else if (!(spans && e->prevState == 0 && highlighter_->foldDeltaOf(text, e->spans, delta))) delta = highlighter_->foldDelta(line, text);
+        foldDeltas_[line] = highlighter_->foldsByIndent() ? ig::syntax::IndentFolds::measure(text, delta > 0) : delta;
+    }
     return foldDeltas_[line];
 }
 
@@ -318,8 +331,16 @@ void CodeEditor::rebuildFoldRanges()
             foldDeltas_.resize(lc, unknownLine);
         }
         ct::Vector<int> foldStack; // stack of line indices that opened a fold
+        const bool byIndent = highlighter_->foldsByIndent();
+        if (byIndent)
+        {
+            ig::syntax::IndentFolds folds;
+            const auto add = [this](int first, int last) { foldRanges_.push_back({ first, last, false }); };
+            for (int i = 0; i < lc; ++i) folds.line(i, lineFoldDelta(i), add);
+            folds.end(add);
+        }
 
-        for (int i = 0; i < lc; i++)
+        for (int i = byIndent ? lc : 0; i < lc; i++)
         {
             int delta = lineFoldDelta(i);
             for (int d = 0; d < delta; d++) foldStack.push_back(i);

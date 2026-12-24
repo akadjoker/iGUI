@@ -84,6 +84,26 @@ public:
         int state;              ///< Lexer state to pass to the next line.
     };
 
+    /// @brief Places of a long line where a lexer that looks back (C#, Java) can go on from: what highlightEdited() keeps.
+    struct LineMarks
+    {
+        struct Mark
+        {
+            int at;       // the byte
+            int state;    // the lexer's there
+            int braces;   // the line's code braces up to it, opened less closed
+            size_t spans; // how many there are before it
+        };
+        ct::Vector<Mark> list;
+        int braces = 0;      // of the whole line: its foldDelta()
+        bool folds = false;  // it is known
+        void clear()
+        {
+            list.clear();
+            folds = false;
+        }
+    };
+
     // ── Core interface (override in subclasses) ───────────────────────────
 
     /// @brief Highlight a single line of text.
@@ -103,7 +123,8 @@ public:
 
     /// @brief The spans and the end state of a line after an edit in it, from those of the line as it was (`before`, highlighted with
     /// the same state of the line above): what highlightLine() gives, at the cost of the edit. False, with nothing changed: ask that.
-    bool highlightEdited(const String& before, const String& text, ct::Vector<Span>& spans, int& state) const;
+    /// `above`: that state. `marks`: kept by the caller with the spans, cleared when they come from highlightLine().
+    virtual bool highlightEdited(const String& before, const String& text, int above, ct::Vector<Span>& spans, int& state, LineMarks& marks) const;
 
     /// @brief Compute the fold level delta for a line.
     ///
@@ -114,6 +135,19 @@ public:
     /// @param text       The line text.
     /// @return Fold level change: +N opens N regions, -N closes N.
     virtual int foldDelta(int lineIndex, const String& text) const = 0;
+
+    /// @brief foldDelta() from the spans of the line, for a language that counts them. False: ask foldDelta().
+    virtual bool foldDeltaOf(const String& text, const ct::Vector<Span>& spans, int& delta) const
+    {
+        (void) text;
+        (void) spans;
+        (void) delta;
+        return false;
+    }
+
+    /// @brief True for a language whose blocks end where the indentation does (Python): a line with a foldDelta() above 0 opens a
+    /// fold, and nothing closes it but a line that is not indented more. See IndentFolds.
+    virtual bool foldsByIndent() const { return false; }
 
     // ── Theme colors ──────────────────────────────────────────────────────
 
@@ -206,6 +240,9 @@ protected:
     uint32_t wordLengths_[128] = {};
     size_t indexed_ = 0;
 
+    /// spans[0, keep) + fresh + spans[old, end) moved by `delta` bytes.
+    static void spliceSpans(ct::Vector<Span>& spans, size_t keep, const ct::Vector<Span>& fresh, size_t freshCount, size_t old, int delta);
+
     /// @brief Colors per token type: paletteColor(type, false) until setColor().
     Color colors_[TokenTypeCount];
 };
@@ -222,6 +259,13 @@ public:
     {
         (void) at;
         (void) nested;
+    }
+    // After a `;` `{` or `}` where `state` (what lex() takes) is all the lexer knows: it can start again there. True: stop.
+    virtual bool rest(int at, int state)
+    {
+        (void) at;
+        (void) state;
+        return false;
     }
 
 protected:
@@ -259,6 +303,7 @@ public:
     explicit DefinedHighlighter(const SyntaxLanguage& language);
     HighlightResult highlightLine(int, const String&, int prevState) const override;
     int foldDelta(int, const String&) const override;
+    bool foldDeltaOf(const String& text, const ct::Vector<Span>& spans, int& delta) const override;
     const char* languageName() const override
     {
         return language_.name.c_str();
@@ -269,7 +314,11 @@ public:
     }
     SymbolSyntax symbolSyntax() const override { return language_.symbols; }
 
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override;
+
 private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
     SyntaxLanguage language_;
 };
 
@@ -304,11 +353,51 @@ private:
     int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
+/// @brief The folds of a language that folds by indentation, from its lines in order.
+struct IndentFolds
+{
+    struct Open
+    {
+        int line, indent;
+    };
+    ct::Vector<Open> open;
+    int last = -1; // the last line with something in it
+
+    /// @brief What line() needs of a line: -1 when it is blank or a comment, else twice its indentation, plus 1 when it opens a fold.
+    static int measure(const String& text, bool opens);
+    /// @brief The next line; `add(first, last)` gets each fold that ends before it.
+    template <typename Add>
+    void line(int index, int measured, Add add)
+    {
+        if (measured < 0) return;
+        close(measured / 2, add);
+        if (measured & 1) open.push_back({ index, measured / 2 });
+        last = index;
+    }
+    /// @brief After the last line: the folds still open.
+    template <typename Add>
+    void end(Add add)
+    {
+        close(-1, add);
+    }
+
+private:
+    template <typename Add>
+    void close(int indent, Add add)
+    {
+        while (!open.empty() && open.back().indent >= indent)
+        {
+            if (last > open.back().line) add(open.back().line, last);
+            open.pop_back();
+        }
+    }
+};
+
 /// @brief Python syntax highlighter.
 ///
 /// Handles: keywords, built-in types/functions, decorators, single/multi-line
 /// strings (triple quotes), comments (#), f-strings, numbers.
-/// Fold regions: indentation-based (+1 when indent increases, -1 when decreases).
+/// Fold regions: from a line that ends in `:` to the last line indented more than it.
 class PythonHighlighter : public SyntaxHighlighter
 {
 public:
@@ -319,11 +408,18 @@ public:
     {
         return "Python";
     }
+    bool foldsByIndent() const override { return true; }
     ct::Vector<String> extensions() const override
     {
         return { "py", "pyw", "pyi" };
     }
     SymbolSyntax symbolSyntax() const override { return SymbolSyntax::Indent; }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 /// @brief JavaScript/TypeScript syntax highlighter.
@@ -356,7 +452,7 @@ private:
 /// @brief Lua syntax highlighter.
 ///
 /// Handles: keywords, multi-line strings/comments ([[...]]), numbers.
-/// Fold regions: function/do/then/repeat open, end/until close.
+/// Fold regions: function/do/if/repeat open, end/until close.
 class LuaHighlighter : public SyntaxHighlighter
 {
 public:
@@ -372,6 +468,12 @@ public:
         return { "lua" };
     }
     SymbolSyntax symbolSyntax() const override { return SymbolSyntax::Lua; }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 /// @brief GLSL shader syntax highlighter.
@@ -423,7 +525,9 @@ public:
     }
     SymbolSyntax symbolSyntax() const override { return SymbolSyntax::Java; }
     /// @brief Lexes one line into `sink` (may be null) and returns the state for the next one.
-    int lex(const String& text, int prevState, TokenSink* sink) const;
+    /// `from`: a place rest() told of, with its state.
+    int lex(const String& text, int prevState, TokenSink* sink, int from = 0) const;
+    bool highlightEdited(const String& before, const String& text, int above, ct::Vector<Span>& spans, int& state, LineMarks& marks) const override;
 };
 
 /// @brief C# syntax highlighter.
@@ -450,7 +554,9 @@ public:
     }
     SymbolSyntax symbolSyntax() const override { return SymbolSyntax::CSharp; }
     /// @brief Lexes one line into `sink` (may be null) and returns the state for the next one.
-    int lex(const String& text, int prevState, TokenSink* sink) const;
+    /// `from`: a place rest() told of, with its state.
+    int lex(const String& text, int prevState, TokenSink* sink, int from = 0) const;
+    bool highlightEdited(const String& before, const String& text, int above, ct::Vector<Span>& spans, int& state, LineMarks& marks) const override;
 
 private:
     ct::HashSet<String> contextual_;
@@ -463,7 +569,7 @@ private:
 /// quoted strings (no escapes, BASIC strings double the quote to escape),
 /// numbers (hex with $, binary with %). Case-insensitive, like the language.
 /// Fold regions: block openers (Function/Type/If/For/While/Repeat/Select)
-/// open, matching End*/Next/Wend/Forever close.
+/// open, matching End*/Next/Wend/Until/Forever close.
 class BlitzHighlighter : public SyntaxHighlighter
 {
 public:
@@ -479,6 +585,12 @@ public:
         return { "blitz", "bb", "bmx", "decls" };
     }
     SymbolSyntax symbolSyntax() const override { return SymbolSyntax::Blitz; }
+
+protected:
+    int lexFrom(const String& text, int from, int to, HighlightResult& out) const override { return lex(text, from, to, out); }
+
+private:
+    int lex(const String& text, int from, int to, HighlightResult& result) const;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

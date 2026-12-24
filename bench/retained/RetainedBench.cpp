@@ -721,20 +721,36 @@ void bigTextScene()
         RUN_IF("bigtext", "line200000_key_left", 20, [&] { h.key(Key::Left); });
     }
     {
-        Harness h(900.0f, 300.0f);
-        CodeEditor* editor = h.root()->createChild<CodeEditor>();
-        editor->setHighlighterForFile("a.cpp");
-        String line;
-        for (int i = 0; i < 20000; ++i) line += "a = b * 7;";
-        editor->setText(line);
-        h.relayout();
-        h.frames(3);
-        h.click(400.0f, 10.0f);
-        h.key(Key::End);
-        h.frames(2);
-        RUN_IF("bigtext", "code200000_frame", 10, [&] { h.frame(); });
-        RUN_IF("bigtext", "code200000_type", 5, [&] { h.type("a"); });
-        RUN_IF("bigtext", "code200000_key_left", 5, [&] { h.key(Key::Left); });
+        // The same very long line in each language: { file, what is repeated }
+        static const struct
+        {
+            const char *name, *file, *piece;
+        } languages[] = { { "code", "a.cpp", "a = b * 7;" }, { "cs", "a.cs", "a = b * 7;" }, { "java", "a.java", "a = b * 7;" }, { "py", "a.py", "a = b * 7;" },
+            { "lua", "a.lua", "a = b * 7;" }, { "js", "a.js", "a = b * 7;" } };
+        for (const auto& language: languages)
+        {
+            char frame[64], type[64], left[64];
+            snprintf(frame, sizeof frame, "%s200000_frame", language.name);
+            snprintf(type, sizeof type, "%s200000_type", language.name);
+            snprintf(left, sizeof left, "%s200000_key_left", language.name);
+            char full[96];
+            snprintf(full, sizeof full, "bigtext/%s200000", language.name);
+            if (gOnly && !strstr(full, gOnly) && !strstr(gOnly, full + 8)) continue;
+            Harness h(900.0f, 300.0f);
+            CodeEditor* editor = h.root()->createChild<CodeEditor>();
+            editor->setHighlighterForFile(language.file);
+            String line;
+            for (int i = 0; i < 20000; ++i) line += language.piece;
+            editor->setText(line);
+            h.relayout();
+            h.frames(3);
+            h.click(400.0f, 10.0f);
+            h.key(Key::End);
+            h.frames(2);
+            RUN_IF("bigtext", frame, 10, [&] { h.frame(); });
+            RUN_IF("bigtext", type, 5, [&] { h.type("a"); });
+            RUN_IF("bigtext", left, 5, [&] { h.key(Key::Left); });
+        }
     }
     {
         Harness h(900.0f, 200.0f);

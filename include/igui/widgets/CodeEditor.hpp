@@ -796,10 +796,12 @@ private:
         unsigned colorVersion = 0;
         int bracketDepth = -1; // the depth the bracket colours were picked from; -1: none
         ct::Vector<SyntaxHighlighter::Span> spans;
+        SyntaxHighlighter::LineMarks marks;
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
     mutable ct::Vector<LineSpans> spanCache_;
     static constexpr size_t kSpanSlots = 1024;
+    static constexpr size_t kLongLine = 2048; // from here on an edit reads the spans near it, not the line
     LineSpans& lineSpans(int line, const String& text) const;
 
     // Bridge to TextEdit's SyntaxCallback
