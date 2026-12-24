@@ -210,6 +210,12 @@ public:
     {
         frameCallback_ = std::move(callback);
     }
+    // Asked when the user closes the main window; false keeps it open, and the application asks what it has to ask first (what is
+    // not saved). It closes the window later with window_set_should_close, which asks again.
+    void setCloseFilter(ct::Function<bool()> filter)
+    {
+        closeFilter_ = std::move(filter);
+    }
     // Runs every frame after the platform input is read into the IO and before the widgets update,
     // with the frame number: a test or a recorder can replace the mouse and add keys there.
     void setInputHook(ct::Function<void(int, ig::retained::IO&)> hook)
@@ -363,6 +369,8 @@ private:
     int statsFrames_ = 0;
     int rasterFrames_ = 0;
     ct::Function<void(float)> frameCallback_;
+    ct::Function<bool()> closeFilter_;
+    bool mainCloses();
     ct::Function<void()> afterRenderCallback_;
     // The software framebuffer while the after-render callback runs, for readWindowPixels.
     const uint32_t* pixels_ = nullptr;

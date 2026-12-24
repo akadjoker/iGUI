@@ -198,6 +198,16 @@ void scanSelfAssignments(const String& line, int lineIndex, int classIndex, ct::
     }
 }
 
+// A word a colon can follow that is no name: "else:", "try:".
+bool blockWord(const String& word)
+{
+    static const char* const words[] = { "else", "try", "finally", "except", "lambda", "match", "case" };
+    for (const char* w: words)
+        if (word == w)
+            return true;
+    return false;
+}
+
 ct::Vector<Symbol> scanIndent(const ct::Vector<String>& lines)
 {
     ct::Vector<Symbol> out;
@@ -284,6 +294,20 @@ ct::Vector<Symbol> scanIndent(const ct::Vector<String>& lines)
                 else
                     break;
             }
+        }
+        else if ((parent < 0 && indent == 0) || (parent >= 0 && out[static_cast<size_t>(parent)].kind == SymbolKind::Class))
+        {
+            // "name = value", "name: type = value": a field of the class, or a global of the file, listed once.
+            const String name = identifierAt(line, i);
+            const size_t k = skipBlanks(line, i);
+            const bool given = k < line.size() && (line[k] == ':' || line[k] == '=') && !(k + 1 < line.size() && line[k] == '=' && line[k + 1] == '=');
+            if (name.empty() || !given || blockWord(name))
+                continue;
+            bool seen = false;
+            for (size_t s = 0; s < out.size() && !seen; ++s)
+                seen = out[s].parent == parent && out[s].kind == SymbolKind::Variable && out[s].name == name;
+            if (!seen)
+                out.push_back(make(SymbolKind::Variable, name, current, indent, parent));
         }
         else if (parent >= 0 && out[static_cast<size_t>(parent)].kind == SymbolKind::Method)
         {

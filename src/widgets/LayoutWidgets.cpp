@@ -1620,6 +1620,12 @@ void TabLayout::onMousePress(MouseEvent& e)
             if (absCr.contains(e.x, e.y))
             {
                 e.consumed = true;
+                if (closeFilter_)
+                {
+                    // called on a copy: it may delete this widget
+                    ct::Function<bool(int)> filter = closeFilter_;
+                    if (!filter(i)) return;
+                }
                 if (WidgetApp::instance().emitGone(this, tabClosed, i)) return; // (a handler took the tabs out of the tree)
                 removeTab(i);
                 return;

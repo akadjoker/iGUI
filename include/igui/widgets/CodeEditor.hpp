@@ -96,6 +96,25 @@ public:
     /// Call on the UI thread; custom definitions take precedence over built-ins.
     static void registerLanguage(const SyntaxLanguage& language);
 
+    // ── Line marks ────────────────────────────────────────────────────────
+
+    /// @brief What a line is against another version of the text (the last commit, usually): a coloured bar at the right
+    ///        edge of the gutter. Removed lines were above the line of the mark. They move with the text; the host gives
+    ///        the new list when it has compared again.
+    struct LineMark
+    {
+        enum Kind
+        {
+            Added,
+            Changed,
+            Removed
+        };
+        int line = 0;
+        Kind kind = Added;
+    };
+    void setLineMarks(const ct::Vector<LineMark>& marks);
+    const ct::Vector<LineMark>& lineMarks() const { return lineMarks_; }
+
     // ── Breakpoints ───────────────────────────────────────────────────────
 
     /// @brief A gutter column for breakpoints: a click there toggles the
@@ -322,12 +341,12 @@ public:
 
     /// @brief Replace the current selection (if it matches) and find next.
     bool replaceNext(const String& find, const String& replace, bool caseSensitive = false,
-            bool useRegex = false);
+            bool useRegex = false, bool wholeWord = false);
 
     /// @brief Replace all occurrences. Returns the number of replacements.
     /// When useRegex is set, replace may reference capture groups as \1, \2, ...
     int replaceAll(const String& find, const String& replace, bool caseSensitive = false,
-            bool useRegex = false);
+            bool useRegex = false, bool wholeWord = false);
 
     // ── Movement ──────────────────────────────────────────────────────────
 
@@ -798,6 +817,8 @@ private:
         return showBreakpoints_ ? 16 : 0;
     }
     void paintBreakpoints(PaintContext& ctx, const Rect& abs);
+    void paintLineMarks(PaintContext& ctx, const Rect& abs);
+    ct::Vector<LineMark> lineMarks_;
     int lineAtVisualRow(int vRow);
     bool showBreakpoints_ = false;
     ct::Vector<int> breakpoints_;
@@ -882,6 +903,8 @@ private:
     ct::Vector<int> searchMatchLengths_;
     int searchMatchIdx_ = -1;
     void rebuildSearchMatches();
+    void addSearchMatch(int line, size_t start, size_t end);
+    bool searchStale_ = false; // the text changed since the matches were found
     void paintSearchHighlights(PaintContext& ctx, const Rect& abs);
     // ── Bars ─────────────────────────────────────────────────────────────
     Bar bar_ = Bar::None;

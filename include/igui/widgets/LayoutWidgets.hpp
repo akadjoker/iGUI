@@ -823,8 +823,15 @@ public:
 
     /// @brief Emitted when the active tab changes.
     Signal<int> currentChanged;
-    /// @brief Emitted when a tab's close button is clicked.
+    /// @brief Emitted when a tab's close button is clicked; the tab is removed after it, so a handler must not.
     Signal<int> tabClosed;
+    /// @brief Asked when a tab's close button is clicked, before tabClosed: false keeps the tab and nothing is emitted.
+    ///        For an application that closes the tab itself (removeTab), at once or once the user has answered about
+    ///        text that is not saved.
+    void setCloseFilter(ct::Function<bool(int)> filter)
+    {
+        closeFilter_ = std::move(filter);
+    }
 
     void layout() override;
     Vec2f sizeHint() const override;
@@ -843,6 +850,7 @@ private:
     int currentIndex_ = 0;
     TabPosition tabPosition_ = TabPosition::Top;
     bool closable_ = false;
+    ct::Function<bool(int)> closeFilter_;
     float tabBarSize_ = 28.0f;
 
     // Compute tab bar rect and content rect from current geometry

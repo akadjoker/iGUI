@@ -304,8 +304,8 @@ bool CodeEditor::barKey(KeyEvent& e)
             else if (bar_ == Bar::Replace)
             {
                 if (barText_.empty()) return true;
-                if (e.ctrl) replaceAll(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_);
-                else replaceNext(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_);
+                if (e.ctrl) replaceAll(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_, searchWholeWord_);
+                else replaceNext(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_, searchWholeWord_);
             }
             else if (bar_ == Bar::GotoLine)
             {

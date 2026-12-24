@@ -308,7 +308,11 @@ void CodeEditor::onLinesChanged(int line, int removed, int inserted)
 {
     hiddenDirty_ = true;
     ++docVersion_;
+    if (!searchMatches_.empty()) searchStale_ = true;
     moveDiagnostics(line, removed, inserted);
+    // The marks after the change move with it; the host says what the changed lines are.
+    for (LineMark& m: lineMarks_)
+        if (m.line >= line + removed) m.line += inserted - removed;
     if (line < depthValid_) depthValid_ = line;
     if (removed != inserted) autoClosed_.clear();
     // Breakpoints after the change move with it; one inside stays on its line,
@@ -526,6 +530,37 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         const float cx = columnX + bpW * 0.5f, cy = y + lh * 0.5f, r = std::min(bpW, lh) * 0.32f;
         ctx.fill.SetColor(255, 205, 65, 255);
         ctx.fillTriangle(cx - r, cy - r, cx - r, cy + r, cx + r, cy);
+    }
+    ctx.popClip();
+}
+
+void CodeEditor::setLineMarks(const ct::Vector<LineMark>& marks)
+{
+    lineMarks_ = marks;
+    markDirty();
+}
+
+void CodeEditor::paintLineMarks(PaintContext& ctx, const Rect& abs)
+{
+    if (lineMarks_.empty()) return;
+    const float lh = lineHeight();
+    if (lh <= 0) return;
+    const Rect gutter = { abs.x, abs.y, gutterW_, abs.h };
+    const float x = abs.x + gutterW_ - 4.0f;
+    const float top = scrollY_ / lh - 1.0f, bottom = (scrollY_ + abs.h) / lh + 1.0f;
+    ctx.pushClip(gutter);
+    for (const LineMark& m: lineMarks_)
+    {
+        if (m.line < 0 || m.line >= lineCount() || isLineHidden(m.line)) continue;
+        const float row = static_cast<float>(logicalToVisualRow(m.line));
+        if (row < top || row > bottom) continue;
+        const float y = abs.y + row * lh - scrollY_;
+        if (m.kind == LineMark::Added) ctx.fill.SetColor(95, 199, 122, 255);
+        else if (m.kind == LineMark::Changed) ctx.fill.SetColor(106, 168, 240, 255);
+        else ctx.fill.SetColor(238, 106, 100, 255);
+        // What was removed was above the line: a mark on its edge, not along it.
+        if (m.kind == LineMark::Removed) ctx.fill.Triangle(x - 2.0f, y - 4.0f, x + 4.0f, y, x - 2.0f, y + 4.0f, true);
+        else ctx.fill.Rectangle(x, y, 3.0f, lh, true);
     }
     ctx.popClip();
 }
@@ -1187,7 +1222,8 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
 
     // Only the blocks that reach the lines on screen draw anything
     const int firstLine = lineAtVisualRow(std::max(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
+    if (lastLine < 0) lastLine = lineCount() - 1; // the text ends before the bottom of the view
 
     // The innermost block the cursor is in draws its line stronger.
     int active = -1;
@@ -1268,8 +1304,24 @@ void CodeEditor::hideSearchBar()
     markDirty();
 }
 
+// The bytes [start, end) of a line, as the columns every position of the editor is in.
+void CodeEditor::addSearchMatch(int line, size_t start, size_t end)
+{
+    const String& text = lineAt(line);
+    int column = 0, length = 0;
+    for (size_t i = 0; i < end; ++i)
+    {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) == 0x80) continue;
+        if (i < start) ++column;
+        else ++length;
+    }
+    searchMatches_.push_back({ line, column });
+    searchMatchLengths_.push_back(length);
+}
+
 void CodeEditor::rebuildSearchMatches()
 {
+    searchStale_ = false;
     searchMatches_.clear();
     searchMatchLengths_.clear();
     searchMatchIdx_ = -1;
@@ -1298,8 +1350,7 @@ void CodeEditor::rebuildSearchMatches()
             {
                 std::size_t start = m.start();
                 std::size_t end = m.end();
-                searchMatches_.push_back({ line, static_cast<int>(start) });
-                searchMatchLengths_.push_back(static_cast<int>(end - start));
+                addSearchMatch(line, start, end);
                 pos = end;
                 if (start == end) ++pos; // avoid looping on a zero-width match
                 (void) mustAdvance;
@@ -1346,9 +1397,8 @@ void CodeEditor::rebuildSearchMatches()
                 }
             }
 
-            searchMatches_.push_back({ line, static_cast<int>(found) });
-            searchMatchLengths_.push_back(static_cast<int>(searchTerm_.size()));
-            pos = found + 1;
+            addSearchMatch(line, found, found + searchTerm_.size());
+            pos = found + searchTerm_.size(); // matches do not overlap: replacing one would change the other
         }
     }
 }
@@ -1423,7 +1473,7 @@ bool CodeEditor::findPrev(const String& text, bool caseSensitive, bool wholeWord
 }
 
 bool CodeEditor::replaceNext(const String& find, const String& replace, bool caseSensitive,
-        bool useRegex)
+        bool useRegex, bool wholeWord)
 {
     if (hasSelection() && !readOnly_) {
         const String selected = selectedText();
@@ -1443,16 +1493,16 @@ bool CodeEditor::replaceNext(const String& find, const String& replace, bool cas
         }
         if (matches) replaceRange(selectionStart(), selectionEnd(), replacement);
     }
-    return findNext(find, caseSensitive, false, useRegex);
+    return findNext(find, caseSensitive, wholeWord, useRegex);
 }
 
 int CodeEditor::replaceAll(const String& find, const String& replace, bool caseSensitive,
-        bool useRegex)
+        bool useRegex, bool wholeWord)
 {
     if (readOnly_) return 0;
     searchTerm_ = find;
     searchCaseSensitive_ = caseSensitive;
-    searchWholeWord_ = false;
+    searchWholeWord_ = wholeWord;
     searchIsRegex_ = useRegex;
     rebuildSearchMatches();
 
@@ -1494,6 +1544,7 @@ int CodeEditor::replaceAll(const String& find, const String& replace, bool caseS
 
 void CodeEditor::paintSearchHighlights(PaintContext& ctx, const Rect& abs)
 {
+    if (searchStale_ && !searchTerm_.empty()) rebuildSearchMatches();
     if (searchMatches_.empty()) return;
 
     float lh = lineHeight();
@@ -1850,6 +1901,7 @@ void CodeEditor::paint(PaintContext& ctx)
     paintDiagnostics(ctx, abs);
     paintFoldGutter(ctx, abs);
     paintBreakpoints(ctx, abs);
+    paintLineMarks(ctx, abs);
     paintSticky(ctx, abs);
     paintDiagnosticMarks(ctx, abs);
 
