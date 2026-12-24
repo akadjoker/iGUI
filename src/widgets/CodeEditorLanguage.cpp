@@ -95,6 +95,7 @@ public:
     const ct::Vector<syntax::Symbol>& outline() const override { return ed.symbols(); }
     const char* fileName() const override { return ed.fileName_.c_str(); }
     void deliver(syntax::Reply& reply) override { ed.deliver(reply); }
+    using syntax::LanguageClient::linesChanged;
 };
 
 // The providers of the old setters first, then the words.
@@ -204,6 +205,12 @@ struct CodeEditor::BuiltinService : syntax::WordsLanguageService
         return true;
     }
 };
+
+void CodeEditor::tellIndexes(int line, int removed, int inserted)
+{
+    symbolIndex_.linesChanged(line, removed, inserted);
+    if (client_) client_->linesChanged(line, removed, inserted);
+}
 
 void CodeEditor::initLanguage()
 {

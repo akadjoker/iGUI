@@ -196,6 +196,8 @@ public:
     bool canRedo() const;
     /// @brief Clear the undo/redo history.
     void clearUndoHistory();
+    /// @brief The memory the undo may keep (16 MB by default, 0 for no limit): past it the oldest edits go.
+    void setUndoLimit(size_t bytes);
 
     // ── Auto-indent ───────────────────────────────────────────────────────
 
@@ -872,6 +874,10 @@ private:
     // Drop extra cursors whose line the buffer no longer has.
     void dropStaleExtraCursors();
     void clearRedoStack();
+    size_t undoLimit_ = 16u * 1024u * 1024u;
+    size_t undoBytes_ = 0; // of undoStack_
+    static size_t bytesOf(const EditAction& action);
+    void pushUndo(EditAction&& action);
 
     // ── Auto-indent ──────────────────────────────────────────────────────
     bool autoIndent_ = true;
@@ -1012,8 +1018,8 @@ private:
 
     // ── Word utilities (internal) ─────────────────────────────────────────
     // ── Symbols ──────────────────────────────────────────────────────────
-    mutable ct::Vector<syntax::Symbol> symbols_;
-    mutable bool symbolsDirty_ = true;
+    mutable syntax::SymbolIndex symbolIndex_;
+    void tellIndexes(int line, int removed, int inserted);
     int pendingRevealLine_ = -1;
 
     // ── Completion ───────────────────────────────────────────────────────

@@ -78,7 +78,6 @@ CodeEditor::CodeEditor()
 {
     // Every edit through the keyboard, the clipboard or undo reports here;
     // setText is wrapped below.
-    textChanged.connect([this] { symbolsDirty_ = true; });
     setShowLineNumbers(true);
     acceptsFocus_ = true;
     recordsHistory_ = false;
@@ -109,7 +108,6 @@ void CodeEditor::setHighlighterRaw(SyntaxHighlighter* hl)
     lineStates_.clear();
     spanCache_.clear();
     hlDirty_ = true;
-    symbolsDirty_ = true;
     installSyntaxCallback();
     markDirty();
 }
@@ -324,6 +322,7 @@ void CodeEditor::onLinesChanged(int line, int removed, int inserted)
 {
     hiddenDirty_ = true;
     ++docVersion_;
+    tellIndexes(line, removed, inserted);
     if (!searchMatches_.empty()) searchStale_ = true;
     moveDiagnostics(line, removed, inserted);
     // The marks after the change move with it; the host says what the changed lines are.
@@ -676,7 +675,7 @@ void CodeEditor::recordInsert(TextPos pos, const String& text, TextPos oldCursor
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_});
+    pushUndo({EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_});
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -693,11 +692,12 @@ void CodeEditor::recordTyped(TextPos pos, const String& text, TextPos oldCursor,
         if (last.typed && last.group == 0 && last.newCursor == pos && typing != 0 && typing == kind(last.newText[last.newText.size() - 1]))
         {
             last.newText += text;
+            undoBytes_ += text.size();
             last.newCursor = newCursor;
             return;
         }
     }
-    undoStack_.push_back({ EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_, true });
+    pushUndo({ EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_, true });
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -705,8 +705,36 @@ void CodeEditor::recordDelete(TextPos pos, const String& text, TextPos oldCursor
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({EditAction::Delete, pos, text, "", oldCursor, newCursor, undoGroup_});
+    pushUndo({EditAction::Delete, pos, text, "", oldCursor, newCursor, undoGroup_});
     undoRedoChanged.emit(canUndo(), canRedo());
+}
+
+size_t CodeEditor::bytesOf(const EditAction& action)
+{
+    return sizeof(EditAction) + action.oldText.size() + action.newText.size();
+}
+
+// Past the limit the oldest quarter goes, whole groups at a time; the last edit always stays.
+void CodeEditor::pushUndo(EditAction&& action)
+{
+    undoBytes_ += bytesOf(action);
+    undoStack_.push_back(static_cast<EditAction&&>(action));
+    if (undoLimit_ == 0 || undoBytes_ <= undoLimit_) return;
+    const size_t last = undoStack_.size() - 1;
+    size_t gone = 0;
+    while (gone < last && undoBytes_ > undoLimit_ / 4 * 3)
+    {
+        size_t end = gone + 1;
+        while (undoStack_[gone].group != 0 && end <= last && undoStack_[end].group == undoStack_[gone].group) ++end;
+        if (end > last) break;
+        for (; gone < end; ++gone) undoBytes_ -= bytesOf(undoStack_[gone]);
+    }
+    if (gone > 0) undoStack_.erase(undoStack_.begin(), undoStack_.begin() + gone);
+}
+
+void CodeEditor::setUndoLimit(size_t bytes)
+{
+    undoLimit_ = bytes;
 }
 
 void CodeEditor::clearRedoStack()
@@ -730,6 +758,7 @@ bool CodeEditor::canRedo() const
 void CodeEditor::clearUndoHistory()
 {
     undoStack_.clear();
+    undoBytes_ = 0;
     redoStack_.clear();
     undoRedoChanged.emit(false, false);
 }
@@ -746,6 +775,7 @@ void CodeEditor::undo()
     {
         auto action = undoStack_.back();
         undoStack_.pop_back();
+        undoBytes_ -= bytesOf(action);
         recording_ = true;
         applyAction(action, true);
         recording_ = false;
@@ -768,6 +798,7 @@ void CodeEditor::redo()
         recording_ = true;
         applyAction(action, false);
         recording_ = false;
+        undoBytes_ += bytesOf(action);
         undoStack_.push_back(action);
     } while (group != 0 && !redoStack_.empty() && redoStack_.back().group == group);
     markDirty();
@@ -3537,19 +3568,14 @@ void CodeEditor::paintExtraSelections(PaintContext& ctx, const Rect& abs)
 
 const ct::Vector<ig::syntax::Symbol>& CodeEditor::symbols() const
 {
-    if (symbolsDirty_)
-    {
-        symbols_ = ig::syntax::scanSymbols(lines_, highlighter_ ? highlighter_->symbolSyntax() : ig::syntax::SymbolSyntax::None);
-        symbolsDirty_ = false;
-    }
-    return symbols_;
+    return symbolIndex_.update(lines_, highlighter_ ? highlighter_->symbolSyntax() : ig::syntax::SymbolSyntax::None);
 }
 
 bool CodeEditor::gotoSymbol(ig::StringView name)
 {
     const int index = ig::syntax::findSymbol(symbols(), name);
     if (index < 0) return false;
-    const ig::syntax::Symbol& s = symbols_[static_cast<size_t>(index)];
+    const ig::syntax::Symbol& s = symbolIndex_.symbols()[static_cast<size_t>(index)];
     reveal(s.line, s.indent);
     return true;
 }
@@ -3561,7 +3587,6 @@ void CodeEditor::setText(const String& text)
     closeReferences();
     cancelRename();
     TextEdit::setText(text);
-    symbolsDirty_ = true;
     depthValid_ = 0;
     closeCompletion();
     if (!diagnostics_.empty()) clearDiagnostics();

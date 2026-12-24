@@ -1666,6 +1666,32 @@ void Chart::paintBars(PaintContext& ctx, const Rect& b, const Rect& plot)
     ctx.drawLine(ax + 0.5f, ay, ax + 0.5f, ay + area.h);
 }
 
+// A line with more points than pixels: of the points in a row that fall in the same half pixel across, the first, the lowest, the
+// highest and the last are left, which cover the same pixels.
+static void thinPolyline(ct::Vector<Vec2>& line)
+{
+    const size_t n = line.size();
+    size_t out = 0;
+    for (size_t i = 0; i < n;)
+    {
+        const float column = floorf(line[i].x * 2.0f);
+        size_t low = i, high = i, end = i + 1;
+        for (; end < n && floorf(line[end].x * 2.0f) == column; ++end)
+        {
+            if (line[end].y < line[low].y) low = end;
+            if (line[end].y > line[high].y) high = end;
+        }
+        const size_t a = low < high ? low : high, b = low < high ? high : low, last = end - 1;
+        const Vec2 keep[4] = { line[i], line[a], line[b], line[last] };
+        line[out++] = keep[0];
+        if (a != i) line[out++] = keep[1];
+        if (b != a && b != i) line[out++] = keep[2];
+        if (last != b && last != a && last != i) line[out++] = keep[3];
+        i = end;
+    }
+    line.resize(out);
+}
+
 // Lines and scatter: every visible series over a shared x axis, numeric when
 // any series has xs, the categories (or the indices) otherwise.
 void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
@@ -1837,14 +1863,23 @@ void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
         if (se.line && polyline_.size() >= 2)
         {
             ctx.line.SetColor(c.r, c.g, c.b, c.a);
+            if (static_cast<float>(polyline_.size()) > 8.0f * area.w) thinPolyline(polyline_);
             ctx.drawPolyline(polyline_, lineWidth_, false);
         }
         const bool dots = se.markers && (!se.line || n <= 60);
-        for (size_t k = firstPoint; k < points_.size(); ++k)
+        // Many dots go in one piece, the one under the pointer over them.
+        const bool batch = dots && n > 60;
+        if (batch)
+        {
+            polyline_.clear();
+            for (size_t k = firstPoint; k < points_.size(); ++k) polyline_.push_back(Vec2{ points_[k].x + b.x, points_[k].y + b.y });
+            if (!polyline_.empty()) ctx.drawList.addCirclesFilled(&polyline_[0], static_cast<int>(polyline_.size()), markerSize_, c);
+        }
+        for (size_t k = batch && (hovered_.series != s) ? points_.size() : firstPoint; k < points_.size(); ++k)
         {
             const Point& pt = points_[k];
             const bool hot = hovered_.series == pt.series && hovered_.index == pt.index;
-            if (!dots && !hot)
+            if (!hot && (batch || !dots))
                 continue;
             const Color fill = hot ? lighten(c, 0.3f) : c;
             ctx.fill.SetColor(fill.r, fill.g, fill.b, fill.a);

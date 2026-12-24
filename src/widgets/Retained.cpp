@@ -1965,6 +1965,37 @@ void DrawList::addCircleFilled(Vec2 center, float radius, const Color& color, in
     pathFillConvex(color);
 }
 
+void DrawList::addCirclesFilled(const Vec2* centers, int count, float radius, const Color& color, int segments)
+{
+    if (!centers || count <= 0 || radius < 0.5f) return;
+    const size_t v0 = vertices_.size(), i0 = indices_.size();
+    addCircleFilled(centers[0], radius, color, segments);
+    const size_t nv = vertices_.size() - v0, ni = indices_.size() - i0;
+    if (count == 1 || nv == 0) return;
+    const uint32_t offset = static_cast<uint32_t>(indices_.size());
+    const size_t more = static_cast<size_t>(count - 1);
+    DrawVertex* vp = appendVertices(nv * more);
+    uint32_t* ix = appendIndices(static_cast<uint32_t>(ni * more));
+    const DrawVertex* from = &vertices_[v0];
+    const uint32_t* fromIx = &indices_[i0];
+    const Vec2 origin = mapPoint(centers[0].x, centers[0].y);
+    for (size_t c = 1; c <= more; ++c)
+    {
+        const Vec2 at = mapPoint(centers[c].x, centers[c].y);
+        const float dx = at.x - origin.x, dy = at.y - origin.y;
+        for (size_t k = 0; k < nv; ++k)
+        {
+            *vp = from[k];
+            vp->x += dx;
+            vp->y += dy;
+            ++vp;
+        }
+        const uint32_t shift = static_cast<uint32_t>(c * nv);
+        for (size_t k = 0; k < ni; ++k) *ix++ = fromIx[k] + shift;
+    }
+    addCmd(offset, static_cast<uint32_t>(ni * more), fontTexture_, true);
+}
+
 void DrawList::addCircle(Vec2 center, float radius, const Color& color, float thickness,
         int segments)
 {

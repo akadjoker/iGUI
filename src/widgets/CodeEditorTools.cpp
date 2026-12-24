@@ -83,7 +83,7 @@ void CodeEditor::recordReplace(TextPos pos, const String& oldText, const String&
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
+    pushUndo({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 

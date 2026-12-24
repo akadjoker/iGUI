@@ -408,6 +408,118 @@ void testHighlightersPickTheScan()
     check(ig::syntax::scanSymbols(ig::String("def x():\n    pass\n"), SymbolSyntax::None).empty(), "no scan: no symbols");
 }
 
+// ---- SymbolIndex: after any edit, what a scan of the whole text gives ----
+
+unsigned gSeed = 1;
+int roll(int n)
+{
+    gSeed = gSeed * 1664525u + 1013904223u;
+    return static_cast<int>((gSeed >> 8) % static_cast<unsigned>(n));
+}
+
+const char* const kBraceLines[] = { "namespace app", "{", "}", "class Foo", "class Bar : Foo {", "    void run(int a, int b)", "    {", "    }", "    int count = 0;",
+    "    int count() const { return 1; }", "enum Kind { One, Two,", "Three", "}", "struct P { int x; int y; };", "/* a comment", "*/", "// class No {", "#define X \\",
+    "    if (a > 0) {", "    } else {", "    call(a, \"}\");", "    var s = \"{\";", "", "", "using System;", "import java.util.List;", "package a.b;", "public record R(int A);",
+    "    public string Name { get; set; }", "    public int Twice => 2 * x;", "foo.bar = function (a) {", "const f = (a) => {", "};", ")", "(", ";", "`", "    @Override", "namespace A.B;",
+    "    x = new[] { 1, 2 };", "void f(int a,", "       int b);", "    [Flag]", "  ,", "\"\"\"" };
+const char* const kIndentLines[] = { "class Foo:", "class Bar(Foo):", "    def run(self, a):", "    def stop(self):", "        self.speed = 1", "        self.count = 2", "        self.speed += 1",
+    "def main():", "    x = 1", "LIMIT = 3", "LIMIT = 4", "    size: int = 2", "import os, sys", "from a.b import c", "# a comment", "", "\"\"\"", "    '''", "        def inner():", "            pass",
+    "        class Deep:", "if x:", "    else:", "async def go():" };
+const char* const kLuaLines[] = { "function a.b:c(x)", "local function f()", "x = function(a)", "end", "if a then", "for i = 1, 2 do", "while true do", "repeat", "until x", "--[[", "]]", "-- function no()",
+    "  return 1", "", "local t = { f = function() end }", "[[" };
+const char* const kBlitzLines[] = { "Function Run(a, b$)", "End Function", "Type Ship", "Field x#, y#", "End Type", "Global a, b$ = \"x,y\"", "Const N = 3", ".again", "; Function No()", "", "EndFunction", "  Print a" };
+
+bool sameSymbols(const ct::Vector<Symbol>& a, const ct::Vector<Symbol>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t k = 0; k < a.size(); ++k)
+        if (a[k].kind != b[k].kind || !(a[k].name == b[k].name) || a[k].line != b[k].line || a[k].endLine != b[k].endLine || a[k].indent != b[k].indent ||
+                a[k].parent != b[k].parent || !(a[k].signature == b[k].signature))
+            return false;
+    return true;
+}
+
+void testIndex(SymbolSyntax syntax, const char* const* pool, int poolSize, const char* name)
+{
+    int wrong = 0;
+    long read = 0, whole = 0;
+    for (int run = 0; run < 24 && !wrong; ++run)
+    {
+        gSeed = static_cast<unsigned>(run + 1) * 7919u;
+        ct::Vector<ig::String> lines;
+        const int size = run % 3 == 0 ? roll(40) : 600 + roll(900);
+        for (int k = 0; k < size; ++k) lines.push_back(pool[roll(poolSize)]);
+        ig::syntax::SymbolIndex index;
+        index.update(lines, syntax);
+        for (int edit = 0; edit < 60 && !wrong; ++edit)
+        {
+            // Several changes at once now and then, as a replace of everything makes.
+            for (int part = roll(6) == 0 ? 3 : 1; part > 0; --part)
+            {
+                const int count = static_cast<int>(lines.size());
+                const int at = roll(count + 1);
+                const int removed = roll(3) == 0 ? 0 : (roll(12) == 0 ? roll(count - at + 1) : (at < count ? 1 : 0));
+                const int inserted = roll(4) == 0 ? roll(12) == 0 ? roll(300) : roll(4) : removed == 1 ? 1 : 0;
+                lines.erase(lines.begin() + at, lines.begin() + at + removed);
+                for (int k = 0; k < inserted; ++k) lines.insert(lines.begin() + at + k, ig::String(pool[roll(poolSize)]));
+                index.linesChanged(at, removed, inserted);
+            }
+            if (!sameSymbols(index.update(lines, syntax), ig::syntax::scanSymbols(lines, syntax))) ++wrong;
+            read += index.linesRead();
+            whole += static_cast<long>(lines.size());
+        }
+    }
+    printf("  %s: %ld of %ld lines read\n", name, read, whole);
+    check(wrong == 0, name);
+}
+
+void testIndexFollowsEdits()
+{
+#define POOL(a) a, static_cast<int>(sizeof(a) / sizeof(a[0]))
+    testIndex(SymbolSyntax::Braces, POOL(kBraceLines), "the index follows edits: braces");
+    testIndex(SymbolSyntax::CSharp, POOL(kBraceLines), "the index follows edits: C#");
+    testIndex(SymbolSyntax::Java, POOL(kBraceLines), "the index follows edits: Java");
+    testIndex(SymbolSyntax::Indent, POOL(kIndentLines), "the index follows edits: indentation");
+    testIndex(SymbolSyntax::Lua, POOL(kLuaLines), "the index follows edits: Lua");
+    testIndex(SymbolSyntax::Blitz, POOL(kBlitzLines), "the index follows edits: Blitz");
+#undef POOL
+}
+
+// A letter typed in a long file reads what is near it, not the file.
+void testIndexReadsLittle()
+{
+    ct::Vector<ig::String> lines;
+    lines.push_back("namespace App {");
+    for (int c = 0; c < 2000; ++c)
+    {
+        char text[64];
+        snprintf(text, sizeof text, "class C%d {", c);
+        lines.push_back(text);
+        lines.push_back("    int size;");
+        lines.push_back("    void Run(int a) {");
+        lines.push_back("        call(a);");
+        lines.push_back("    }");
+        lines.push_back("}");
+    }
+    lines.push_back("}");
+    for (SymbolSyntax syntax: { SymbolSyntax::Braces, SymbolSyntax::CSharp, SymbolSyntax::Java })
+    {
+        ig::syntax::SymbolIndex index;
+        index.update(lines, syntax);
+        check(index.linesRead() == static_cast<int>(lines.size()), "the first scan reads it all");
+        lines[4] = "        call(ab);";
+        index.linesChanged(4, 1, 1);
+        index.update(lines, syntax);
+        check(index.linesRead() <= 400, "a letter at the top reads a few lines");
+        lines[6001] = "class Renamed {";
+        index.linesChanged(6001, 1, 1);
+        check(sameSymbols(index.update(lines, syntax), ig::syntax::scanSymbols(lines, syntax)), "and the symbols are right");
+        check(index.linesRead() <= 400, "a name in the middle too");
+        index.update(lines, syntax);
+        check(index.linesRead() == 0, "nothing changed, nothing read");
+    }
+}
+
 } // namespace
 
 int main()
@@ -422,6 +534,8 @@ int main()
     testLua();
     testBlitz();
     testHighlightersPickTheScan();
+    testIndexFollowsEdits();
+    testIndexReadsLittle();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

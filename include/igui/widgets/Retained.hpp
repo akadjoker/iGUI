@@ -824,6 +824,8 @@ public:
     void addRoundRect(const Rect& rect, float radius, const Color& color, float thickness = 1.0f,
             int segments = 0);
     void addCircleFilled(Vec2 center, float radius, const Color& color, int segments = 32);
+    /// Many circles of one size and colour: the outline is worked out once.
+    void addCirclesFilled(const Vec2* centers, int count, float radius, const Color& color, int segments = 32);
     void addCircle(Vec2 center, float radius, const Color& color, float thickness = 1.0f,
             int segments = 32);
     void addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, const Color& color);
