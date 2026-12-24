@@ -44,8 +44,25 @@ public:
     {
         return max_;
     }
-    /// @brief Set the gauge value.
+    /// @brief Set the gauge value, kept inside the range. NaN is no value: no arc, no needle, and "--" for the readout.
     void setValue(float v);
+    /// @brief False after a setValue(NaN): value() is the minimum then.
+    bool hasValue() const
+    {
+        return given_ == given_;
+    }
+    /// @brief Let the readout say a value past the range as it was given (the arc and the needle stop at the end). Default false.
+    void setReadoutBeyondRange(bool on)
+    {
+        beyond_ = on;
+        markDirty();
+    }
+    bool readoutBeyondRange() const
+    {
+        return beyond_;
+    }
+    /// @brief What the middle of the gauge says.
+    String readout() const;
     /// @brief Set the min/max range.
     void setRange(float minVal, float maxVal);
 
@@ -171,6 +188,8 @@ public:
 
 private:
     float min_, max_, value_;
+    float given_; // as setValue() got it
+    bool beyond_ = false;
     float startAngle_ = 135.0f; // degrees (0=right, 90=down)
     float sweepAngle_ = 270.0f;
     float arcWidth_ = 6.0f;

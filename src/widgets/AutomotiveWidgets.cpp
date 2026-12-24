@@ -18,24 +18,42 @@ static float degToRad(float deg)
 RadialGauge::RadialGauge(float minVal, float maxVal, float value)
         : min_(minVal),
           max_(maxVal),
-          value_(value)
+          value_(value),
+          given_(value)
 {
 }
 
 void RadialGauge::setValue(float v)
 {
-    v = std::max(min_, std::min(max_, v));
+    if (v != given_ && (v == v || hasValue())) markDirty();
+    given_ = v;
+    v = Math::max2(min_, Math::min2(max_, v == v ? v : min_));
     if (v == value_) return;
     value_ = v;
     markDirty();
     onValueChanged.emit(value_);
 }
 
+String RadialGauge::readout() const
+{
+    if (!hasValue()) return "--";
+    char buf[64];
+    numtext::cformat(buf, sizeof(buf), "%.*f", Math::clamp(decimals_, 0, 9), static_cast<double>(beyond_ ? given_ : value_));
+    const char* text = buf;
+    if (buf[0] == '-') // (what rounds to nothing has no sign)
+    {
+        text = buf + 1;
+        for (const char* c = text; *c; ++c)
+            if (*c >= '1' && *c <= '9') text = buf;
+    }
+    return text;
+}
+
 void RadialGauge::setRange(float minVal, float maxVal)
 {
     min_ = minVal;
     max_ = maxVal;
-    setValue(value_);
+    setValue(given_);
 }
 
 Widget::Vec2f RadialGauge::sizeHint() const
@@ -154,7 +172,7 @@ void RadialGauge::paint(PaintContext& ctx)
     }
 
     // ── Needle ──────────────────────────────────────────────────────────
-    if (showNeedle_)
+    if (showNeedle_ && hasValue())
     {
         float needleR = radius * needleLen_;
         float needleAng = valueRad;
@@ -212,44 +230,34 @@ void RadialGauge::paint(PaintContext& ctx)
         }
     }
 
-    // ── Unit text (above center) ────────────────────────────────────────
-    ctx.font.SetFontSize(13.0f);
+    // ── The texts: the value in the middle (under the hub of the needle), the unit above it, the label below ──
     ctx.font.SetBatch(&ctx.text);
+    ctx.font.SetFontSize(14.0f);
+    const float valueAsc = ctx.font.GetAscender();
+    const float valueY = showNeedle_ ? cy + needleWidth_ * 2.2f + 3.0f + valueAsc : cy + valueAsc * 0.4f;
+    const float unitFloor = showNeedle_ ? cy - needleWidth_ * 2.2f - 3.0f : valueY - valueAsc - 2.0f;
     if (!unit_.empty())
     {
+        ctx.font.SetFontSize(13.0f);
         ctx.font.SetColor(Color(160, 160, 165, 255));
         float tw = ctx.font.GetTextWidth(unit_.c_str());
         float asc = ctx.font.GetAscender();
-        ctx.font.Print(unit_.c_str(), cx - tw * 0.5f, cy - radius * 0.22f + asc);
+        ctx.font.Print(unit_.c_str(), cx - tw * 0.5f, Math::min2(cy - radius * 0.22f + asc, unitFloor));
     }
-
-    // ── Big value text (center) ─────────────────────────────────────────
     {
-        char buf[32];
-        if (decimals_ == 0) std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(value_));
-        else
-            numtext::cformat(buf, sizeof(buf), "%.*f", decimals_, static_cast<double>(value_));
-
-        // Draw big — we'll use multiple prints to simulate larger font
-        // since we only have one font size. Scale with the widget
+        const String text = readout();
         ctx.font.SetColor(valueColor_);
-
-        // Use large pseudo-font by rendering at base size
         ctx.font.SetFontSize(14.0f);
-        float tw = ctx.font.GetTextWidth(buf);
-        float asc = ctx.font.GetAscender();
-        // Center the value
-        ctx.font.Print(buf, cx - tw * 0.5f, cy + asc * 0.4f);
+        float tw = ctx.font.GetTextWidth(text.c_str());
+        ctx.font.Print(text.c_str(), cx - tw * 0.5f, valueY);
     }
-
-    // ── Label text (below center) ───────────────────────────────────────
     if (!label_.empty())
     {
         ctx.font.SetFontSize(12.0f);
         ctx.font.SetColor(Color(130, 130, 135, 255));
         float tw = ctx.font.GetTextWidth(label_.c_str());
         float asc = ctx.font.GetAscender();
-        ctx.font.Print(label_.c_str(), cx - tw * 0.5f, cy + radius * 0.35f + asc);
+        ctx.font.Print(label_.c_str(), cx - tw * 0.5f, Math::max2(cy + radius * 0.35f + asc, valueY + asc + 3.0f));
     }
 }
 

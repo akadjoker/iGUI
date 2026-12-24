@@ -10,6 +10,10 @@
 //    auto* cb = parent->createChild<ComboBox>();
 //    cb->addItem("Alpha"); cb->addItem("Beta");
 //    cb->selectionChanged.connect([](int idx) { ... });
+//    cb->setSearchable(true);          // a field over the list: type to filter it
+//    cb->setPlaceholder("Field...");   // while nothing is selected
+//  Closed, Up / Down / Home / End change the selection, and Return, Space or Alt+Down open the list. Open, the same keys and
+//  PageUp / PageDown move, Return chooses, Escape closes, and a letter goes to the next item that starts with it.
 // ═════════════════════════════════════════════════════════════════════════════
 
 namespace ig
@@ -70,12 +74,43 @@ public:
         return maxVisible_;
     }
 
+    /// @brief A field at the top of the open list that keeps only the items with what is typed in them: every word of it, in
+    ///        any place, upper and lower case alike. The indices are always those of the whole list. Default false.
+    void setSearchable(bool on)
+    {
+        searchable_ = on;
+    }
+    bool searchable() const
+    {
+        return searchable_;
+    }
+    /// @brief What the search field says while it is empty ("Search...").
+    void setSearchPlaceholder(const String& text)
+    {
+        searchPlaceholder_ = text;
+    }
+    const String& searchPlaceholder() const
+    {
+        return searchPlaceholder_;
+    }
+    /// @brief What the box says while nothing is selected ("Select...", and nothing in a box without items, when it is empty).
+    void setPlaceholder(const String& text)
+    {
+        placeholder_ = text;
+        markDirty();
+    }
+    const String& placeholder() const
+    {
+        return placeholder_;
+    }
+
     /// @brief Emitted when the selected item changes.
     Signal<int> selectionChanged;
 
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
+    void onKeyPress(KeyEvent& e) override;
 
     /// @brief Open the dropdown popup.
     void openDropdown();
@@ -93,6 +128,12 @@ private:
     ct::Vector<String> items_;
     int selectedIndex_ = -1;
     int maxVisible_ = 8;
+    bool searchable_ = false;
+    String placeholder_, searchPlaceholder_ = "Search...";
+    // the selected text cut to the box, as last drawn
+    String cutFrom_, cut_;
+    float cutRoom_ = -1.0f;
+    uint32_t cutFont_ = 0;
     // the width of the widest item as measured, for sizeHint: worked out once and kept while the items, the font and
     // the text height stay the same (a hint that measured every item would cost that for each layout pass)
     mutable float widestItem_ = -1.0f;

@@ -8,6 +8,7 @@
 #include <igui/widgets/AppWidgets.hpp>
 #include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/AutomotiveWidgets.hpp>
 #include <igui/widgets/ComboBox.hpp>
 #include <igui/widgets/InputWidgets.hpp>
 #include <igui/widgets/SpinSlider.hpp>
@@ -829,6 +830,171 @@ void testComboBoxItemsAskForLayoutOnlyWhenTheWidestChanges()
 
 } // namespace
 
+namespace
+{
+
+// ---- the list of a ComboBox: keys, search, width ----
+
+void testComboBoxKeysAndSearch()
+{
+    Harness h(600.0f, 500.0f);
+    ComboBox* combo = h.root()->createChild<ComboBox>();
+    combo->setRect({ 20, 20, 160, 26 });
+    for (int i = 0; i < 64; ++i)
+        for (const char* axis: { "x", "y", "z", "w" }) combo->addItem(String("transforms[") + String::number(i) + "].transform.rotation." + axis);
+    combo->addItem("M\xC3\xBAsica");
+    combo->addItem("Zoom");
+    int told = -2, tellings = 0;
+    combo->selectionChanged.connect([&](int i) { told = i; ++tellings; });
+    h.frames(3);
+
+    // Closed: the keys move the selection
+    h.app.setFocused(combo);
+    h.key(Key::Down);
+    check(combo->selectedIndex() == 0 && told == 0, "Down on a closed ComboBox selects the first item");
+    h.key(Key::Down);
+    h.key(Key::End);
+    check(combo->selectedIndex() == 257, "End selects the last one");
+    h.key(Key::Up);
+    h.key(Key::Up);
+    check(combo->selectedIndex() == 255 && tellings == 5, "Up goes back, and each move is told once");
+
+    // Open: keys, the first letter, Return, Escape
+    h.key(Key::Return);
+    h.frames(20);
+    Widget* popup = h.app.popup();
+    check(combo->isOpen() && popup, "Return opens the list");
+    check(popup && popup->absoluteRect().w > 250.0f, "the list is as wide as its widest item");
+    h.type("z");
+    h.key(Key::Return);
+    h.frames(20);
+    check(!combo->isOpen() && combo->selectedIndex() == 257 && h.app.focused() == combo, "a letter goes to the item that starts with it, Return takes it, the focus comes back");
+    h.key(Key::Space);
+    h.key(Key::Home);
+    h.key(Key::Escape);
+    h.frames(20);
+    check(!combo->isOpen() && combo->selectedIndex() == 257, "Escape closes the list and keeps the selection");
+
+    // The list opens at the selected item: a click on the middle row takes it again
+    combo->setSelectedIndex(100);
+    combo->openDropdown();
+    h.frames(20);
+    const Rect r = h.app.popup()->absoluteRect();
+    h.click(r.x + 20.0f, r.y + 4.5f * 26.0f);
+    h.frames(20);
+    check(!combo->isOpen() && combo->selectedIndex() == 100, "the list opens where the selected item is");
+    combo->setSelectedIndex(100);
+
+    // The bar goes to the end
+    combo->openDropdown();
+    h.frames(20);
+    h.moveTo(r.x + r.w - 3.0f, r.y + r.h * 0.4f);
+    h.down();
+    h.moveTo(r.x + r.w - 3.0f, r.y + r.h + 200.0f);
+    h.up();
+    h.click(r.x + 20.0f, r.y + r.h - 8.0f);
+    h.frames(20);
+    check(combo->selectedIndex() == 257, "the scroll bar of the list drags to its end");
+
+    // Search
+    combo->setSearchable(true);
+    combo->openDropdown();
+    h.frames(20);
+    h.type("[12] ROT .w");
+    h.key(Key::Return);
+    h.frames(20);
+    check(!combo->isOpen() && combo->currentText() == "transforms[12].transform.rotation.w" && told == 51, "the search finds by every word, and tells the index in the whole list");
+    combo->openDropdown();
+    h.type("[7]");
+    h.key(Key::Down);
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(20);
+    check(combo->selectedIndex() == 30, "Down moves in what was found");
+    combo->openDropdown();
+    h.type("M\xC3\x9ASICA");
+    h.key(Key::Return);
+    h.frames(20);
+    check(combo->selectedIndex() == 256, "the search takes accented capitals as small letters");
+    combo->openDropdown();
+    h.type("nothing like it");
+    h.key(Key::Return);
+    h.frames(20);
+    check(combo->isOpen() && combo->selectedIndex() == 256, "Return on nothing found leaves the field open");
+    for (int i = 0; i < 15; ++i) h.key(Key::Backspace);
+    h.key(Key::Return);
+    h.frames(20);
+    check(!combo->isOpen() && combo->selectedIndex() == 256, "an emptied field is back at the selected item");
+
+    // The items change under the open list
+    combo->openDropdown();
+    h.type("[3] .x");
+    combo->removeItem(0);
+    h.key(Key::Return);
+    h.frames(20);
+    check(combo->currentText() == "transforms[3].transform.rotation.x" && combo->selectedIndex() == 11, "an item that moved while the list was open is still the one chosen");
+
+    // A handler that deletes the box
+    ComboBox* doomed = h.root()->createChild<ComboBox>();
+    doomed->setRect({ 200, 20, 160, 26 });
+    doomed->setSearchable(true);
+    doomed->addItem("one");
+    doomed->addItem("two");
+    doomed->selectionChanged.connect([&](int) { h.root()->removeChild(doomed); });
+    h.frames(2);
+    h.app.setFocused(doomed);
+    doomed->openDropdown();
+    h.type("tw");
+    h.key(Key::Return);
+    h.frames(20);
+    check(h.app.popup() == nullptr, "a handler may delete the box from a search");
+
+    // A placeholder, also without items
+    ComboBox* empty = h.root()->createChild<ComboBox>();
+    empty->setRect({ 200, 80, 160, 26 });
+    h.frames(3);
+    const size_t bare = GetDrawList().vertices().size();
+    empty->setPlaceholder("Field");
+    h.frame();
+    check(GetDrawList().vertices().size() == bare + 5 * 4, "a placeholder shows in a box without items");
+}
+
+// ---- RadialGauge: what the readout says ----
+
+void testRadialGaugeReadout()
+{
+    Harness h(300.0f, 300.0f);
+    RadialGauge* g = h.root()->createChild<RadialGauge>(0.0f, 260.0f, 0.0f);
+    g->setRect({ 0, 0, 200, 200 });
+    g->setValue(99.9f);
+    check(g->readout() == "100", "a gauge without decimals rounds: 99.9 is 100");
+    g->setRange(-10.0f, 260.0f);
+    g->setValue(-0.9f);
+    check(g->readout() == "-1", "and -0.9 is -1");
+    g->setValue(-0.2f);
+    check(g->readout() == "0", "and -0.2 is 0, not -0");
+    g->setValue(300.0f);
+    check(g->value() == 260.0f && g->readout() == "260", "a value out of the range is the end of it");
+    g->setReadoutBeyondRange(true);
+    check(g->value() == 260.0f && g->readout() == "300", "unless the readout was asked to say it");
+    int told = 0;
+    g->onValueChanged.connect([&](float) { ++told; });
+    g->setValue(310.0f);
+    check(told == 0 && g->readout() == "310", "the needle did not move");
+    g->setValue(nanf(""));
+    check(!g->hasValue() && g->readout() == "--", "a value that is not a number is no value");
+    h.frames(2);
+    g->setValue(5.0f);
+    check(g->hasValue() && g->value() == 5.0f && g->readout() == "5", "until the next one");
+    g->setValueDecimals(-3);
+    (void) g->readout();
+    g->setValueDecimals(400);
+    (void) g->readout();
+    h.frame();
+}
+
+} // namespace
+
 // ---- A tooltip is drawn over every widget ----
 
 // A button with a tooltip at the top left and, where the tooltip opens, one widget of kind `make` (nothing when null):
@@ -931,6 +1097,8 @@ int main(int argc, char** argv)
     RUN(testTextChangeAsksForLayoutOnlyWhenTheHintChanges);
     RUN(testLayoutSettersWithTheirValueAskForNothing);
     RUN(testComboBoxItemsAskForLayoutOnlyWhenTheWidestChanges);
+    RUN(testComboBoxKeysAndSearch);
+    RUN(testRadialGaugeReadout);
     shutdown();
     if (failures()) printf("%d checks failed\n", failures());
     else
