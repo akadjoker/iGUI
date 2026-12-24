@@ -123,6 +123,41 @@ const ArcCache* arcTable(int corner, int segments)
     return &c;
 }
 
+// The same for the points of a whole circle: a chart of thousands of markers asks for the same dozen of angles for each one.
+constexpr int kCircleCacheMax = 64; // (a radius of up to about 80 px)
+struct CircleCache
+{
+    float cosv[kCircleCacheMax];
+    float sinv[kCircleCacheMax];
+    bool done;
+};
+
+void pushCircle(ct::Vector<Vec2>& path, Vec2 centre, float radius, int segments)
+{
+    static CircleCache cache[kCircleCacheMax + 1];
+    if (segments > kCircleCacheMax)
+    {
+        for (int i = 0; i < segments; ++i)
+        {
+            const float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
+            path.push_back({ centre.x + cosf(a) * radius, centre.y + sinf(a) * radius });
+        }
+        return;
+    }
+    CircleCache& c = cache[segments];
+    if (!c.done)
+    {
+        for (int i = 0; i < segments; ++i)
+        {
+            const float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
+            c.cosv[i] = cosf(a);
+            c.sinv[i] = sinf(a);
+        }
+        c.done = true;
+    }
+    for (int i = 0; i < segments; ++i) path.push_back({ centre.x + c.cosv[i] * radius, centre.y + c.sinv[i] * radius });
+}
+
 void pushCornerArc(ct::Vector<Vec2>& path, Vec2 centre, float radius, float startAngle,
         int segments)
 {
@@ -1926,11 +1961,7 @@ void DrawList::addCircleFilled(Vec2 center, float radius, const Color& color, in
     if (radius < 0.5f) return;
     segments = circleSegments(radius, segments);
     path_.reserve(static_cast<size_t>(segments));
-    for (int i = 0; i < segments; ++i)
-    {
-        float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
-        path_.push_back({ center.x + std::cos(a) * radius, center.y + std::sin(a) * radius });
-    }
+    pushCircle(path_, center, radius, segments);
     pathFillConvex(color);
 }
 
@@ -1940,11 +1971,7 @@ void DrawList::addCircle(Vec2 center, float radius, const Color& color, float th
     if (radius < 0.5f) return;
     segments = circleSegments(radius, segments);
     path_.reserve(static_cast<size_t>(segments));
-    for (int i = 0; i < segments; ++i)
-    {
-        float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
-        path_.push_back({ center.x + std::cos(a) * radius, center.y + std::sin(a) * radius });
-    }
+    pushCircle(path_, center, radius, segments);
     pathStroke(color, thickness, true);
 }
 
