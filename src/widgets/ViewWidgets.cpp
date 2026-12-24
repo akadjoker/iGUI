@@ -384,10 +384,30 @@ void ImageView::setTexture(ig::retained::TextureHandle tex, int w, int h)
 void ImageView::paint(PaintContext& ctx)
 {
     if (!visible_) return;
-    if (!texture_) return;
+    if (!texture_ && icon_ == IconId::None) return;
 
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    if (!texture_)
+    {
+        ctx.drawIcon(icon_, abs.x + (abs.w - iconSize_) * 0.5f, abs.y + (abs.h - iconSize_) * 0.5f, iconSize_, tint_);
+        Widget::paint(ctx);
+        return;
+    }
+    if (fitRadius_ >= 0.0f && texW_ > 0 && texH_ > 0)
+    {
+        const float fit = std::min(abs.w / static_cast<float>(texW_), abs.h / static_cast<float>(texH_));
+        const float w = static_cast<float>(texW_) * fit, h = static_cast<float>(texH_) * fit;
+        const Rect room = { abs.x + (abs.w - w) * 0.5f, abs.y + (abs.h - h) * 0.5f, w, h };
+        const float radii[4] = { fitRadius_, fitRadius_, fitRadius_, fitRadius_ };
+        ctx.pushClipRoundedRect(room, radii);
+        ctx.drawImage(texture_, room, { 0.f, 0.f, 1.f, 1.f }, tint_);
+        ctx.popClip();
+        ctx.line.SetColor(Theme::instance().editor.thumbEdge);
+        ctx.lineRoundedRect(room.x, room.y, room.w, room.h, fitRadius_);
+        Widget::paint(ctx);
+        return;
+    }
 
     ctx.pushClip(abs);
 

@@ -299,6 +299,21 @@ public:
         return texture_;
     }
 
+    /// @brief Draw the picture as large as its room holds, in the middle and with its aspect, with
+    ///        round corners, instead of in its own size at the offset (default off: radius < 0).
+    void setFit(float radius)
+    {
+        fitRadius_ = radius;
+        markDirty();
+    }
+    /// @brief An icon, shown when there is no texture: in the middle, @p size large.
+    void setIcon(IconId icon, float size)
+    {
+        icon_ = icon;
+        iconSize_ = size;
+        markDirty();
+    }
+
     /// @brief Set the image offset.
     void setOffset(float ox, float oy)
     {
@@ -333,6 +348,9 @@ private:
     int texW_ = 0, texH_ = 0;
     float offsetX_ = 0, offsetY_ = 0;
     Color tint_ = Color(255, 255, 255, 255);
+    float fitRadius_ = -1.0f;
+    IconId icon_ = IconId::None;
+    float iconSize_ = 0.0f;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

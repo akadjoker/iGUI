@@ -51,11 +51,27 @@ public:
     {
         return elide_;
     }
+    /// @brief The height of the text (0, the default: the theme's fontSize). A title, a caption.
+    void setTextSize(float height);
+    float textSize() const
+    {
+        return textSize_;
+    }
+    /// @brief Break the text at its words, in up to @p lines lines of the width the layout gives;
+    ///        the last one ends with "..." when there is more. The label asks for the height of
+    ///        all of them. 1 (the default): one line, as ever.
+    void setLines(int lines);
+    int lines() const
+    {
+        return lines_;
+    }
 
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
 
 private:
+    float textHeight() const;
+    void paintLines(PaintContext& ctx, const Rect& area);
     // the width of "..." in the font and the text height it was measured at: an eliding label asks for that much
     float dotsWidth() const;
 
@@ -63,6 +79,8 @@ private:
     Color color_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's text colour
     TextAlign align_ = TextAlign::LEFT;
     bool elide_ = false;
+    float textSize_ = 0.0f;
+    int lines_ = 1;
     mutable HintMemo hint_;               // what sizeHint() was last time: setText asks for a layout only when it changes
     mutable float dots_ = -1.0f;
     mutable const ig::retained::Font* dotsFont_ = nullptr;
@@ -218,6 +236,34 @@ public:
         return iconId_;
     }
 
+    /// @brief Normal: a raised face. Primary: the one main action of a page or dialog, in the
+    ///        theme's dialogBtnPrimary. Flat: no face until the pointer is over it (the tools of a
+    ///        header, the entries of a side bar); one that is checked has the face of a checked
+    ///        tool (toolbarChecked).
+    enum class Look
+    {
+        Normal,
+        Primary,
+        Flat
+    };
+    void setLook(Look look)
+    {
+        look_ = look;
+        markDirty();
+    }
+    Look look() const
+    {
+        return look_;
+    }
+
+    /// @brief The size of the icon (0, the default: the text's height beside a label, the height of
+    ///        the button without one).
+    void setIconSize(float size);
+    float iconSize() const
+    {
+        return iconSize_;
+    }
+
     /// @brief Set a custom background color (alpha=0 uses theme).
     void setBgColor(const Color& c)
     {
@@ -243,6 +289,12 @@ private:
     TextAlign align_ = TextAlign::CENTER;
     Color bgColor_ = Color(0, 0, 0, 0);
     IconId iconId_ = IconId::None;
+    Look look_ = Look::Normal;
+    float iconSize_ = 0.0f;
+    float iconGap() const
+    {
+        return iconSize_ > 0.0f ? 8.0f : 2.0f;
+    }
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

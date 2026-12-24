@@ -52,7 +52,7 @@ ThumbnailGrid::ThumbnailGrid()
 ThumbnailGrid::Metrics ThumbnailGrid::metrics() const
 {
     Metrics m;
-    m.labelH = showLabels_ ? 16.f : 0.f;
+    m.labelH = showLabels_ ? labelSize_ + 7.f : 0.f;
     m.cellW = thumbW_ + spacing_;
     m.cellH = thumbH_ + m.labelH + spacing_;
     const int count = static_cast<int>(items_.size());
@@ -236,7 +236,7 @@ void ThumbnailGrid::paint(PaintContext& ctx)
     if (m.bar) ctx.pushClip({ b.x, b.y, m.viewW, b.h });
 
     float asc = 0;
-    if (showLabels_) asc = setupFont(ctx, Color(200, 200, 205, 255), 9.f);
+    if (showLabels_) asc = setupFont(ctx, Color(200, 200, 205, 255), labelSize_);
 
     const int count = static_cast<int>(items_.size());
     int dropTarget = -1;
@@ -265,8 +265,22 @@ void ThumbnailGrid::paint(PaintContext& ctx)
         // Skip if off-screen
         if (y + cellH < b.y || y > b.y + b.h) continue;
 
+        const bool card = cardRadius_ > 0.f;
+        if (card && (item.selected || i == hover_))
+        {
+            Color face = item.selected ? Theme::instance().dialogBtnPrimary : Theme::instance().buttonHover;
+            face.a = item.selected ? 90 : 140;
+            ctx.fill.SetColor(face);
+            ctx.fillRoundedRect(x - 4, y - 4, thumbW_ + 8, thumbH_ + labelH + 8, cardRadius_ + 2);
+        }
+        if (card)
+        {
+            const float radii[4] = { cardRadius_, cardRadius_, cardRadius_, cardRadius_ };
+            ctx.pushClipRoundedRect({ x, y, thumbW_, thumbH_ }, radii);
+        }
+
         // Selection highlight
-        if (item.selected)
+        if (item.selected && !card)
         {
             ctx.fill.SetColor(255, 200, 60, 40);
             ctx.fillRect(x - 2, y - 2, thumbW_ + 4, thumbH_ + labelH + 4);
@@ -313,12 +327,23 @@ void ThumbnailGrid::paint(PaintContext& ctx)
         }
 
         // Border
-        Color brd = item.selected ? Color(255, 200, 60, 255) : ec.thumbEdge;
-        ctx.fill.SetColor(brd.r, brd.g, brd.b, brd.a);
-        ctx.fillRect(x, y, thumbW_, 1);
-        ctx.fillRect(x, y + thumbH_ - 1, thumbW_, 1);
-        ctx.fillRect(x, y, 1, thumbH_);
-        ctx.fillRect(x + thumbW_ - 1, y, 1, thumbH_);
+        if (card)
+        {
+            ctx.popClip();
+            const Color edge = item.selected ? Theme::instance().dialogBtnPrimaryHover : ec.thumbEdge;
+            ctx.line.SetColor(edge);
+            ctx.lineRoundedRect(x, y, thumbW_, thumbH_, cardRadius_);
+            if (item.selected) ctx.lineRoundedRect(x - 1, y - 1, thumbW_ + 2, thumbH_ + 2, cardRadius_ + 1);
+        }
+        else
+        {
+            Color brd = item.selected ? Color(255, 200, 60, 255) : ec.thumbEdge;
+            ctx.fill.SetColor(brd.r, brd.g, brd.b, brd.a);
+            ctx.fillRect(x, y, thumbW_, 1);
+            ctx.fillRect(x, y + thumbH_ - 1, thumbW_, 1);
+            ctx.fillRect(x, y, 1, thumbH_);
+            ctx.fillRect(x + thumbW_ - 1, y, 1, thumbH_);
+        }
         if (i == dropTarget)
         {
             ctx.fill.SetColor(90, 170, 255, 255);
@@ -331,9 +356,11 @@ void ThumbnailGrid::paint(PaintContext& ctx)
         // Label (truncated to thumb width)
         if (showLabels_ && !item.label.empty())
         {
-            ctx.font.SetColor(item.selected ? ec.thumbLabelSelected : ec.thumbLabel);
+            ctx.font.SetColor(card            ? Theme::instance().textColor
+                              : item.selected ? ec.thumbLabelSelected
+                                              : ec.thumbLabel);
             const String shown = ctx.fitText(item.label, thumbW_);
-            ctx.font.Print(shown.c_str(), x, y + thumbH_ + (labelH - 9.f) * 0.5f + asc);
+            ctx.font.Print(shown.c_str(), x, y + thumbH_ + (labelH - labelSize_) * 0.5f + asc);
         }
     }
 
@@ -344,8 +371,18 @@ void ThumbnailGrid::paint(PaintContext& ctx)
 
 void ThumbnailGrid::onMouseMove(MouseEvent& e)
 {
+    const int before = hover_;
     hover_ = hitTest(e.x, e.y);
+    if (hover_ != before && cardRadius_ > 0.f) markDirty();
     Widget::onMouseMove(e);
+}
+
+void ThumbnailGrid::onMouseLeave()
+{
+    Widget::onMouseLeave();
+    if (cardRadius_ <= 0.f) return;
+    hover_ = -1;
+    markDirty();
 }
 
 bool ThumbnailGrid::isDragSource() const

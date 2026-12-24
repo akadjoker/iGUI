@@ -54,6 +54,24 @@ public:
         return placeholder_;
     }
 
+    /// @brief Keep the placeholder until something is typed, also with the focus (default false: it
+    ///        goes when the focus comes).
+    void setPlaceholderStays(bool stays)
+    {
+        placeholderStays_ = stays;
+        markDirty();
+    }
+    /// @brief An icon before the text, as the lens of a search field.
+    void setIcon(IconId icon)
+    {
+        icon_ = icon;
+        markDirty();
+    }
+    IconId icon() const
+    {
+        return icon_;
+    }
+
     /// @brief Set the input mode (Normal, Password, NumberOnly, ReadOnly).
     void setMode(Mode m)
     {
@@ -163,6 +181,9 @@ public:
 private:
     String text_;
     String placeholder_;
+    bool placeholderStays_ = false;
+    IconId icon_ = IconId::None;
+    float leftPad() const; // to the text: the padding, and the icon when there is one
     Mode mode_ = Mode::Normal;
 
     int cursor_ = 0;

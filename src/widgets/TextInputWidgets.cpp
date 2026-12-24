@@ -165,14 +165,25 @@ const String& TextInput::shownText(String& scratch) const
     return scratch;
 }
 
+namespace
+{
+constexpr float kInputIcon = 16.0f;
+constexpr float kInputIconGap = 8.0f;
+} // namespace
+
+float TextInput::leftPad() const
+{
+    const float pad = Theme::instance().padding;
+    return icon_ == IconId::None ? pad : pad + kInputIcon + kInputIconGap;
+}
+
 int TextInput::hitTestChar(const ig::retained::Font* font, float localX) const
 {
     auto& wa = WidgetApp::instance();
     String maskScratch;
     const String& disp = shownText(maskScratch);
     const bool masked = mode_ == Mode::Password;
-    float pad = Theme::instance().padding;
-    float x = pad - scrollX_;
+    float x = leftPad() - scrollX_;
 
     size_t byte = 0;
     int index = 0;
@@ -238,8 +249,7 @@ void TextInput::insertText(const String& t, ig::detail::TextHistory::Kind kind)
 
 void TextInput::ensureCursorVisible(float cx)
 {
-    float pad = Theme::instance().padding;
-    float fieldW = rect_.w - pad * 2;
+    float fieldW = rect_.w - Theme::instance().padding - leftPad();
     if (cx - scrollX_ < 0) scrollX_ = cx;
     else if (cx - scrollX_ > fieldW)
         scrollX_ = cx - fieldW;
@@ -304,12 +314,26 @@ void TextInput::paint(PaintContext& ctx)
     const float compositionWidth = font ? preEditCaretWidth(font) : 0.0f;
     if (font) ensureCursorVisible(cursorWidth + compositionWidth);
 
-    Rect textArea = { abs.x + pad, abs.y, abs.w - pad * 2, abs.h };
+    const float left = leftPad();
+    if (icon_ != IconId::None)
+    {
+        Color tint = t.iconColor;
+        if (!enabled) tint.a = static_cast<unsigned char>(tint.a * 0.35f);
+        ctx.drawIcon(icon_, abs.x + pad, abs.y + (abs.h - kInputIcon) * 0.5f, kInputIcon, tint);
+    }
+    Rect textArea = { abs.x + left, abs.y, abs.w - pad - left, abs.h };
     float textX = textArea.x - scrollX_;
     float asc = ctx.font.GetAscender();
     float textY = abs.y + (abs.h + asc) * 0.5f;
 
     ctx.pushClip(textArea);
+    if (placeholderStays_ && text_.empty() && isFocused() && preEdit_.empty())
+    {
+        Color pc = t.textDisabled;
+        pc.a = 128;
+        ctx.font.SetColor(pc);
+        ctx.font.Print(placeholder_.c_str(), textX, textY);
+    }
     if (text_.empty() && !isFocused() && !placeholder_.empty())
     {
         Color pc = t.textDisabled;
