@@ -1088,6 +1088,7 @@ private:
     Rect noteRect(const PianoNote& n, const Rect& ga) const;
     bool isBlackKey(int pitch) const;
     void updateEdgeCursor(float x, float y);
+    int noteUnder(const Rect& ga, float x, float y, int below) const;
     float laneHeight(const Rect& ga) const; // 0 when the lane is off or the roll too short for it
     void paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH) const;
     void paintLaneKeys(PaintContext& ctx, const Rect& ka, float laneH) const;
@@ -1100,7 +1101,45 @@ private:
     void paintDenseNotes(PaintContext& ctx, const Rect& ga) const; // paintNotes for a roll with more notes than it has cells for
     void paintPlayhead(PaintContext& ctx, const Rect& ga) const;
 
+    // What each run of kChunk notes spans: a pass over the notes steps over the runs that are out of its way.
+    struct NoteChunk
+    {
+        float start, end; // the first start, the last end
+        int low, high;
+        bool known = false;
+    };
+    static constexpr size_t kChunk = 256;
+    // What the notes in view cover, kept while neither they nor the view change (a playhead that moves asks for a frame each time).
+    struct NoteRun
+    {
+        float x0, x1;
+        int row;
+        unsigned char vel;
+    };
+    struct LaneCol
+    {
+        float x = 0.0f;
+        float vel = -1.0f; // less than 0: no bar starts here
+        bool touched = false;
+    };
+    struct NotePicture
+    {
+        float key[15] = {};
+        unsigned version = 0; // 0: none
+        bool oneByOne = false;
+        ct::Vector<int> notes; // when they are so few
+        ct::Vector<NoteRun> runs;
+        ct::Vector<LaneCol> lane;
+        bool match(const float (&now)[15], unsigned notesVersion);
+    };
+    void notesChanged(size_t from, size_t to); // the notes [from, to) are not what they were
+    // Whether none of the notes of a chunk reaches x0..x1 in a pitch low..high.
+    bool skipChunk(size_t chunk, const Rect& ga, float x0, float x1, int low, int high) const;
+
     ct::Vector<PianoNote> notes_;
+    mutable ct::Vector<NoteChunk> chunks_;
+    mutable NotePicture picture_, lanePicture_;
+    unsigned notesVersion_ = 1;
     int pitchLo_ = 48, pitchHi_ = 72;
     int bpb_ = 4;
     float viewStart_ = 0.f, viewEnd_ = 8.f;

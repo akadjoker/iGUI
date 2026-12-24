@@ -2,6 +2,7 @@
 // colours of a long line, the UTF-8 and grapheme steps, the hit test, the widths of the nodes, the rows taken away all at once.
 #include "RetainedHarness.hpp"
 
+#include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
 #include <igui/widgets/CodeEditor.hpp>
 #include <igui/widgets/NodeEditor.hpp>
@@ -346,11 +347,12 @@ void testCodeTyping()
     Harness h(900, 300);
     Rng rng(9);
     const char* const words[] = { "x = 7;", "/*", "*/", "\"", "f(a)", "return ", "{", "}", "\xC3\xA7", " ", "//", "int" };
-    for (int round = 0; round < 3; ++round)
+    const char* const files[] = { "a.cpp", "a.js", "a.cpp", "a.cs", "a.java", "a.lua", "a.py" };
+    for (int round = 0; round < 7; ++round)
     {
         CodeEditor* e = h.root()->createChild<CodeEditor>();
         e->setRect({ 0, 0, 900, 300 });
-        e->setHighlighterForFile(round == 1 ? "a.js" : "a.cpp");
+        e->setHighlighterForFile(files[round]);
         e->setAutocompleteEnabled(false);
         e->setBracketPairColors(round == 2);
         String line;
@@ -369,7 +371,7 @@ void testCodeTyping()
             ct::Vector<DrawVertex> typed;
             for (const DrawPass& pass: GetDrawData()->passes)
                 for (const DrawVertex& v: pass.list->vertices()) typed.push_back(v);
-            e->setHighlighterForFile(round == 1 ? "a.js" : "a.cpp"); // (forgets the colours)
+            e->setHighlighterForFile(files[round]); // (forgets the colours)
             h.frame();
             size_t n = 0;
             for (const DrawPass& pass: GetDrawData()->passes)
@@ -385,6 +387,180 @@ void testCodeTyping()
         h.root()->removeChild(e);
         h.frame();
     }
+}
+
+// ── Piano roll ───────────────────────────────────────────────────────
+
+struct Drawn
+{
+    ct::Vector<DrawVertex> vertices;
+    explicit Drawn(Harness& h)
+    {
+        h.frame();
+        for (const DrawPass& pass: GetDrawData()->passes)
+            for (const DrawVertex& v: pass.list->vertices()) vertices.push_back(v);
+    }
+    bool operator==(const Drawn& o) const
+    {
+        bool same = vertices.size() == o.vertices.size();
+        for (size_t i = 0; same && i < vertices.size(); ++i)
+        {
+            const DrawVertex &a = vertices[i], &b = o.vertices[i];
+            same = a.x == b.x && a.y == b.y && a.color.r == b.color.r && a.color.g == b.color.g && a.color.b == b.color.b && a.color.a == b.color.a;
+        }
+        return same;
+    }
+};
+
+// The topmost note at a place, looked for in all of them.
+int noteAt(const PianoRoll& roll, const Rect& ga, float start, float end, int high, float rowH, float x, float y)
+{
+    for (int i = static_cast<int>(roll.notes().size()) - 1; i >= 0; --i)
+    {
+        const PianoNote& n = roll.notes()[static_cast<size_t>(i)];
+        const float left = ga.x + (n.start - start) / (end - start) * ga.w;
+        const float right = ga.x + (n.start + n.length - start) / (end - start) * ga.w;
+        const float top = ga.y + static_cast<float>(high - 1 - n.pitch) * rowH + 1.0f;
+        if (x >= left && x <= left + (right - left - 1.0f > 4.0f ? right - left - 1.0f : 4.0f) && y >= top && y <= top + rowH - 2.0f) return i;
+    }
+    return -1;
+}
+
+void testManyNotes()
+{
+    // A roll that is edited, scrolled and played draws what one made anew with its notes does, and a press finds the same note
+    Harness h(400, 240);
+    Rng rng(21);
+    bool same = true, sameNote = true;
+    int pressed = 0;
+    for (int round = 0; round < 6; ++round)
+    {
+        PianoRoll* roll = h.root()->createChild<PianoRoll>();
+        roll->setRect({ 0, 0, 400, 240 });
+        roll->setKeyWidth(40.0f);
+        roll->setRowHeight(12.0f);
+        const int count = round < 2 ? 3000 : 9000;
+        const bool inOrder = round % 2 == 0;
+        for (int i = 0; i < count; ++i)
+            roll->addNote(40 + rng.below(40), inOrder ? static_cast<float>(i) * 0.03f : static_cast<float>(rng.below(3000)) * 0.1f,
+                    0.1f + 0.1f * static_cast<float>(rng.below(20)), 0.1f * static_cast<float>(rng.below(11)));
+        float from = 0.0f, to = 300.0f, head = 0.0f;
+        int low = 48;
+        bool lane = false, shown = false;
+        roll->setTimeRange(from, to);
+        roll->setPitchRange(low, low + 20);
+        int clicked = -1;
+        roll->onNoteClicked.connect([&clicked](int i) { clicked = i; });
+        for (int step = 0; step < 60; ++step)
+        {
+            const int n = static_cast<int>(roll->notes().size());
+            switch (rng.below(9))
+            {
+            case 0: roll->addNote(40 + rng.below(40), static_cast<float>(rng.below(300)), 2.0f, 1.0f); break;
+            case 1: roll->removeNote(rng.below(n)); break;
+            case 2: roll->setNoteVelocity(rng.below(n), 0.1f * static_cast<float>(rng.below(11))); break;
+            case 3:
+                from = static_cast<float>(rng.below(250));
+                to = from + (rng.chance(40) ? 4.0f : 250.0f);
+                break;
+            case 4: low = 40 + rng.below(20); break;
+            case 5: lane = !lane; break;
+            case 6: shown = !shown; break;
+            case 7:
+            {
+                const float x = 41.0f + static_cast<float>(rng.below(350)), y = 1.0f + static_cast<float>(rng.below(100));
+                const int want = noteAt(*roll, Rect(40, 0, 360, 240), from, to, low + 20, 12.0f, x, y);
+                if (want < 0) break;
+                clicked = -1;
+                h.moveTo(x, y);
+                h.down();
+                sameNote = sameNote && clicked == want;
+                ++pressed;
+                h.moveTo(x + 30.0f, y + 20.0f);
+                h.frame();
+                h.moveTo(x + 60.0f, y);
+                h.up();
+                break;
+            }
+            default: head = static_cast<float>(rng.below(300)); break;
+            }
+            roll->setTimeRange(from, to);
+            roll->setPitchRange(low, low + 20);
+            roll->setShowVelocityLane(lane);
+            roll->setShowVelocity(shown);
+            roll->setPlayhead(head);
+            h.moveTo(5.0f, 5.0f);
+            h.frame();
+            const Drawn kept(h);
+            PianoRoll* anew = h.root()->createChild<PianoRoll>();
+            anew->setRect({ 0, 0, 400, 240 });
+            anew->setKeyWidth(40.0f);
+            anew->setRowHeight(12.0f);
+            for (const PianoNote& note: roll->notes()) anew->addNote(note.pitch, note.start, note.length, note.velocity);
+            anew->setTimeRange(from, to);
+            anew->setPitchRange(low, low + 20);
+            anew->setShowVelocityLane(lane);
+            anew->setShowVelocity(shown);
+            anew->setPlayhead(head);
+            roll->setVisible(false);
+            const Drawn fresh(h);
+            same = same && kept == fresh && kept.vertices.size() > 100;
+            h.root()->removeChild(anew);
+            roll->setVisible(true);
+        }
+        h.root()->removeChild(roll);
+        h.frame();
+    }
+    check(same, "a piano roll of many notes draws after edits what a new one with its notes does");
+    check(sameNote && pressed > 10, "a press on a piano roll of many notes finds the topmost note");
+}
+
+// ── Folds ────────────────────────────────────────────────────────────
+
+struct RowsEditor : CodeEditor
+{
+    using CodeEditor::logicalToVisualRow;
+};
+
+void testFolds()
+{
+    Harness h(900, 600);
+    RowsEditor* e = h.root()->createChild<RowsEditor>();
+    e->setRect({ 0, 0, 900, 600 });
+    // The lines shown between two after a fold at the first of them
+    const auto hidden = [&](const char* file, const char* text, int line)
+    {
+        e->setHighlighterForFile(file);
+        e->setText(text);
+        h.frames(2);
+        const int rows = e->logicalToVisualRow(e->lineCount() - 1);
+        e->foldAt(line);
+        h.frames(2);
+        const int now = e->logicalToVisualRow(e->lineCount() - 1);
+        e->unfoldAt(line);
+        h.frames(2);
+        return rows - now;
+    };
+    const char* python = "def a(x): # one\n    if x:\n        return 1\n\n# note\n    return 2\n\n\ndef b():\n    pass\nend = 1";
+    check(hidden("a.py", python, 0) == 5, "a Python function folds to its last line, not to the end of the file");
+    check(hidden("a.py", python, 1) == 1, "a Python block folds to where its indentation ends");
+    check(hidden("a.py", python, 8) == 1, "the next Python function folds alone");
+    const char* lua = "function a(x)\n  if x then\n    return 1\n  elseif y then\n    return 2\n  end\nend\nlocal z = 1";
+    check(hidden("a.lua", lua, 0) == 6 && hidden("a.lua", lua, 1) == 4, "Lua folds a block to its own end");
+    const char* blitz = "Function A()\nIf x Then Print 1\nIf y\nPrint 2\nElse If z\nPrint 3\nEnd If\nEnd Function\nPrint 4";
+    check(hidden("a.bb", blitz, 0) == 7 && hidden("a.bb", blitz, 2) == 4, "Blitz folds a block to its own End");
+
+    // Typing in the middle keeps the folds of a file read anew
+    e->setHighlighterForFile("a.py");
+    e->setText(python);
+    h.frames(2);
+    e->insertTextAt({ 2, 16 }, "\n        y = 3");
+    h.frames(2);
+    e->foldAt(1);
+    h.frames(2);
+    check(e->isFolded(1) && e->logicalToVisualRow(4) - e->logicalToVisualRow(1) == 1, "a line added to a Python block is in its fold");
+    h.root()->removeChild(e);
+    h.frame();
 }
 
 // ── Hit test ─────────────────────────────────────────────────────────
@@ -527,6 +703,8 @@ int main()
     testColours(false);
     testColours(true);
     testCodeTyping();
+    testManyNotes();
+    testFolds();
     testHit();
     testNodes();
     testLabel();
