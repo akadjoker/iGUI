@@ -419,6 +419,9 @@ bool CodeEditor::completionContextAtCursor(CompletionContext& out) const
         size_t r = start - 1;
         while (r > 0 && (identChar(text[r - 1]) || text[r - 1] == '.')) --r;
         out.receiver = String(text.c_str() + r, start - 1 - r);
+        // After a call, an index or a text ("f().", "a[0].", "\"x\".") there is no name: the receiver is that character,
+        // and a service that can type the expression reads it from the line.
+        if (out.receiver.empty() && r > 0 && strchr(")]\"!?", text[r - 1])) out.receiver.push_back(text[r - 1]);
         if (out.receiver.empty()) return false;
     }
     return true;
@@ -1630,9 +1633,9 @@ void CodeEditor::paintDiagnostics(PaintContext& ctx, const Rect& abs)
     const float lh = lineHeight();
     if (lh <= 0.0f) return;
     const int first = lineAtVisualRow(imax(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int lc = lineCount();
     int last = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
-    if (last < 0) last = lc - 1; // the end of the text is in view
+    const int lc = lineCount();
+    if (last < 0) last = lc - 1; // the text ends before the bottom of the view
     const float textX = abs.x + gutterW_ + t.textEditPadding - scrollX_;
     // The gutter icons, the most severe of each line, drawn after the text clip.
     struct Icon
@@ -1715,7 +1718,11 @@ void CodeEditor::paintDiagnostics(PaintContext& ctx, const Rect& abs)
 // Marks on the scroll bar (and the minimap's edge): one per pixel row, the most severe.
 void CodeEditor::paintDiagnosticMarks(PaintContext& ctx, const Rect& abs)
 {
-    if (diagnostics_.empty()) return;
+    if (diagnostics_.empty())
+    {
+        diagMarks_.clear(); // the minimap paints them too
+        return;
+    }
     const float h = abs.h;
     if (diagMarksStale_ || diagMarksHeight_ != h || diagMarksCount_ != lineCount())
     {
@@ -2197,6 +2204,9 @@ bool CodeEditor::autoPairInput(KeyEvent& e)
     pair.text[2] = '\0';
     handleTextInput(pair);
     setCursorPos(cursor_.line, cursor_.col - 1);
+    // A pair inside another: the closers after it moved by both characters.
+    for (TextPos& p: autoClosed_)
+        if (p.line == cursor_.line && p.col >= cursor_.col - 1) p.col += 2;
     autoClosed_.push_back(cursor_);
     if (autoClosed_.size() > 16) autoClosed_.erase(autoClosed_.begin());
     e.consumed = true;

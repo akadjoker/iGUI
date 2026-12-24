@@ -686,6 +686,7 @@ void App::run()
 void App::frameThunk(PlatformWindow*, void* user)
 {
     App *app = static_cast<App *>(user);
+    app->mainCloses();
     app->frameWindow(app->main_, true);
     app->updateStats();
 }
@@ -709,9 +710,17 @@ static double noDrawFps()
     return fps;
 }
 
+bool App::mainCloses()
+{
+    if (!main_->closeRequested()) return false;
+    if (!closeFilter_ || closeFilter_()) return true;
+    window_set_should_close(main_->platform, false);
+    return false;
+}
+
 bool App::pump(bool skipBlocked)
 {
-    if (!main_ || main_->closeRequested() || main_->closing)
+    if (!main_ || main_->closing || mainCloses())
         return false;
     // Windows may be opened or closed by widget handlers during the frame:
     // go by index, and destroy only afterwards.
@@ -814,7 +823,7 @@ bool App::pump(bool skipBlocked)
     if (!current_)
         makeCurrent(main_);
     updateStats();
-    return !main_->closeRequested();
+    return !mainCloses();
 }
 
 float App::scaleOf(PlatformWindow *pw) const

@@ -110,6 +110,34 @@ void testPython()
     (void)parentOf;
 }
 
+void testPythonValues()
+{
+    const char* source =
+        "speed: float = 2.0\n"
+        "names = [\n"
+        "    one,\n"
+        "]\n"
+        "speed = 3\n"
+        "class Player:\n"
+        "    lives = 3\n"
+        "    name: str\n"
+        "    def hit(self):\n"
+        "        left = self.lives == 1\n"
+        "        self.lives = 2\n"
+        "if speed == 3:\n"
+        "    inside = 1\n"
+        "else:\n"
+        "    pass\n";
+    const ct::Vector<Symbol> symbols = ig::syntax::scanSymbols(ig::String(source), SymbolSyntax::Indent);
+    const Symbol* player = find(symbols, "Player", SymbolKind::Class);
+    const Symbol* lives = find(symbols, "lives", SymbolKind::Variable);
+    const Symbol* name = find(symbols, "name", SymbolKind::Variable);
+    const Symbol* speed = find(symbols, "speed", SymbolKind::Variable);
+    check(speed && speed->parent == -1 && speed->line == 0 && has(symbols, "names"), "python: what the file gives a value, where it is first");
+    check(lives && lives->parent == indexOf(symbols, player) && lives->line == 6 && name && name->parent == lives->parent, "python: the fields of a class body");
+    check(symbols.size() == 6 && !has(symbols, "left") && !has(symbols, "else") && !has(symbols, "inside"), "python: once each, and no locals");
+}
+
 void testCpp()
 {
     const char* source =
@@ -385,6 +413,7 @@ void testHighlightersPickTheScan()
 int main()
 {
     testPython();
+    testPythonValues();
     testCpp();
     testJava(SymbolSyntax::Braces);
     testJava(SymbolSyntax::Java);
