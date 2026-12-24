@@ -1081,31 +1081,56 @@ float TextEdit::colToX(PaintContext& ctx, int line, int col) const
     return ctx.font.GetTextWidth(sub.c_str());
 }
 
-int TextEdit::xToCol(PaintContext& ctx, int line, float x) const
+namespace
 {
-    if (line < 0 || line >= static_cast<int>(lines_.size())) return 0;
-    int len = lineColCount(line);
-    float cx = 0;
+
+// The column under x in the columns [startCol, endCol) of a line: one walk along its bytes, with width(glyph) the advance of each.
+template<typename Width>
+int columnAt(const String& text, int startCol, int endCol, int tabSize, float x, Width width)
+{
+    const char* p = text.c_str();
+    const char* const end = p + text.size();
     int visCol = 0;
-    for (int i = 0; i < len; ++i)
+    for (int k = 0; k < startCol && p < end; ++k)
     {
-        String ch = utf8Substr(lines_[line], i, i + 1);
+        if (*p == '\t') visCol += tabSize - (visCol % tabSize);
+        else
+            visCol++;
+        p += utf8CharLen(p);
+    }
+    float cx = 0;
+    for (int col = startCol; col < endCol; ++col)
+    {
         float cw;
-        if (ch[0] == '\t')
+        if (p < end && *p == '\t')
         {
-            int spaces = tabSize_ - (visCol % tabSize_);
-            cw = spaces * ctx.font.GetTextWidth(" ");
+            const int spaces = tabSize - (visCol % tabSize);
+            cw = spaces * width(" ");
             visCol += spaces;
+            ++p;
         }
         else
         {
-            cw = ctx.font.GetTextWidth(ch.c_str());
+            char glyph[8];
+            const int n = p < end ? utf8CharLen(p) : 0;
+            for (int k = 0; k < n; ++k) glyph[k] = p[k];
+            glyph[n] = '\0';
+            cw = width(glyph);
             visCol++;
+            p += n;
         }
-        if (x < cx + cw * 0.5f) return i;
+        if (x < cx + cw * 0.5f) return col;
         cx += cw;
     }
-    return len;
+    return endCol;
+}
+
+} // namespace
+
+int TextEdit::xToCol(PaintContext& ctx, int line, float x) const
+{
+    if (line < 0 || line >= static_cast<int>(lines_.size())) return 0;
+    return columnAt(lines_[line], 0, lineColCount(line), tabSize_, x, [&](const char* glyph) { return ctx.font.GetTextWidth(glyph); });
 }
 
 TextEdit::TextPos TextEdit::hitTestMouse(float localX, float localY) const
@@ -1127,35 +1152,7 @@ TextEdit::TextPos TextEdit::hitTestMouse(float localX, float localY) const
     int startCol = rows[rowIdx].startCol;
     int endCol = rows[rowIdx].endCol;
     float textX = localX - gutterW_ + scrollX_ - Theme::instance().textEditPadding;
-    float cx = 0;
-    int visCol = 0;
-    // Compute visual col of startCol
-    for (int k = 0; k < startCol; k++)
-    {
-        String ch = utf8Substr(lines_[line], k, k + 1);
-        if (ch[0] == '\t') visCol += tabSize_ - (visCol % tabSize_);
-        else
-            visCol++;
-    }
-    for (int i = 0; i < endCol - startCol; ++i)
-    {
-        String ch = utf8Substr(lines_[line], startCol + i, startCol + i + 1);
-        float cw;
-        if (ch[0] == '\t')
-        {
-            int spaces = tabSize_ - (visCol % tabSize_);
-            cw = spaces * wa.textWidth(" ", overrideFont_, fontScale_);
-            visCol += spaces;
-        }
-        else
-        {
-            cw = wa.textWidth(ch.c_str(), overrideFont_, fontScale_);
-            visCol++;
-        }
-        if (textX < cx + cw * 0.5f) return { line, startCol + i };
-        cx += cw;
-    }
-    return { line, endCol };
+    return { line, columnAt(lines_[line], startCol, endCol, tabSize_, textX, [&](const char* glyph) { return wa.textWidth(glyph, overrideFont_, fontScale_); }) };
 }
 
 TextEdit::TextPos TextEdit::hitTest(PaintContext& ctx, float localX, float localY) const
@@ -1175,34 +1172,7 @@ TextEdit::TextPos TextEdit::hitTest(PaintContext& ctx, float localX, float local
     int startCol = rows[rowIdx].startCol;
     int endCol = rows[rowIdx].endCol;
     float textX = localX - gutterW_ + scrollX_ - Theme::instance().textEditPadding;
-    float cx = 0;
-    int visCol = 0;
-    for (int k = 0; k < startCol; k++)
-    {
-        String ch = utf8Substr(lines_[line], k, k + 1);
-        if (ch[0] == '\t') visCol += tabSize_ - (visCol % tabSize_);
-        else
-            visCol++;
-    }
-    for (int i = 0; i < endCol - startCol; ++i)
-    {
-        String ch = utf8Substr(lines_[line], startCol + i, startCol + i + 1);
-        float cw;
-        if (ch[0] == '\t')
-        {
-            int spaces = tabSize_ - (visCol % tabSize_);
-            cw = spaces * ctx.font.GetTextWidth(" ");
-            visCol += spaces;
-        }
-        else
-        {
-            cw = ctx.font.GetTextWidth(ch.c_str());
-            visCol++;
-        }
-        if (textX < cx + cw * 0.5f) return { line, startCol + i };
-        cx += cw;
-    }
-    return { line, endCol };
+    return { line, columnAt(lines_[line], startCol, endCol, tabSize_, textX, [&](const char* glyph) { return ctx.font.GetTextWidth(glyph); }) };
 }
 
 void TextEdit::deleteSelection()
@@ -1376,7 +1346,12 @@ float TextEdit::computeLineHeight(const ig::retained::Font& font) const
 TextEdit::WrapLine TextEdit::measureLine(PaintContext& ctx, const String& line, float textW) const
 {
     WrapLine out;
-    out.width = ctx.font.GetTextWidth(expandTabs(line).c_str());
+    out.width = line.find('\t') == String::npos ? ctx.font.GetTextWidth(line.c_str()) : ctx.font.GetTextWidth(expandTabs(line).c_str());
+    if (!wordWrap_ || textW <= 0)
+    {
+        out.rows.push_back({ 0, static_cast<int>(utf8Length(line)) });
+        return out;
+    }
 
     ct::Vector<float> widths;
     ct::Vector<bool> spaces;
@@ -1391,7 +1366,7 @@ TextEdit::WrapLine TextEdit::measureLine(PaintContext& ctx, const String& line, 
         b += static_cast<size_t>(n);
     }
     const int len = static_cast<int>(widths.size());
-    if (len == 0 || !wordWrap_ || textW <= 0)
+    if (len == 0)
     {
         out.rows.push_back({ 0, len });
         return out;
