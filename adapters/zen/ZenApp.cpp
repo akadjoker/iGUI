@@ -376,6 +376,7 @@ bool App::create(const Config &config)
     main_->platform = pw;
     main_->adopted = external;
     main_->background = config.background;
+    main_->resizable_ = config.placement.resizable;
     windows_.push_back(main_);
     current_ = main_;
 
@@ -523,10 +524,93 @@ App::Window *App::openWindow(const WindowDesc &desc)
     w->dialog = desc.dialog;
     w->modal = desc.dialog && desc.modal;
     w->background = desc.background;
+    w->resizable_ = desc.placement.resizable;
     windows_.push_back(w);
     makeCurrent(w);
     applyPlacement(w, desc.placement);
     return w;
+}
+
+bool App::setTitleBar(rt::TitleBar *bar, Window *w)
+{
+    if (!w)
+        w = main_;
+    if (!w || !w->platform || w->adopted)
+        return false;
+    if (w->titleBar_ == bar)
+        return true;
+    if (w->titleBar_)
+    {
+        w->titleBar_->destroyed.disconnect(w->titleSlots_[0]);
+        w->titleBar_->minimizeClicked.disconnect(w->titleSlots_[1]);
+        w->titleBar_->maximizeClicked.disconnect(w->titleSlots_[2]);
+        w->titleBar_->closeClicked.disconnect(w->titleSlots_[3]);
+    }
+    if (!bar)
+    {
+        dropTitleBar(w);
+        return true;
+    }
+    w->titleBar_ = bar;
+    PlatformWindow *pw = w->platform;
+    w->titleSlots_[0] = bar->destroyed.connect([this, w] { dropTitleBar(w); });
+    w->titleSlots_[1] = bar->minimizeClicked.connect([pw] { window_minimize(pw); });
+    w->titleSlots_[2] = bar->maximizeClicked.connect([pw] {
+        if (window_is_maximized(pw))
+            window_restore(pw);
+        else
+            window_maximize(pw);
+    });
+    w->titleSlots_[3] = bar->closeClicked.connect([pw] { window_set_should_close(pw, true); });
+    window_set_decorated(pw, false);
+    window_set_hit_test(pw, &App::titleHit, this);
+    return true;
+}
+
+void App::dropTitleBar(Window *w)
+{
+    w->titleBar_ = nullptr;
+    if (!w->platform)
+        return;
+    window_set_hit_test(w->platform, nullptr, nullptr);
+    if (!w->closing && !w->closeRequested())
+        window_set_decorated(w->platform, true);
+}
+
+HitTestResult App::titleHit(PlatformWindow *pw, int x, int y, void *user)
+{
+    App *app = static_cast<App *>(user);
+    Window *w = nullptr;
+    for (Window *each : app->windows_)
+        if (each->platform == pw)
+            w = each;
+    if (!w || !w->titleBar_ || w->closing)
+        return HIT_NORMAL;
+
+    if (w->resizable_ && !window_is_maximized(pw) && window_get_mode(pw) == WINDOW_WINDOWED)
+    {
+        const int edge = 5, corner = 12;
+        int width = 0, height = 0;
+        window_get_size(pw, &width, &height);
+        const bool left = x < edge, right = x >= width - edge, top = y < edge, bottom = y >= height - edge;
+        if (left || right || top || bottom)
+        {
+            const bool nearLeft = x < corner, nearRight = x >= width - corner, nearTop = y < corner, nearBottom = y >= height - corner;
+            if (nearTop && nearLeft) return HIT_RESIZE_TOPLEFT;
+            if (nearTop && nearRight) return HIT_RESIZE_TOPRIGHT;
+            if (nearBottom && nearLeft) return HIT_RESIZE_BOTTOMLEFT;
+            if (nearBottom && nearRight) return HIT_RESIZE_BOTTOMRIGHT;
+            return left ? HIT_RESIZE_LEFT : right ? HIT_RESIZE_RIGHT : top ? HIT_RESIZE_TOP : HIT_RESIZE_BOTTOM;
+        }
+    }
+
+    // The platform reads the events of all the windows together: the widgets of this one may not be the current ones.
+    Window *before = app->current_;
+    app->makeCurrent(w);
+    const float k = app->accelerated() && w->scale > 0 ? w->scale : 1.0f;
+    const bool drag = w->titleBar_->isDragArea(static_cast<float>(x) / k, static_cast<float>(y) / k);
+    app->makeCurrent(before);
+    return drag ? HIT_DRAG : HIT_NORMAL;
 }
 
 void App::closeWindow(Window *w)
@@ -1010,6 +1094,11 @@ bool App::frameWindow(Window *w, bool driven)
     window_get_size(pw, &sw, &sh);
     int mx = 0, my = 0;
     mouse_position(pw, &mx, &my);
+    if (w->titleBar_)
+    {
+        w->titleBar_->setMaximized(window_is_maximized(pw));
+        w->titleBar_->setActive(window_is_focused(pw));
+    }
     // The UI works in units `scale` times bigger than the window's own: the
     // rasteriser stretches the draw data to the framebuffer.
     const float k = accelerated() && w->scale > 0 ? w->scale : 1.0f;

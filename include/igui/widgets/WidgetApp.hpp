@@ -756,6 +756,11 @@ public:
     /// @brief Put second immediately after first in this surface's tab order.
     /// Chains can be set in any order. If either endpoint is hidden, Tab skips it.
     bool setTabOrder(Widget* first, Widget* second);
+    /// @brief The widget a press at this point of the window goes to (menus and floating windows first), nullptr if none.
+    Widget* widgetAt(float x, float y)
+    {
+        return topWidgetAt(x, y);
+    }
     /// @brief Get the currently focused widget.
     Widget* focused() const
     {

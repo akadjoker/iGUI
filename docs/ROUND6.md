@@ -148,7 +148,7 @@ clique: um ecra sem entrada nao os abre), por isso a barra do TextEdit de 12 par
 cada arvore (`te_shot.cpp`: um TextEdit de 60 linhas e um ListBox de 40, a 520x220): entre a 1529d73 e a ponta diferem **437 pixeis, todos no TextEdit** (76 no polegar
 vertical, que passa de 12 para 8 pixeis de largura, colunas 238 a 241, e 361 no horizontal, 43 a 131 por 148 a 158, que fica 4 pixeis mais baixo); a 8dfffbc e a
 ponta sao iguais (0), e o ListBox, ao lado, nao muda. Retratos: `scratchpad/ig6/shots/zv/te_compare_zoom.png` (esquerda 1529d73, direita a ponta, ampliado
-3x), `tip_media_1440x860.png`, `tip_start_1000x600.png`. Nao se correu o ZenDAW (outro agente trabalha nele).
+3x), `tip_media_1440x860.png`, `tip_start_1000x600.png`. Nao se correu o ZenDAW (esta a ser alterado).
 
 ## 8. `-fsanitize=float-cast-overflow`
 
@@ -179,7 +179,7 @@ ConsoleWidget.cpp 7 e 7, TreePropertyColorWidgets.cpp 129 e 129, FileDialog.cpp 
 **Bancada** (`igui_retained_bench`, 140 linhas: as 136 de antes mais quatro): 8dfffbc (copia em worktree, `scratchpad/ig6/base`) contra a ponta, o MESMO
 `bench/retained/RetainedBench.cpp` dos dois lados (com as quatro linhas novas do PianoRoll; conferido: `diff` vazio), construcoes iguais (Release, so o banco, as
 mesmas opcoes do CMake, `-ffile-prefix-map`), os quatro binarios dao o mesmo `--hash`, fixo ao CPU 10, corridas alternadas, minimo por linha. A maquina esteve ocupada por
-outro agente durante a medicao (cocoshape, zendaw e um `limit_scale` no CPU 11, o irmao do 10: o script que espera por silencio desistiu aos 50 s), por isso a variacao entre
+outros programas durante a medicao (cocoshape, zendaw e um `limit_scale` no CPU 11, o irmao do 10: o script que espera por silencio desistiu aos 50 s), por isso a variacao entre
 corridas e grande (10 a 70%) e so contam os minimos de varias.
 
 O que se mediu e o que se le (as tabelas completas estao em `scratchpad/ig6/bench/runs`, `cmp.py`, `cmp2.py` e `cmpg.py`):
@@ -194,7 +194,7 @@ O que se mediu e o que se le (as tabelas completas estao em `scratchpad/ig6/benc
   +31,4% (o desenho denso alocava a tabela de celulas mesmo com poucas notas a vista: agora escolhe primeiro as notas que chegam a parte visivel; focada, 8dfffbc contra ponta, 10 corridas alternadas:
   308,8 e 328,6 us plain (+6,4%), alinhado 0,0%) e `chart/hist_100k_rebin` +40,5% (a primeira versao do balde com um `if` de dados; agora dois seleccionadores sem ramo: -3,0% plain, -1,8% alinhado,
   focada). Todas as outras linhas dentro de 3%.
-- **Ponta final** (as duas correcoes feitas): a maquina estava ocupada por outro agente (cocoshape, zendaw e um `limit_scale` no CPU 11, o irmao do 10; nos CPUs todos 86 a 99% de uso quando se
+- **Ponta final** (as duas correcoes feitas): a maquina estava ocupada por outros programas (cocoshape, zendaw e um `limit_scale` no CPU 11, o irmao do 10; nos CPUs todos 86 a 99% de uso quando se
   mediu), a variacao entre corridas de uma linha foi de 10 a 100% e o script que espera por silencio desistiu aos 50 s. Passagem completa, minimos de 16 corridas por lado: a ponta sai +5% a +14% mais lenta
   em quase todas as linhas, e no alinhado (6 corridas por lado) -4% a -10% mais rapida nas mesmas linhas, incluindo linhas em que as instrucoes sao as mesmas (a frame ociosa do editor): e o ruido
   (quem apanhou a corrida quieta), nao o codigo. As corridas focadas, alternando as duas construcoes de segundos em segundos (10 pares plain e 6 alinhados por grupo de linhas), onde o ruido cai: a frame

@@ -364,6 +364,36 @@ String PaintContext::fitText(const String& text, float room, float width)
     return probe;
 }
 
+String PaintContext::fitTextMiddle(const String& text, float room)
+{
+    if (text.empty() || font.GetTextWidth(text.c_str()) <= room) return text;
+    const size_t n = text.size();
+    const auto inside = [&text](size_t i) { return (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80; };
+    String shown;
+    shown.reserve(n + 3);
+    const auto keep = [&](size_t kept)
+    {
+        size_t head = kept * 2 / 5;
+        size_t tail = n - (kept - head);
+        while (head > 0 && inside(head)) --head;
+        while (tail < n && inside(tail)) ++tail;
+        shown.assign(text.data(), head);
+        shown.append("...", 3);
+        shown.append(text.data() + tail, n - tail);
+    };
+    size_t lo = 0, hi = n - 1;
+    while (lo < hi)
+    {
+        const size_t mid = lo + (hi - lo + 1) / 2;
+        keep(mid);
+        if (font.GetTextWidth(shown.c_str()) <= room) lo = mid;
+        else
+            hi = mid - 1;
+    }
+    keep(lo);
+    return shown;
+}
+
 void PaintContext::printWithin(const Rect& bounds, const String& text, float x, float width, float y, float ascender)
 {
     const bool overflows = x < bounds.x - 0.5f || x + width > bounds.x + bounds.w + 0.5f;
@@ -649,10 +679,18 @@ namespace retained
 {
 namespace
 {
+struct ImageIconSize
+{
+    float pixels = 0.0f;
+    TextureHandle texture;
+    Rect uv;
+};
+
 struct ImageIcon
 {
     TextureHandle texture;
     Rect uv;
+    ct::Vector<ImageIconSize> sizes;
 };
 
 ct::Vector<ImageIcon>& imageIcons()
@@ -664,7 +702,7 @@ ct::Vector<ImageIcon>& imageIcons()
 
 IconId registerImageIcon(TextureHandle texture, const Rect& uv)
 {
-    imageIcons().push_back(ImageIcon{ texture, uv });
+    imageIcons().push_back(ImageIcon{ texture, uv, {} });
     return static_cast<IconId>(
             static_cast<int>(IconId::COUNT) + static_cast<int>(imageIcons().size()));
 }
@@ -675,6 +713,34 @@ bool imageIcon(IconId id, TextureHandle& texture, Rect& uv)
     if (index < 0 || index >= static_cast<int>(imageIcons().size())) return false;
     texture = imageIcons()[static_cast<size_t>(index)].texture;
     uv = imageIcons()[static_cast<size_t>(index)].uv;
+    return true;
+}
+
+void addImageIconSize(IconId id, float pixels, TextureHandle texture, const Rect& uv)
+{
+    const int index = static_cast<int>(id) - static_cast<int>(IconId::COUNT) - 1;
+    if (index < 0 || index >= static_cast<int>(imageIcons().size()) || !(pixels > 0.0f)) return;
+    imageIcons()[static_cast<size_t>(index)].sizes.push_back(ImageIconSize{ pixels, texture, uv });
+}
+
+bool imageIcon(IconId id, float pixels, TextureHandle& texture, Rect& uv, float& pictured)
+{
+    pictured = 0.0f;
+    if (!imageIcon(id, texture, uv)) return false;
+    const int index = static_cast<int>(id) - static_cast<int>(IconId::COUNT) - 1;
+    const ImageIconSize* best = nullptr;
+    for (const ImageIconSize& size: imageIcons()[static_cast<size_t>(index)].sizes)
+    {
+        const bool enough = size.pixels + 0.01f >= pixels;
+        const bool had = best && best->pixels + 0.01f >= pixels;
+        if (!best || (enough && (!had || size.pixels < best->pixels)) ||
+                (!enough && !had && size.pixels > best->pixels))
+            best = &size;
+    }
+    if (!best) return true;
+    texture = best->texture;
+    uv = best->uv;
+    pictured = best->pixels;
     return true;
 }
 
@@ -719,8 +785,15 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
 
     ig::retained::TextureHandle imageTexture;
     ig::retained::Rect imageUv;
-    if (ig::retained::imageIcon(id, imageTexture, imageUv))
+    const float pixelScale = buFont && buFont->pixelScale() > 0.0f ? buFont->pixelScale() : 1.0f;
+    float pictured = 0.0f;
+    if (ig::retained::imageIcon(id, size * pixelScale, imageTexture, imageUv, pictured))
     {
+        if (fabsf(pictured - size * pixelScale) < 0.01f)
+        {
+            bb.x = floorf(x * pixelScale + 0.5f) / pixelScale;
+            bb.y = floorf(y * pixelScale + 0.5f) / pixelScale;
+        }
         drawImage(imageTexture, bb, imageUv, tint);
         return;
     }
@@ -780,8 +853,48 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
 //  Widget — tree / geometry / paint
 // ═════════════════════════════════════════════════════════════════════════════
 
+struct Widget::DropHandler
+{
+    ct::Function<bool(const DragPayload&)> accepts;
+    ct::Function<void(const DragPayload&)> received;
+    int running = 0;
+    bool dead = false; // replaced, or its widget deleted, from inside one of the two
+    void drop()
+    {
+        dead = true;
+        if (running == 0) delete this;
+    }
+};
+
+void Widget::setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received)
+{
+    if (dropHandler_) dropHandler_->drop();
+    dropHandler_ = nullptr;
+    if (!accepts || !received) return;
+    dropHandler_ = new DropHandler();
+    dropHandler_->accepts = accepts;
+    dropHandler_->received = received;
+}
+
+bool Widget::dropHere(const DragPayload& p)
+{
+    if (DropHandler* h = dropHandler_)
+    {
+        ++h->running;
+        const bool taken = h->accepts(p);
+        if (taken && !h->dead) h->received(p);
+        const bool gone = --h->running == 0 && h->dead;
+        if (gone) delete h;
+        if (taken || gone) return true;
+    }
+    if (!acceptsDrop(p)) return false;
+    onDropReceive(p);
+    return true;
+}
+
 Widget::~Widget()
 {
+    if (dropHandler_) dropHandler_->drop();
     destroyed.emit();
     // Anything still holding a pointer into this widget - the hover/focus/press
     // pointers, the tooltip, a popup being painted - has to hear about it before
@@ -964,9 +1077,9 @@ void Widget::onMousePress(MouseEvent& e)
 
 void Widget::onMouseRelease(MouseEvent& e)
 {
-    if (!isEnabledInTree()) return;
     bool wasPressed = pressed_;
     pressed_ = false;
+    if (!isEnabledInTree()) return; // (disabled while it was held: up again, and nothing is told)
     const uint32_t deletions = WidgetApp::instance().deletions();
     released.emit(e.button);
     if (WidgetApp::instance().deletions() == deletions)
@@ -1105,7 +1218,7 @@ void BoxLayout::layout()
             }
         }
 
-        const Vec2f hint = child->sizeHint();
+        const Vec2f hint = child->layoutHint();
         float mainMargin = vert ? m.top + m.bottom : m.left + m.right;
         float crossMargin = vert ? m.left + m.right : m.top + m.bottom;
 
@@ -1259,7 +1372,7 @@ Widget::Vec2f BoxLayout::sizeHint() const
     for (const auto& child: children_)
     {
         if (!child->isVisible()) continue;
-        const Vec2f hint = child->sizeHint();
+        const Vec2f hint = child->layoutHint();
         const Edges& m = child->margins();
 
         if (dir_ == LayoutDir::Vertical)

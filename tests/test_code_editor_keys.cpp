@@ -361,6 +361,184 @@ void testFormat()
     check(c.line(1) == "\tif (x) {" && c.line(2) == "\t\treturn 1;", "an indent unit of 0 means tabs");
 }
 
+void testTypedEdits()
+{
+    Bench b("one two\n", "a.cs");
+    b.editor->setCursorPos(0, 0);
+    b.key(Key::End, false, true);
+    b.type("x");
+    check(b.line(0) == "x", "typing replaces the selection");
+    b.key(Key::Z, true);
+    check(b.line(0) == "one two", "undo brings the selection back");
+    b.key(Key::Y, true);
+    check(b.line(0) == "x", "redo types it again");
+    b.type("abc def");
+    b.key(Key::Z, true);
+    check(b.line(0) == "xabc ", "a word is one undo step");
+    b.key(Key::Z, true);
+    b.key(Key::Z, true);
+    check(b.line(0) == "x", "the space and the word before it are the next ones");
+
+    Bench u("a\xC3\xA3\xC3\xA9z needle needles\n", "a.cs");
+    u.editor->setCursorPos(0, 3);
+    u.key(Key::Backspace);
+    check(u.line(0) == "a\xC3\xA3z needle needles", "Backspace takes the whole character");
+    u.key(Key::Z, true);
+    check(u.line(0) == "a\xC3\xA3\xC3\xA9z needle needles", "undo puts all its bytes back");
+    u.key(Key::Delete);
+    u.key(Key::Z, true);
+    check(u.line(0) == "a\xC3\xA3\xC3\xA9z needle needles", "the same after Delete");
+    u.editor->setCursorPos(0, 0);
+    u.key(Key::F, true);
+    u.type("needle");
+    u.key(Key::Return);
+    check(u.editor->selectedText() == "needle", "a match after accented letters is selected exactly");
+    u.key(Key::Escape);
+
+    Bench t("class A\n{\n}\n", "a.cs");
+    t.editor->setCursorPos(1, 1);
+    t.key(Key::Return);
+    check(t.line(2) == "\t", "tabs unless an indent unit was set");
+    t.key(Key::Z, true);
+    t.editor->setIndentUnit(4);
+    t.key(Key::Return);
+    check(t.line(2) == "    " && t.cursorCol() == 4, "Return after a brace indents by the unit");
+    t.type("void F()");
+    t.key(Key::Return);
+    t.type("{");
+    check(t.line(3) == "    {}", "the brace is paired");
+    t.key(Key::Return);
+    check(t.line(3) == "    {" && t.line(4) == "        " && t.line(5) == "    }" && t.cursorLine() == 4 && t.cursorCol() == 8,
+          "Return between two braces opens the block");
+    t.key(Key::Tab);
+    check(t.line(4) == "            ", "Tab types the unit");
+    t.key(Key::Backspace);
+    check(t.line(4) == "        ", "Backspace in the indentation goes one level back");
+    t.key(Key::Z, true);
+    t.key(Key::Z, true);
+    t.key(Key::Z, true);
+    check(t.line(3) == "    {}" && t.line(4) == "}", "the opened block is one undo step");
+
+    Bench c("class A\n{\n    void F()\n    {\n        G();\n        \n", "a.cs");
+    c.editor->setIndentUnit(4);
+    c.editor->setCursorPos(5, 8);
+    c.type("}");
+    check(c.line(5) == "    }" && c.cursorCol() == 5, "a closing brace goes to its block's indentation");
+    c.key(Key::Z, true);
+    check(c.line(5) == "        ", "in one undo step");
+
+    Bench l("a\n  b\n\nc\n", "a.cs");
+    l.editor->setCursorPos(0, 0);
+    l.key(Key::Down, false, true);
+    l.key(Key::Down, false, true);
+    l.key(Key::Slash, true);
+    check(l.line(0) == "// a" && l.line(1) == "//   b" && l.line(2) == "" && l.line(3) == "c", "Ctrl+/ comments the selected lines");
+    l.key(Key::Slash, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "and uncomments them");
+    l.key(Key::Z, true);
+    l.key(Key::Z, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "both undo");
+    l.editor->setCursorPos(0, 0);
+    l.editor->moveLineDown();
+    check(l.line(0) == "  b" && l.line(1) == "a", "a line moves down");
+    l.key(Key::Z, true);
+    check(l.line(0) == "a" && l.line(1) == "  b", "undo moves it back");
+    l.editor->duplicateLine();
+    check(l.line(0) == "a" && l.line(1) == "a", "a line is duplicated");
+    l.key(Key::Z, true);
+    check(l.line(1) == "  b", "undo removes the copy");
+
+    Bench m("foo\nfoo\nfoo\n", "a.cs");
+    m.editor->setCursorPos(0, 0);
+    m.key(Key::D, true);
+    m.key(Key::D, true);
+    m.key(Key::D, true);
+    m.type("x");
+    m.type("y");
+    check(m.line(0) == "xy" && m.line(1) == "xy" && m.line(2) == "xy", "every cursor types over its selection");
+    m.key(Key::Backspace);
+    check(m.line(0) == "x" && m.line(2) == "x", "and erases");
+    m.key(Key::Z, true);
+    m.key(Key::Z, true);
+    m.key(Key::Z, true);
+    check(m.line(0) == "foo" && m.line(1) == "foo" && m.line(2) == "foo", "undo covers all the cursors");
+}
+
+// An edit made of several steps (what was there goes, the new text comes) tells of itself once, when the undo has it.
+void testOneSignalForAnEdit()
+{
+    Bench b("def f():\n    pass\n");
+    int changed = 0, undoable = 0;
+    b.editor->textChanged.connect([&]() { ++changed; undoable += b.editor->canUndo() ? 1 : 0; });
+    b.editor->setCursorPos(0, 8);
+    b.key(Key::Return);
+    check(changed == 1 && undoable == 1, "Return tells once");
+    changed = undoable = 0;
+    b.editor->replaceRange({ 0, 4 }, { 0, 5 }, "name");
+    check(changed == 1 && undoable == 1, "so does replacing a range");
+    check(b.line(0) == "def name():", "and the text is there");
+    changed = undoable = 0;
+    b.type("x");
+    check(changed == 1, "and typing");
+}
+
+// The outline and the words follow any edit, undo included, and are what a new editor finds in the same text.
+void testIndexesFollowEdits()
+{
+    const char* const pieces[] = { "class A {\n", "}\n", "int first;\n", "void run(int a) {\n", "x", "\n", "second third", "/*", "*/", "{", "\"", "" };
+    String text;
+    for (int k = 0; k < 900; ++k) text += pieces[k % 4];
+    Bench b(text.c_str(), "test.cs");
+    unsigned seed = 5;
+    const auto roll = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return static_cast<int>((seed >> 8) % static_cast<unsigned>(n)); };
+    int wrong = 0;
+    for (int k = 0; k < 150; ++k)
+    {
+        const int line = roll(b.editor->lineCount());
+        const int down = roll(8) == 0 ? roll(400) : roll(3);
+        if (roll(5) == 0) b.editor->undo();
+        else b.editor->replaceRange({ line, roll(6) }, { line + down, roll(6) }, pieces[roll(12)]);
+        ct::Vector<String> lines;
+        for (int l = 0; l < b.editor->lineCount(); ++l) lines.push_back(b.editor->lineAt(l));
+        const ct::Vector<ig::syntax::Symbol> whole = ig::syntax::scanSymbols(lines, ig::syntax::SymbolSyntax::CSharp);
+        const ct::Vector<ig::syntax::Symbol>& kept = b.editor->symbols();
+        bool same = whole.size() == kept.size();
+        for (size_t s = 0; same && s < whole.size(); ++s)
+            same = whole[s].name == kept[s].name && whole[s].line == kept[s].line && whole[s].endLine == kept[s].endLine && whole[s].parent == kept[s].parent;
+        CodeEditor fresh;
+        fresh.setText(b.editor->text());
+        const ct::Vector<String>&w = fresh.languageClient().words(), &v = b.editor->languageClient().words();
+        same = same && w.size() == v.size();
+        for (size_t s = 0; same && s < w.size(); ++s) same = w[s] == v[s];
+        wrong += same ? 0 : 1;
+    }
+    check(wrong == 0, "the outline and the words are those of the text");
+}
+
+void testUndoLimit()
+{
+    Bench b("one\n");
+    b.editor->setUndoLimit(20000);
+    for (int k = 0; k < 400; ++k) b.editor->replaceRange({ 0, 0 }, { 0, 0 }, "abcd ");
+    int steps = 0;
+    while (b.editor->canUndo())
+    {
+        b.editor->undo();
+        ++steps;
+    }
+    check(steps > 20 && steps < 200, "the oldest edits are gone");
+    check(b.line(0).size() == 3u + 5u * static_cast<size_t>(400 - steps), "and the ones left undo as before");
+    String big;
+    for (int k = 0; k < 50000; ++k) big += "x";
+    b.editor->replaceRange({ 0, 0 }, { 0, 0 }, big);
+    check(b.editor->canUndo(), "an edit over the limit can still be undone");
+    b.editor->clearUndoHistory();
+    b.editor->setUndoLimit(0);
+    for (int k = 0; k < 400; ++k) b.editor->replaceRange({ 0, 0 }, { 0, 0 }, "abcd ");
+    for (steps = 0; b.editor->canUndo(); ++steps) b.editor->undo();
+    check(steps == 400, "no limit, nothing goes");
+}
+
 } // namespace
 
 int main()
@@ -373,6 +551,10 @@ int main()
     testCursorsBookmarksDefinition();
     testSignatureHelp();
     testFormat();
+    testTypedEdits();
+    testOneSignalForAnEdit();
+    testIndexesFollowEdits();
+    testUndoLimit();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

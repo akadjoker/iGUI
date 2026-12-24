@@ -54,6 +54,24 @@ public:
         return placeholder_;
     }
 
+    /// @brief Keep the placeholder until something is typed, also with the focus (default false: it
+    ///        goes when the focus comes).
+    void setPlaceholderStays(bool stays)
+    {
+        placeholderStays_ = stays;
+        markDirty();
+    }
+    /// @brief An icon before the text, as the lens of a search field.
+    void setIcon(IconId icon)
+    {
+        icon_ = icon;
+        markDirty();
+    }
+    IconId icon() const
+    {
+        return icon_;
+    }
+
     /// @brief Set the input mode (Normal, Password, NumberOnly, ReadOnly).
     void setMode(Mode m)
     {
@@ -163,6 +181,9 @@ public:
 private:
     String text_;
     String placeholder_;
+    bool placeholderStays_ = false;
+    IconId icon_ = IconId::None;
+    float leftPad() const; // to the text: the padding, and the icon when there is one
     Mode mode_ = Mode::Normal;
 
     int cursor_ = 0;
@@ -556,6 +577,7 @@ protected:
     // textChanged, then cursorMoved; true (and no cursorMoved) when a handler of the first took the editor out of the tree
     // (WidgetApp::hasGone): the caller touches nothing of the editor after it
     bool notifyEdited();
+    bool holdNotify_ = false; // an edit made of several steps tells of itself once, at its end
     void splitLine();
     void mergeWithPrevLine();
     void mergeWithNextLine();
@@ -592,7 +614,82 @@ private:
     {
         int startCol, endCol;
     };
-    ct::Vector<ct::Vector<WrapRow>> wrapRows_;
+    // The visual rows of one line: the first is kept in place, because without wrapping (and in most lines with it) there is
+    // no other; only a line of several rows has a block of its own.
+    class WrapRows
+    {
+    public:
+        WrapRows() = default;
+        ~WrapRows()
+        {
+            clear();
+        }
+        WrapRows(const WrapRows& o)
+        {
+            for (uint32_t i = 0; i < o.count_; ++i) push_back(o[i]);
+        }
+        WrapRows(WrapRows&& o) noexcept
+        {
+            swap(o);
+        }
+        WrapRows& operator=(WrapRows o) noexcept
+        {
+            swap(o);
+            return *this;
+        }
+
+        size_t size() const
+        {
+            return count_;
+        }
+        const WrapRow& operator[](size_t i) const
+        {
+            return room_ ? many_[i] : one_;
+        }
+        void push_back(WrapRow row)
+        {
+            if (count_ == (room_ ? room_ : 1u)) grow();
+            (room_ ? many_[count_] : one_) = row;
+            ++count_;
+        }
+        void clear()
+        {
+            if (room_) delete[] many_;
+            room_ = count_ = 0;
+        }
+
+    private:
+        void grow()
+        {
+            const uint32_t room = count_ * 2;
+            WrapRow* rows = new WrapRow[room];
+            for (uint32_t i = 0; i < count_; ++i) rows[i] = (*this)[i];
+            if (room_) delete[] many_;
+            many_ = rows;
+            room_ = room;
+        }
+        void swap(WrapRows& o) noexcept
+        {
+            unsigned char bytes[sizeof(WrapRow)];
+            memcpy(bytes, &one_, sizeof bytes);
+            memcpy(static_cast<void*>(&one_), &o.one_, sizeof bytes);
+            memcpy(static_cast<void*>(&o.one_), bytes, sizeof bytes);
+            const uint32_t count = count_, room = room_;
+            count_ = o.count_;
+            room_ = o.room_;
+            o.count_ = count;
+            o.room_ = room;
+        }
+
+        union
+        {
+            WrapRow one_;             // room_ == 0
+            WrapRow* many_ = nullptr; // room_ rows, count_ of them in use
+        };
+        uint32_t count_ = 0;
+        uint32_t room_ = 0;
+    };
+    ct::Vector<WrapRows> wrapRows_;
     bool wrapDirty_ = true;
     float wrapWidth_ = 0;
     float maxContentW_ = 0;
@@ -618,7 +715,7 @@ private:
     // rebuild only measures the lines it has not seen.
     struct WrapLine
     {
-        ct::Vector<WrapRow> rows;
+        WrapRows rows;
         float width = 0;
     };
     struct WrapKey

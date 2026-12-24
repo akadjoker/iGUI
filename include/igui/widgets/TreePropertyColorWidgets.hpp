@@ -52,6 +52,17 @@ public:
     void setIconColor(const Color& color);
     /// @brief Go back to following the theme's iconColor.
     void clearIconColor();
+    /// @brief Colour of the label of the row. Alpha 0 (the default) follows the theme. The selected row keeps the selection text colour.
+    void setTextColor(const Color& color);
+    /// @brief Go back to the theme's textColor.
+    void clearTextColor()
+    {
+        setTextColor(Color(0, 0, 0, 0));
+    }
+    const Color& textColor() const
+    {
+        return textColor_;
+    }
     /// @brief The tint set with setIconColor (alpha 0: none, the theme's).
     const Color& iconColor() const
     {
@@ -172,6 +183,7 @@ private:
     String text_;
     String secondary_;
     Color iconColor_ = Color(0, 0, 0, 0); // alpha 0: the theme's iconColor
+    Color textColor_ = Color(0, 0, 0, 0); // alpha 0: the theme's textColor
     float textW_ = -1.0f;                 // the width of the text for the font textWFont_ (a FontStamp id), measured when a row needs to know; < 0: not yet
     uint32_t textWFont_ = 0;
     ct::Vector<Toggle> toggles_;
@@ -469,6 +481,9 @@ public:
     /// @brief How much a drag changes a number or vector row per pixel (0, the default, spreads the
     ///        whole range over the field). Shift drags ten times slower and Ctrl ten times faster.
     void setDragStep(int row, float perPixel);
+    /// @brief Make a vector row hold whole numbers: its components are drawn without decimals and a drag or a typed
+    ///        number is rounded to the nearest integer (a Vector2i).
+    void setIntegerVector(int row, bool integer);
     /// @brief Set the unit drawn after the number of a float or int row (addFloat and addInt take
     ///        it from the row name when that ends with the unit in brackets, "Length (m)").
     void setSuffix(int row, const String& suffix);
@@ -479,11 +494,23 @@ public:
     /// @brief Emitted when any property value changes.
     Signal<int> propertyChanged;
 
+    /// @brief Mark a row as changed from its default (a bar at the left edge, in the focus colour). Off by default.
+    void setRowMarked(int row, bool marked);
+    bool rowMarked(int row) const
+    {
+        return row >= 0 && row < (int) rows_.size() && rows_[row].marked;
+    }
+    /// @brief The row under a window-space y; -1 outside the rows.
+    int rowAt(float y) const;
+    /// @brief Window-space rectangle of a row; false when it is hidden (a collapsed section) or scrolled out of the grid.
+    bool rowRect(int row, Rect& out) const;
+
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseLeave() override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
@@ -552,6 +579,7 @@ public:
         float value[4] = { 0, 0, 0, 0 };
         int components = 2;
         float min = 0.f, max = 1.f;
+        bool integer = false;
         ct::Function<void(float, float)> onChange2;
         ct::Function<void(float, float, float)> onChange3;
         ct::Function<void(float, float, float, float)> onChange4;
@@ -579,6 +607,7 @@ public:
         String description;
         PropData data;
         float dragStep = 0.0f; // value per pixel when dragged; 0 = the range over the field width
+        bool marked = false;
     };
 
     // ── Typed accessors (convenience) ────────────────────────────────────

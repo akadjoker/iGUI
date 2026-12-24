@@ -1043,20 +1043,28 @@ void testRaster()
 //  50000 lines, and the heap of an idle frame
 // ═════════════════════════════════════════════════════════════════════════════
 
+// The processor time of this program: a busy machine does not count as a slow frame.
+double cpuNow()
+{
+    timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
+}
+
 // The worst frame of n, typing or scrolling.
 double worstFrame(Bench& b, int n, bool typing)
 {
     double worst = 0.0;
     for (int i = 0; i < n; ++i)
     {
-        const double t0 = now();
+        const double t0 = cpuNow();
         if (typing) b.type(i % 4 == 3 ? " " : "o");
         else
         {
             b.ed->scrollToLine(1000 + i * 937 % 40000);
             b.h.frame();
         }
-        const double dt = now() - t0;
+        const double dt = cpuNow() - t0;
         if (dt > worst) worst = dt;
     }
     return worst;

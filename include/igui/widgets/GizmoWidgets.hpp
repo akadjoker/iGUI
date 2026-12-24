@@ -170,6 +170,8 @@ private:
     bool dragging_ = false;
     float dragStartX_ = 0, dragStartY_ = 0;
     float dragStartAngle_ = 0;
+    float dragMovedX_ = 0, dragMovedY_ = 0; // what this drag has moved the gizmo so far
+    float dragTurn_ = 0;                    // and turned it (degrees, before the snap)
     float dragStartScaleX_ = 0, dragStartScaleY_ = 0;
 
     float snapTranslate_ = 0, snapRotate_ = 0, snapScale_ = 0;
@@ -352,6 +354,7 @@ private:
     GizmoAxis3D hoverAxis_ = GizmoAxis3D::None;
     bool dragging_ = false;
     float dragStartX_ = 0, dragStartY_ = 0;
+    float dragTurn_ = 0; // what this drag has turned the target so far (degrees, before the snap)
     Vec3f dragStartPos_;
     Vec3f dragStartRot_;
     Vec3f dragStartScale_;

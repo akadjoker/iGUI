@@ -260,6 +260,7 @@ private:
         ConnectPin
     };
     DragMode dragMode_ = DragMode::None;
+    void endDrag();
     float dragStartX_ = 0, dragStartY_ = 0;
     float panStartX_ = 0, panStartY_ = 0;
     int dragNode_ = -1;
@@ -298,8 +299,8 @@ private:
     NodeHit hitTest(float mx, float my) const;
 
     void paintGrid(PaintContext& ctx, const Rect& b);
-    void paintLinks(PaintContext& ctx);
-    void paintNodes(PaintContext& ctx);
+    void paintLinks(PaintContext& ctx, const Rect& view);
+    void paintNodes(PaintContext& ctx, const Rect& view);
     void paintDragLink(PaintContext& ctx);
 };
 

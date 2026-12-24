@@ -95,6 +95,7 @@ public:
     const ct::Vector<syntax::Symbol>& outline() const override { return ed.symbols(); }
     const char* fileName() const override { return ed.fileName_.c_str(); }
     void deliver(syntax::Reply& reply) override { ed.deliver(reply); }
+    using syntax::LanguageClient::linesChanged;
 };
 
 // The providers of the old setters first, then the words.
@@ -204,6 +205,12 @@ struct CodeEditor::BuiltinService : syntax::WordsLanguageService
         return true;
     }
 };
+
+void CodeEditor::tellIndexes(int line, int removed, int inserted)
+{
+    symbolIndex_.linesChanged(line, removed, inserted);
+    if (client_) client_->linesChanged(line, removed, inserted);
+}
 
 void CodeEditor::initLanguage()
 {
@@ -437,11 +444,20 @@ void CodeEditor::requestCompletion()
     startCompletion(true, "");
 }
 
+// Not in a string or a comment, where words are only words. The file names of #include "..." are the exception.
+bool CodeEditor::completesAt(int line, int col) const
+{
+    if (!inStringOrComment(line, col)) return true;
+    const String& text = lineAt(line);
+    const size_t first = text.find_first_not_of(" \t");
+    return first != String::npos && text[first] == '#';
+}
+
 void CodeEditor::startCompletion(bool requested, const char* trigger)
 {
     completionDueAt_ = -1.0;
     CompletionContext ctx;
-    if (!autocomplete_ || readOnly_ || !client_ || !completionContextAtCursor(ctx))
+    if (!autocomplete_ || readOnly_ || !client_ || !completionContextAtCursor(ctx) || !completesAt(ctx.line, ctx.wordStart))
     {
         closeCompletion();
         return;
@@ -874,8 +890,10 @@ void CodeEditor::paintCompletion(PaintContext& ctx, const Rect& abs)
             ctx.font.SetColor(selected ? t.selectionText : t.textDisabled);
             const float dw = ctx.font.GetTextWidth(item.detail.c_str());
             const float left = tx + ctx.font.GetTextWidth(item.text.c_str()) + 16.0f;
-            const float dx = fmaxf(left, x + width - dw - 8.0f - bar);
-            ctx.font.Print(item.detail.c_str(), dx, rowY + textOffset);
+            const float right = x + width - 8.0f - bar;
+            if (right - dw >= left) ctx.font.Print(item.detail.c_str(), right - dw, rowY + textOffset);
+            else if (right > left)
+                ctx.printElided({ left, rowY, right - left, lh }, item.detail, rowY + textOffset, ctx.font.GetAscender());
         }
     }
     if (bar > 0.0f)
@@ -2258,61 +2276,7 @@ bool CodeEditor::pasteOnCursors(const String& text)
     if (pieces.size() > 1 && pieces[pieces.size() - 1].empty()) pieces.pop_back();
     const int n = cursorCount();
     if (static_cast<int>(pieces.size()) != n && pieces.size() != 1) return false;
-    dropStaleExtraCursors();
-    struct Item
-    {
-        TextPos pos, anchor;
-        int idx;
-    };
-    ct::Vector<Item> all;
-    all.push_back({ cursor_, selAnchor_, -1 });
-    for (int i = 0; i < static_cast<int>(extraCursors_.size()); i++)
-        all.push_back({ extraCursors_[static_cast<size_t>(i)].pos, extraCursors_[static_cast<size_t>(i)].anchor, i });
-    // Pieces in document order, inserted bottom up.
-    ct::sort(all.begin(), all.end(), [](const Item& a, const Item& b)
-            {
-                const TextPos am = a.pos < a.anchor ? a.pos : a.anchor;
-                const TextPos bm = b.pos < b.anchor ? b.pos : b.anchor;
-                return am < bm;
-            });
-    for (int k = static_cast<int>(all.size()) - 1; k >= 0; --k)
-    {
-        Item& it = all[static_cast<size_t>(k)];
-        const String& piece = pieces.size() == 1 ? pieces[0] : pieces[static_cast<size_t>(k)];
-        cursor_ = it.pos;
-        selAnchor_ = it.anchor;
-        if (hasSelection()) deleteSelection();
-        const size_t byte = utf8ByteOffset(lines_[static_cast<size_t>(cursor_.line)], cursor_.col);
-        lines_[static_cast<size_t>(cursor_.line)].insert(byte, piece);
-        linesChanged(cursor_.line, 1, 1);
-        cursor_.col += utf8Length(piece);
-        selAnchor_ = cursor_;
-        it.pos = it.anchor = cursor_;
-        // The cursors after it on the same line move with it.
-        for (size_t j = static_cast<size_t>(k) + 1; j < all.size(); ++j)
-            if (all[j].pos.line == cursor_.line)
-            {
-                all[j].pos.col += utf8Length(piece);
-                all[j].anchor.col += utf8Length(piece);
-            }
-    }
-    for (const Item& it: all)
-    {
-        if (it.idx < 0)
-        {
-            cursor_ = it.pos;
-            selAnchor_ = it.anchor;
-        }
-        else
-        {
-            extraCursors_[static_cast<size_t>(it.idx)].pos = it.pos;
-            extraCursors_[static_cast<size_t>(it.idx)].anchor = it.anchor;
-        }
-    }
-    ensureCursorVisible();
-    markDirty();
-    textChanged.emit();
-    cursorMoved.emit(cursor_);
+    editAtCursors([&pieces](int index, CursorEdit& edit) { edit.text = pieces.size() == 1 ? pieces[0] : pieces[static_cast<size_t>(index)]; });
     return true;
 }
 

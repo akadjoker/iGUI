@@ -33,9 +33,9 @@
 //  Usage:
 //    auto* tl = parent->createChild<Timeline>();
 //    int t1 = tl->addTrack("Position");
-//    tl->addKeyframe(t1, 0.0f);
-//    tl->addClip(t1, 0.5f, 1.5f, "Walk");
-//    tl->onPlayheadChanged.connect([](float t) { ... });
+//    tl->addKeyframe(t1, 0.0);
+//    tl->addClip(t1, 0.5, 1.5, "Walk");
+//    tl->onPlayheadChanged.connect([](double t) { ... });
 // ═════════════════════════════════════════════════════════════════════════════
 
 namespace ig
@@ -51,7 +51,7 @@ enum class KeyShape
 
 struct TimelineKeyframe
 {
-    float time = 0;
+    double time = 0;
     bool selected = false;
     int user = -1; // the application's own id for the key; the widget only carries it
     String label;  // drawn beside the diamond (a marker's name)
@@ -60,8 +60,8 @@ struct TimelineKeyframe
 
 struct TimelineClip
 {
-    float start = 0;
-    float end = 1;
+    double start = 0;
+    double end = 1;
     String label;
     Color color = Color(80, 120, 180, 200);
     bool selected = false;
@@ -69,12 +69,12 @@ struct TimelineClip
     // The timeline only carries these; the application gives them meaning.
     int id = -1;        // unique in the timeline, set by addClip
     int media = -1;     // what the clip plays
-    float offset = 0;   // where in the media the clip starts (seconds)
+    double offset = 0;  // where in the media the clip starts (seconds)
     int transition = 0; // how it comes in over the clip before it, when they overlap on a track
                         // (the application's list)
-    float speed = 1; // how fast the media plays: it takes (length / speed) seconds on the timeline
+    double speed = 1; // how fast the media plays: it takes (length / speed) seconds on the timeline
                      // per second of media
-    float sourceLength = 0; // length of the media, 0 = unlimited (limits trimming)
+    double sourceLength = 0; // length of the media, 0 = unlimited (limits trimming)
     int link = -1;          // clips sharing a link are moved and trimmed together
     int user = -1;
     // What the application says about the clip's media, and the timeline shows: Ready draws the
@@ -127,7 +127,7 @@ struct TimelineClip
     // on the clip (the path of a scratch, for instance).
     struct TracePoint
     {
-        float time = 0;
+        double time = 0;
         float value = 0;
     };
     ct::Vector<TracePoint> trace;
@@ -138,8 +138,8 @@ struct TimelineClip
     // mixer's), with the bar above the line darkened. With editableFades a handle sits at the top
     // end of each line: dragging it asks for another length (onFadeChanged) and the application
     // gives back the length it kept (a crossfade can make it longer than asked).
-    float fadeIn = 0;
-    float fadeOut = 0;
+    double fadeIn = 0;
+    double fadeOut = 0;
     bool editableFades = false;
 };
 
@@ -156,8 +156,8 @@ struct TimelineSpan
     int id = -1;
     int trackA = 0;
     int trackB = 0;
-    float start = 0;
-    float end = 0;
+    double start = 0;
+    double end = 0;
     String label;
     String tooltip; // shown after a moment over the tab
     Color color = Color(255, 255, 255, 255);
@@ -172,15 +172,15 @@ struct TimelineSpan
 };
 
 /// @brief The candidate nearest to t when it lies within threshold of it (false when none does).
-bool findSnap(const ct::Vector<float>& candidates, float t, float threshold, float& out);
+bool findSnap(const ct::Vector<double>& candidates, double t, double threshold, double& out);
 /// @brief t moved to the nearest candidate within threshold, or t itself when none is that close.
-float snapTime(const ct::Vector<float>& candidates, float t, float threshold);
+double snapTime(const ct::Vector<double>& candidates, double t, double threshold);
 /// @brief t rounded to a whole frame at fps (t itself when fps is not positive).
-float snapFrame(float t, float fps);
+double snapFrame(double t, double fps);
 
-/// The times a Timeline holds, in seconds (the view, the playhead, the marked range): past this a float cannot tell
-/// one second from the next, and a time that far out only makes coordinates that overflow.
-constexpr float kTimelineMaxTime = 1.0e12f;
+/// The times of a Timeline are seconds in double: hours of sound to the sample, and the clock of a log (seconds since
+/// 1970) to the microsecond. Pixels stay float. Past this limit a double cannot tell a tenth of a millisecond.
+constexpr double kTimelineMaxTime = 1.0e12;
 
 /// A clip by its track and its index in the track.
 struct TimelineClipRef
@@ -254,9 +254,9 @@ public:
     /// Header buttons: M toggles mute, L toggles lock. Emitted with the track id and new state.
     Signal<int, bool> onTrackMuteChanged;
     Signal<int, bool> onTrackLockChanged;
-    Signal<int, int, float> onKeyframeMoved;
+    Signal<int, int, double> onKeyframeMoved;
     /// Emitted once when a dragged keyframe is released: track id, key index, start time, end time.
-    Signal<int, int, float, float> onKeyframeDropped;
+    Signal<int, int, double, double> onKeyframeDropped;
     Signal<int, int> onKeyframeAdded;
 
     /// @brief Add a named track with optional color.
@@ -301,18 +301,18 @@ public:
     }
 
     /// @brief Add a keyframe at a time position.
-    int addKeyframe(int trackId, float time);
+    int addKeyframe(int trackId, double time);
     /// @brief Remove a keyframe by index.
     void removeKeyframe(int trackId, int keyIdx);
 
     /// @brief Add a clip spanning a time range.
-    int addClip(int trackId, float start, float end, const String& label = "",
+    int addClip(int trackId, double start, double end, const String& label = "",
             const Color& color = Color(80, 120, 180, 200));
     /// @brief Remove a clip by index.
     void removeClip(int trackId, int clipIdx);
     /// @brief Cut a clip in two at time t. Returns the index of the second part (-1 if t is not
     /// inside).
-    int splitClip(int trackId, int clipIdx, float t);
+    int splitClip(int trackId, int clipIdx, double t);
     /// @brief The first selected clip. False when none is selected.
     bool selectedClip(int& trackId, int& clipIdx) const;
     /// @brief Every selected clip, track by track, in the order of the clips.
@@ -327,7 +327,7 @@ public:
     int selectedKeyCount() const;
     void clearSelection();
     /// @brief First clip on the track covering time t, or -1. Later clips win.
-    int clipAt(int trackId, float t) const;
+    int clipAt(int trackId, double t) const;
     /// @brief The mouse wheel scrolls the tracks up and down everywhere and Ctrl+wheel or
     /// Shift+wheel zooms the time
     ///        under the pointer (true), or the wheel zooms the time and only scrolls over the track
@@ -360,11 +360,11 @@ public:
     }
     /// @brief Extra times to snap to (the end of the sequence); the application refreshes them when
     /// they change.
-    void setSnapTargets(const ct::Vector<float>& targets)
+    void setSnapTargets(const ct::Vector<double>& targets)
     {
         snapTargets_ = targets;
     }
-    const ct::Vector<float>& snapTargets() const
+    const ct::Vector<double>& snapTargets() const
     {
         return snapTargets_;
     }
@@ -408,61 +408,47 @@ public:
     ///        trackId is -1; the tracks scroll so that the row is in view. False when the track is
     ///        not shown (unknown, or under a collapsed parent) or the time is outside the visible
     ///        range.
-    bool pointAt(int trackId, float time, float& x, float& y);
+    bool pointAt(int trackId, double time, float& x, float& y);
 
     /// @brief Set the playhead position in seconds (NaN keeps the old one, the infinities and the
     ///        enormous are clamped to +-kTimelineMaxTime).
-    void setPlayhead(float t)
-    {
-        playhead_ = Math::sane(t, playhead_, -kTimelineMaxTime, kTimelineMaxTime);
-        markDirty();
-    }
+    void setPlayhead(double t);
     /// @brief Get the playhead position in seconds.
-    float playhead() const
+    double playhead() const
     {
         return playhead_;
     }
 
     /// @brief Set the visible time range.
-    void setTimeRange(float start, float end);
+    void setTimeRange(double start, double end);
     /// @brief Get the visible start time.
-    float viewStart() const
+    double viewStart() const
     {
         return viewStart_;
     }
     /// @brief Get the visible end time.
-    float viewEnd() const
+    double viewEnd() const
     {
         return viewEnd_;
     }
 
     /// @brief Shade the range between two times (an in/out selection); out <= in hides it, and so does a
     ///        time that is not a number. The infinities and the enormous are clamped to +-kTimelineMaxTime.
-    void setMarkedRange(float in, float out)
-    {
-        if (Math::isNaN(in) || Math::isNaN(out))
-        {
-            clearMarkedRange();
-            return;
-        }
-        rangeIn_ = Math::sane(in, 0.0f, -kTimelineMaxTime, kTimelineMaxTime);
-        rangeOut_ = Math::sane(out, -1.0f, -kTimelineMaxTime, kTimelineMaxTime);
-        markDirty();
-    }
+    void setMarkedRange(double in, double out);
     void clearMarkedRange()
     {
-        rangeIn_ = 0.0f;
-        rangeOut_ = -1.0f;
+        rangeIn_ = 0.0;
+        rangeOut_ = -1.0;
         markDirty();
     }
 
     /// @brief Set the frame rate (fps) for tick marks.
-    void setFrameRate(float fps)
+    void setFrameRate(double fps)
     {
         fps_ = fps;
     }
     /// @brief Get the frame rate.
-    float frameRate() const
+    double frameRate() const
     {
         return fps_;
     }
@@ -475,7 +461,7 @@ public:
     ///        positive turns the bar ruler off, as clearBarRuler() does. Only the ruler changes: the
     ///        times of clips, keyframes and the playhead stay in seconds, and a tempo change is a new
     ///        call.
-    void setBarRuler(float bpm, int beatsPerBar = 4);
+    void setBarRuler(double bpm, int beatsPerBar = 4);
     /// @brief Back to the ruler in seconds or frames (the default).
     void clearBarRuler();
     /// @brief True while the ruler is in bars and beats.
@@ -483,7 +469,7 @@ public:
     {
         return barBeats_ > 0;
     }
-    float barRulerTempo() const
+    double barRulerTempo() const
     {
         return barTempo_;
     }
@@ -494,7 +480,7 @@ public:
 
     /// @brief Where the loudness of a clip's sound comes from, to draw its waveform: media, the
     /// part of the media (seconds), and the answer, 0 to 1 (or negative when it is not known yet).
-    void setPeakProvider(ct::Function<float(int, float, float)> provider)
+    void setPeakProvider(ct::Function<float(int, double, double)> provider)
     {
         peakProvider_ = std::move(provider);
         markDirty();
@@ -516,7 +502,7 @@ public:
     Signal<int, float, float, int> onSpanPressed;
     /// @brief A grip of a span is being dragged, on every step: its id, false for its start and
     /// true for its end, and the time under the pointer, snapped like the edge of a clip.
-    Signal<int, bool, float> onSpanEdgeDragged;
+    Signal<int, bool, double> onSpanEdgeDragged;
     /// @brief The drag of a grip ended: the id of the span. The drag holds the id and not the span: when the
     /// application sets the spans again while a grip is dragged (it usually does, at every step) the drag goes on,
     /// also when no span has that id any more, and it ends with this signal (clearTracks ends it without one, as
@@ -531,7 +517,7 @@ public:
     }
 
     /// @brief Emitted when the playhead moves.
-    Signal<float> onPlayheadChanged;
+    Signal<double> onPlayheadChanged;
     /// @brief Emitted when a keyframe is selected.
     Signal<int, int> onKeyframeSelected;
     /// @brief Emitted when a keyframe is double-clicked: track, key index.
@@ -547,16 +533,16 @@ public:
     /// @brief A fade handle of a clip was dragged (see TimelineClip::editableFades), on every step:
     /// track, clip index, false for the fade in and true for the fade out, the length asked for
     /// in seconds (0 to the length of the clip). The drag ends with onClipEdited.
-    Signal<int, int, bool, float> onFadeChanged;
+    Signal<int, int, bool, double> onFadeChanged;
     /// @brief The drag that moved or trimmed a clip ended. Track and clip index.
     Signal<int, int> onClipEdited;
     /// @brief In grab mode (setClipGrab), a press on a clip: track, clip index, the pointer's x in
     /// window pixels and the time under it.
-    Signal<int, int, float, float> onClipGrabbed;
+    Signal<int, int, float, double> onClipGrabbed;
     /// @brief The pointer moved during a grab: x in window pixels and the time under it.
-    Signal<float, float> onClipGrabMoved;
+    Signal<float, double> onClipGrabMoved;
     /// @brief The button of a grab went up: x and the time under it.
-    Signal<float, float> onClipGrabReleased;
+    Signal<float, double> onClipGrabReleased;
     /// @brief The track height was changed with Ctrl + mouse wheel.
     Signal<float> onTrackHeightChanged;
     /// @brief A clip was right-clicked (it is selected now): track, clip index and the screen position of the pointer.
@@ -568,7 +554,7 @@ public:
     Signal<int, int> onKeyPressed;
     /// @brief Something dragged from another widget was dropped: payload, track under it (-1 if
     /// none) and time.
-    Signal<const DragPayload&, int, float> onDrop;
+    Signal<const DragPayload&, int, double> onDrop;
 
     // ── Overrides ────────────────────────────────────────────────────────
     void layout() override;
@@ -585,14 +571,14 @@ private:
     ct::Vector<TimelineTrack> tracks_;
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's editor.tlBg
 
-    float playhead_ = 0;
-    float viewStart_ = 0;
-    float viewEnd_ = 5;
-    float fps_ = 30.0f;
-    float barTempo_ = 0.0f; // the ruler in bars and beats (setBarRuler): the tempo, and the beats of a bar; 0 beats: off
+    double playhead_ = 0;
+    double viewStart_ = 0;
+    double viewEnd_ = 5;
+    double fps_ = 30;
+    double barTempo_ = 0; // the ruler in bars and beats (setBarRuler): the tempo, and the beats of a bar; 0 beats: off
     int barBeats_ = 0;
-    float rangeIn_ = 0.0f;
-    float rangeOut_ = -1.0f;
+    double rangeIn_ = 0;
+    double rangeOut_ = -1;
 
     float kTrackH = 28;
     float kHeaderW = 160;
@@ -601,6 +587,9 @@ private:
     float verticalScroll_ = 0;
     bool wheelScrollsTracks_ = false;
     ScrollBar* vbar_ = nullptr;
+    mutable ct::Vector<int> firstChild_; // linkChildren: by track + 1 (0: the tracks with no parent), -1: none
+    mutable ct::Vector<int> nextSibling_;
+    void linkChildren() const;
     float maxVerticalScroll() const;
     void syncScrollBar();
     static constexpr float kRulerH = 24;
@@ -627,21 +616,21 @@ private:
     {
         int track = 0;
         int clip = 0;
-        float start = 0;
-        float end = 0;
+        double start = 0;
+        double end = 0;
     };
     DragMode dragMode_ = DragMode::None;
     float dragStartX_ = 0;
-    float panStartView_ = 0;
-    float panStartEnd_ = 0;
+    double panStartView_ = 0;
+    double panStartEnd_ = 0;
     int dragTrack_ = -1;
     int dragIndex_ = -1;
     int dragKey_ = -1;
-    float dragOrigTime_ = 0;
-    float dragOrigEnd_ = 0;
-    float dragOrigOffset_ = 0;
-    float dragOrigSpeed_ = 1;
-    float dragOrigFade_ = 0; // the fade a handle was grabbed at
+    double dragOrigTime_ = 0;
+    double dragOrigEnd_ = 0;
+    double dragOrigOffset_ = 0;
+    double dragOrigSpeed_ = 1;
+    double dragOrigFade_ = 0; // the fade a handle was grabbed at
     bool dragMoved_ = false;
     bool snapping_ = true;
     bool grabClips_ = false;
@@ -658,23 +647,23 @@ private:
     {
         int track = 0;
         int key = 0;
-        float time = 0;
+        double time = 0;
     };
     ct::Vector<KeyMember> keyGroup_; // the selected keyframes a drag moves together (more than one)
     bool collapseKeyOnRelease_ =
             false; // a click without a drag on a selected key keeps only that key
 
-    ct::Function<float(int, float, float)> peakProvider_;
+    ct::Function<float(int, double, double)> peakProvider_;
     ct::Function<String(int, int)> clipTooltip_;
-    ct::Vector<float> snapTargets_;
+    ct::Vector<double> snapTargets_;
     // A clip (track, clip) or a keyframe (keyTrack, key) being dragged is left out of the
     // candidates.
-    void snapCandidates(int track, int clip, int keyTrack, int key, ct::Vector<float>& out) const;
-    float snapLimit() const;
+    void snapCandidates(int track, int clip, int keyTrack, int key, ct::Vector<double>& out) const;
+    double snapLimit() const;
     float clipEdgeZone(float barWidth) const;
     bool overClipEdge(float mx, float my) const;
-    bool snapToEdges(float t, int track, int clip, int keyTrack, int key, float& out) const;
-    float snap(float t, int track, int clip, int keyTrack = -1, int key = -1) const;
+    bool snapToEdges(double t, int track, int clip, int keyTrack, int key, double& out) const;
+    double snap(double t, int track, int clip, int keyTrack = -1, int key = -1) const;
     bool clipAtPoint(float x, float y, int& track, int& clip) const;
     void updateClipTooltip(float x, float y);
     class LabelInput;
@@ -692,19 +681,20 @@ private:
     int fadeHandleAt(const TimelineClip& clip, float mx, float my, float clipY) const; // 0 none, 1 in, 2 out
 
     // ── Helpers ──────────────────────────────────────────────────────────
-    float timeToX(float t) const;
-    float xToTime(float x) const;
+    float timeToX(double t) const;
+    double xToTime(float x) const;
     // timeToX / xToTime for a rectangle already in hand (loops over many clips and keys).
     struct TimeMap
     {
-        float bx = 0, header = 0, edge = 0, width = 1, start = 0, range = 1;
-        float x(float t) const
+        float left = 0, width = 1; // where viewStart is, and the pixels of the view
+        double start = 0, range = 1;
+        float x(double t) const
         {
-            return bx + header + edge + (t - start) / range * width;
+            return static_cast<float>(left + (t - start) / range * width);
         }
-        float t(float px) const
+        double t(float px) const
         {
-            return start + (px - bx - header - edge) / width * range;
+            return start + static_cast<double>(px - left) / width * range;
         }
     };
     TimeMap timeMap(const Rect& b) const;

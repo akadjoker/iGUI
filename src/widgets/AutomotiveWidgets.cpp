@@ -1,4 +1,5 @@
 #include "AutomotiveWidgets.hpp"
+#include "FitClip.hpp"
 #include "pch.hpp"
 
 #ifndef M_PI
@@ -97,10 +98,13 @@ void RadialGauge::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 80.0f, 80.0f);
 
     float cx = abs.x + abs.w * 0.5f;
     float cy = abs.y + abs.h * 0.5f;
-    float radius = std::min(abs.w, abs.h) * 0.5f - 8.0f;
+    // room outside the arc for the ticks (2 pixels off it, 9 long), or for the glow
+    const float outside = showTicks_ && tickInterval_ > 0 ? arcWidth_ * 0.5f + 12.0f : 8.0f;
+    float radius = Math::max2(0.0f, Math::min2(abs.w, abs.h) * 0.5f - outside);
 
     float startRad = degToRad(startAngle_);
     float endRad = degToRad(startAngle_ + sweepAngle_);
@@ -187,7 +191,9 @@ void RadialGauge::paint(PaintContext& ctx)
     if (showTicks_ && tickInterval_ > 0)
     {
         float range = max_ - min_;
-        int numTicks = static_cast<int>(range / tickInterval_) + 1;
+        // (never more than a full turn can show, whatever the interval is)
+        const float steps = floorf(range / tickInterval_ + 0.001f);
+        int numTicks = steps >= 0.0f ? static_cast<int>(Math::min2(steps, 720.0f)) + 1 : 0;
         for (int i = 0; i < numTicks; ++i)
         {
             float tv = min_ + i * tickInterval_;
@@ -196,7 +202,7 @@ void RadialGauge::paint(PaintContext& ctx)
             float r0 = radius + arcWidth_ * 0.5f + 2;
             float r1 = r0 + 6;
             bool isMajor =
-                    (static_cast<int>(tv) % static_cast<int>(tickInterval_ * 2 + 0.5f) == 0) ||
+                    fabsf(remainderf(tv, tickInterval_ * 2)) < tickInterval_ * 0.01f ||
                     i == 0 || i == numTicks - 1;
             if (isMajor) r1 += 3;
 
@@ -284,6 +290,7 @@ void PowerBar::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 120.0f, 56.0f);
 
     float barH = 4.0f;
     float barY = abs.y + abs.h * 0.5f - barH * 0.5f - 6;
@@ -599,6 +606,7 @@ void BatteryGauge::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, charging_ ? 96.0f : 76.0f, 18.0f);
 
     float battW = 24.0f;
     float battH = 14.0f;

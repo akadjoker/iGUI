@@ -417,6 +417,8 @@ private:
     ct::Vector<Vec2> polygon_;   // scratch for the slice outlines, kept to avoid reallocating
     ct::Vector<Vec2> quad_;
     ct::Vector<Vec2> polyline_;
+    ct::Vector<Vec2> bandCells_;
+    ct::Vector<float> bandRows_;
 
     // The numbers as doubles (a vector of double is used as it is, without a copy).
     template<typename T>

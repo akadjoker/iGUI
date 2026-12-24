@@ -266,11 +266,28 @@ public:
 
     // The words of the text (identifiers of 3+ letters), cached by version.
     const ct::Vector<String>& words() const;
+    // The same by stretches of lines: a word is once in each stretch that has it. After an edit only its stretch is read again.
+    struct WordBlock
+    {
+        int lines = 0;
+        bool dirty = true;
+        ct::Vector<String> words;
+    };
+    const ct::Vector<WordBlock>& wordBlocks() const;
+
+protected:
+    // For a client that knows what an edit changed (one call for each new version): lines [line, line + removed) went and
+    // `inserted` are in their place. Without it a new version is read whole.
+    void linesChanged(int line, int removed, int inserted);
 
 private:
     unsigned handle_ = 0;
+    mutable ct::Vector<WordBlock> blocks_;
     mutable ct::Vector<String> words_;
-    mutable unsigned wordsVersion_ = 0;
+    mutable unsigned wordsVersion_ = 0;  // of blocks_
+    mutable unsigned wordsChanges_ = 0;  // told since then
+    mutable unsigned listVersion_ = 0;   // of words_
+    mutable bool blocksValid_ = false;
     mutable bool wordsValid_ = false;
 };
 
@@ -397,6 +414,8 @@ public:
 
     void setBuiltinSnippets(bool on) { builtinSnippets_ = on; }
     void setOtherDocuments(bool on) { otherDocuments_ = on; }
+    // The words of the text itself: off when the host knows every name it can offer.
+    void setTextWords(bool on) { textWords_ = on; }
     // A snippet of the host for a language ("C#", "Java", "C++"; empty for all).
     void addSnippet(const char* language, const char* trigger, const char* body, const char* detail = "");
     // Lists a folder for #include "...": names, with a trailing '/' for folders.
@@ -417,6 +436,7 @@ private:
     String includeFolder_;
     bool builtinSnippets_ = true;
     bool otherDocuments_ = true;
+    bool textWords_ = true;
 };
 
 // The built-in snippets of a language: { trigger, body } pairs ending with {nullptr, nullptr}.

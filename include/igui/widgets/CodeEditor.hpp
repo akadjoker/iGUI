@@ -131,9 +131,13 @@ public:
     }
     void setBreakpoint(int line, bool on);
     bool hasBreakpoint(int line) const;
+    /// @brief A breakpoint that is off keeps its place and is drawn grey. A new one is on.
+    void setBreakpointEnabled(int line, bool enabled);
+    bool isBreakpointEnabled(int line) const;
     void clearBreakpoints()
     {
         breakpoints_.clear();
+        breakpointOff_.clear();
         markDirty();
     }
     const ct::Vector<int>& breakpoints() const
@@ -192,6 +196,8 @@ public:
     bool canRedo() const;
     /// @brief Clear the undo/redo history.
     void clearUndoHistory();
+    /// @brief The memory the undo may keep (16 MB by default, 0 for no limit): past it the oldest edits go.
+    void setUndoLimit(size_t bytes);
 
     // ── Auto-indent ───────────────────────────────────────────────────────
 
@@ -445,7 +451,7 @@ public:
     //  (a signature) and the documentation, wrapped. It closes when the
     //  pointer goes to another word or leaves, on a key, a click, a scroll,
     //  or while the completion popup or a bar is open. A button held down
-    //  asks nothing.
+    //  asks nothing, and neither does a word in a string or a comment.
 
     struct HoverContext
     {
@@ -543,9 +549,12 @@ public:
     //  indentation.
 
     /// @brief Spaces per indent level the formatter writes; 0 means a tab. Default 4.
+    /// Once set, what Tab, Return after an opening brace and the block indent type is that
+    /// unit too; until then they type a tab.
     void setIndentUnit(int spaces)
     {
         indentUnit_ = spaces < 0 ? 0 : spaces;
+        typesIndentUnit_ = true;
     }
     int indentUnit() const { return indentUnit_; }
     /// @brief The text as formatDocument would leave it.
@@ -588,7 +597,8 @@ public:
     //
     //  A popup at the cursor with what the word being typed may be. It opens
     //  by itself after two letters, at once after a "." or Ctrl+Space, and
-    //  closes on Escape or when the cursor leaves the word. Up/Down browse,
+    //  closes on Escape or when the cursor leaves the word; in a string or a
+    //  comment it does not open. Up/Down browse,
     //  Tab accepts; Return accepts a popup that was asked for or browsed, and
     //  stays a newline otherwise. The built-in items are the language's words
     //  (from the highlighter) and the words of the text; a host adds its own
@@ -788,7 +798,7 @@ private:
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
     mutable ct::Vector<LineSpans> spanCache_;
-    ct::Vector<int> minimapLines_;
+    static constexpr size_t kSpanSlots = 1024;
     LineSpans& lineSpans(int line, const String& text) const;
 
     // Bridge to TextEdit's SyntaxCallback
@@ -810,6 +820,10 @@ private:
     bool isLineHidden(int line) const;
     mutable ct::Vector<unsigned char> hiddenLines_; // per line, rebuilt when the folds change
     mutable bool hiddenDirty_ = true;
+    mutable ct::Vector<int> shownLines_; // the lines that are not hidden; empty when no line is (allShown_)
+    mutable bool allShown_ = true;
+    void ensureHiddenLines() const;
+    ct::Vector<int> scopesInSight_; // paintScopeLines
     int foldGutterWidth() const;
     void paintFoldGutter(PaintContext& ctx, const Rect& abs);
     int breakpointGutterWidth() const
@@ -819,9 +833,11 @@ private:
     void paintBreakpoints(PaintContext& ctx, const Rect& abs);
     void paintLineMarks(PaintContext& ctx, const Rect& abs);
     ct::Vector<LineMark> lineMarks_;
-    int lineAtVisualRow(int vRow);
+    int lineAtVisualRow(int vRow) const; // -1: past the last line shown
+    int shownLineCount() const;
     bool showBreakpoints_ = false;
     ct::Vector<int> breakpoints_;
+    ct::Vector<unsigned char> breakpointOff_; // of the same place in breakpoints_
     int executionLine_ = -1;
 
     // ── Undo / Redo ──────────────────────────────────────────────────────
@@ -840,6 +856,7 @@ private:
         TextPos oldCursor; // cursor before
         TextPos newCursor; // cursor after
         int group = 0;     // actions sharing a nonzero group undo together
+        bool typed = false; // typed characters: the next one of the same word joins it
     };
     int undoGroup_ = 0;  // the group being recorded, 0 for none
     int nextGroup_ = 1;
@@ -851,11 +868,16 @@ private:
     ct::Vector<EditAction> redoStack_;
     bool recording_ = false; // prevents recursive recording
     void recordInsert(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
+    void recordTyped(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
     void recordDelete(TextPos pos, const String& text, TextPos oldCursor, TextPos newCursor);
     void applyAction(const EditAction& action, bool isUndo);
     // Drop extra cursors whose line the buffer no longer has.
     void dropStaleExtraCursors();
     void clearRedoStack();
+    size_t undoLimit_ = 16u * 1024u * 1024u;
+    size_t undoBytes_ = 0; // of undoStack_
+    static size_t bytesOf(const EditAction& action);
+    void pushUndo(EditAction&& action);
 
     // ── Auto-indent ──────────────────────────────────────────────────────
     bool autoIndent_ = true;
@@ -897,8 +919,8 @@ private:
     bool searchWholeWord_ = false;
     bool searchIsRegex_ = false;
     ct::Vector<TextPos> searchMatches_;
-    // Match byte length at searchMatches_[i], parallel array. Always
-    // searchTerm_.size() for a literal search; varies per match for regex
+    // Match length in columns at searchMatches_[i], parallel array. The same
+    // for every match of a literal search; varies per match for regex
     // (e.g. "a+" matches "a", "aa", ...).
     ct::Vector<int> searchMatchLengths_;
     int searchMatchIdx_ = -1;
@@ -954,6 +976,7 @@ private:
     // ── Occurrences, jumps ───────────────────────────────────────────────
     bool highlightOccurrences_ = true;
     int indentUnit_ = 4;
+    bool typesIndentUnit_ = false;
     // ── Signature help ───────────────────────────────────────────────────
     SignatureProvider signatureProvider_;
     bool sigVisible_ = false;
@@ -995,8 +1018,8 @@ private:
 
     // ── Word utilities (internal) ─────────────────────────────────────────
     // ── Symbols ──────────────────────────────────────────────────────────
-    mutable ct::Vector<syntax::Symbol> symbols_;
-    mutable bool symbolsDirty_ = true;
+    mutable syntax::SymbolIndex symbolIndex_;
+    void tellIndexes(int line, int removed, int inserted);
     int pendingRevealLine_ = -1;
 
     // ── Completion ───────────────────────────────────────────────────────
@@ -1030,6 +1053,7 @@ private:
     bool completionContextAtCursor(CompletionContext& out) const;
     void updateCompletion(bool requested);
     void startCompletion(bool requested, const char* trigger);
+    bool completesAt(int line, int col) const;
     void refilterCompletion();
     void completionArrived(syntax::Reply& reply);
     void resolveSelected();
@@ -1146,6 +1170,19 @@ private:
     bool autoPairBackspace();
     bool inStringOrComment(int line, int col) const;
     bool pasteOnCursors(const String& text);
+    // One edit without line breaks per cursor, as one undo step: `edit` narrows or widens the range and gives the text.
+    struct CursorEdit
+    {
+        TextPos from, to;
+        String text;
+    };
+    void editAtCursors(const ct::Function<void(int index, CursorEdit& edit)>& edit);
+    bool insertNewline();
+    bool alignClosingBrace(TextPos brace);
+    bool backspaceIndent();
+    String typedIndent() const;
+    bool isIndentation(int line, int col) const;
+    void deleteWord(bool backward);
     bool stickyScroll_ = false;
     ct::Vector<int> stickyLines_;
     float stickyHeight_ = 0.0f;

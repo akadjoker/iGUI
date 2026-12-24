@@ -83,7 +83,7 @@ void CodeEditor::recordReplace(TextPos pos, const String& oldText, const String&
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
+    pushUndo({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -102,14 +102,16 @@ void CodeEditor::replaceRange(TextPos start, TextPos end, const String& text)
         selAnchor_ = cursor_;
         return;
     }
+    WidgetApp& app = WidgetApp::instance();
+    WidgetApp::DeletionHold hold; // (a handler may take the editor out of the tree)
+    const uint32_t seen = app.deletions();
+    holdNotify_ = true;
     if (hasSelection()) deleteSelection();
     insertTextAtCursor(text);
+    holdNotify_ = false;
     recordReplace(start, old, text, oldCursor, cursor_);
-    hlDirty_ = true;
-    invalidateWrap();
     markDirty();
-    textChanged.emit();
-    cursorMoved.emit(cursor_);
+    if (!app.hasGone(this, seen)) notifyEdited();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -150,6 +152,9 @@ void CodeEditor::hideBar()
     clearPreEdit();
     bar_ = Bar::None;
     paletteMatches_.clear();
+    searchMatches_.clear();
+    searchMatchLengths_.clear();
+    searchMatchIdx_ = -1;
     markDirty();
 }
 
@@ -543,8 +548,9 @@ void CodeEditor::indentLines(int first, int last, bool indent)
         if (indent)
         {
             if (lineAt(ln).empty()) continue; // blank lines stay blank
-            replaceRange({ ln, 0 }, { ln, 0 }, "\t");
-            delta = 1;
+            const String unit = typedIndent();
+            replaceRange({ ln, 0 }, { ln, 0 }, unit);
+            delta = static_cast<int>(unit.size());
         }
         else
         {
@@ -657,12 +663,13 @@ void CodeEditor::paintOccurrences(PaintContext& ctx, const Rect& abs)
     const int first = firstVisibleLine();
     const int rows = visibleLineCount();
     // Only the lines on screen: the cursor moves every frame, the text is long.
-    int row = 0;
-    for (int line = 0; line < lineCount() && row < first + rows; ++line)
+    int row = Math::max2(0, first);
+    const int firstLine = lineAtVisualRow(row);
+    if (firstLine < 0) return;
+    for (int line = firstLine; line < lineCount() && row < first + rows; ++line)
     {
         if (isLineHidden(line)) continue;
         const int vRow = row++;
-        if (vRow < first) continue;
         const String& text = lineAt(line);
         size_t at = 0;
         // Each hit costs the length of the line up to it (the column and the pixel position are worked out from the start of the line):
@@ -1133,6 +1140,7 @@ void CodeEditor::updateHover()
 void CodeEditor::askHover()
 {
     diagnosticHover(hoverContext_.line, hoverContext_.wordStart);
+    if (inStringOrComment(hoverContext_.line, hoverContext_.wordStart)) return;
     syntax::HoverRequest request;
     request.receiver = hoverContext_.receiver;
     request.word = hoverContext_.word;

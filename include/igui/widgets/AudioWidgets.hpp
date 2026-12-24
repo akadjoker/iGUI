@@ -39,8 +39,8 @@ public:
     /// @brief Set the min/max range.
     void setRange(float mn, float mx)
     {
-        min_ = mn;
-        max_ = mx;
+        min_ = mx < mn ? mx : mn;
+        max_ = mx < mn ? mn : mx;
         setValue(value_);
     }
     /// @brief Set the default value for double-click reset.
@@ -226,8 +226,8 @@ public:
     /// @brief Set the min/max range.
     void setRange(float mn, float mx)
     {
-        min_ = mn;
-        max_ = mx;
+        min_ = mx < mn ? mx : mn;
+        max_ = mx < mn ? mn : mx;
         setValue(value_);
     }
     /// @brief Set vertical (reads upwards) or horizontal (reads left to right).
@@ -376,8 +376,8 @@ public:
     /// @brief Set the min/max range.
     void setRange(float mn, float mx)
     {
-        min_ = mn;
-        max_ = mx;
+        min_ = mx < mn ? mx : mn;
+        max_ = mx < mn ? mn : mx;
         setValue(value_);
     }
     /// @brief Set the default value for double-click reset.

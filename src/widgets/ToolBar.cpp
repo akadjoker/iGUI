@@ -2,6 +2,7 @@
 #include "ToolBar.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -542,6 +543,8 @@ void ToolBar::paint(PaintContext& ctx)
 
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    const Vec2f room = sizeHint();
+    FitClip fit(ctx, abs, room.x, room.y);
 
     ensureTexture(ctx);
 

@@ -727,6 +727,8 @@ void ADSRWidget::onMousePress(MouseEvent& e)
 void ADSRWidget::onMouseMove(MouseEvent& e)
 {
     if (dragging_ < 0) return;
+    // (short stages leave no room between two handles: the lower bound wins then, clamp may not be asked)
+    const auto between = [](float v, float lo, float hi) { return Math::max2(lo, Math::min2(hi, v)); };
     const Rect b = absoluteRect();
     const float pad = 8.f;
     float aw = b.w - pad * 2, ah = b.h - pad * 2, ay = b.y + pad;
@@ -737,22 +739,23 @@ void ADSRWidget::onMouseMove(MouseEvent& e)
     float x1 = ax0 + a_ * scale;
     float x2 = x1 + d_ * scale;
     float x3 = x2 + sustainW;
+    if (!(scale > 0.0f) || !(ah > 0.0f)) return; // no room to drag in
 
     if (dragging_ == 0)
     {
-        float nx = std::clamp(e.x, ax0 + 2, x2 - 2);
+        float nx = between(e.x, ax0 + 2, x2 - 2);
         a_ = std::max(0.001f, (nx - ax0) / scale);
     }
     else if (dragging_ == 1)
     {
-        float nx = std::clamp(e.x, x1 + 2, x3 - 2);
+        float nx = between(e.x, x1 + 2, x3 - 2);
         d_ = std::max(0.001f, (nx - x1) / scale);
-        float ny = std::clamp(e.y, ay, ay + ah);
+        float ny = between(e.y, ay, ay + ah);
         s_ = std::clamp(1.f - (ny - ay) / ah, 0.f, 1.f);
     }
     else if (dragging_ == 2)
     {
-        float nx = std::clamp(e.x, x3 + 2, ax0 + aw - 2);
+        float nx = between(e.x, x3 + 2, ax0 + aw - 2);
         r_ = std::max(0.001f, (nx - x3) / scale);
     }
     markDirty();
@@ -1137,8 +1140,8 @@ void WaveformView::setLoopRegion(float start, float end)
 
 void WaveformView::setViewRange(float start, float end)
 {
-    viewStart_ = std::clamp(start, 0.f, 1.f);
-    viewEnd_ = std::clamp(end, viewStart_ + 0.001f, 1.f);
+    viewStart_ = Math::sane(start, viewStart_, 0.f, 0.999f); // (room for the least span)
+    viewEnd_ = Math::max2(viewStart_ + 0.001f, Math::sane(end, viewEnd_, 0.f, 1.f));
     markDirty();
 }
 
@@ -1412,7 +1415,7 @@ void PianoRoll::clearNotes()
 
 void PianoRoll::setPitchRange(int lo, int hi)
 {
-    pitchLo_ = std::clamp(lo, 0, 127);
+    pitchLo_ = Math::clamp(lo, 0, 126);
     pitchHi_ = std::clamp(hi, pitchLo_ + 1, 127);
     markDirty();
 }

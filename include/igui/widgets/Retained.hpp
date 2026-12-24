@@ -409,6 +409,12 @@ enum class IconId
 // buttons); PaintContext::drawIcon draws the region tinted.
 IconId registerImageIcon(TextureHandle texture, const Rect& uv);
 bool imageIcon(IconId id, TextureHandle& texture, Rect& uv);
+// The same icon drawn for another size, in pixels of the screen. An icon with sizes is drawn with the
+// smallest one that is not smaller than what it covers (its size times the pixel scale of the
+// screen), else with the largest; one of exactly that size goes on whole pixels, so it stays sharp.
+void addImageIconSize(IconId id, float pixels, TextureHandle texture, const Rect& uv);
+// The picture for that many pixels, and its own size (0: the icon has no sizes).
+bool imageIcon(IconId id, float pixels, TextureHandle& texture, Rect& uv, float& pictured);
 
 struct FontGlyph
 {
@@ -818,6 +824,11 @@ public:
     void addRoundRect(const Rect& rect, float radius, const Color& color, float thickness = 1.0f,
             int segments = 0);
     void addCircleFilled(Vec2 center, float radius, const Color& color, int segments = 32);
+    /// Many circles of one size and colour: the outline is worked out once.
+    void addCirclesFilled(const Vec2* centers, int count, float radius, const Color& color, int segments = 32);
+    // A band from left to right, a column each `step` pixels from x: four y a column, where the colour starts, is full, is full
+    // still and ends.
+    void addBand(float x, float step, const float* rows, int count, const Color& color);
     void addCircle(Vec2 center, float radius, const Color& color, float thickness = 1.0f,
             int segments = 32);
     void addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, const Color& color);

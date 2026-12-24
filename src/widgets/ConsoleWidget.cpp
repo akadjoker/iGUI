@@ -1,6 +1,7 @@
 #include "ConsoleWidget.hpp"
 #include "ScrollWidgets.hpp"
 #include "Utf8.hpp"
+#include "WidgetApp.hpp"
 #include <cstdarg>
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -27,6 +28,56 @@ inline bool containsCI(const String& haystack, const String& needle)
     return it != haystack.end();
 }
 
+int countLines(const String& text)
+{
+    size_t end = text.size();
+    while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r')) --end;
+    int lines = 1;
+    for (size_t i = 0; i < end; ++i)
+        if (text[i] == '\n') ++lines;
+    return lines;
+}
+
+// The whole text of a message. A double click still selects the word, and it hands over the line too.
+class ConsoleDetails : public TextEdit
+{
+public:
+    IG_WIDGET_CLASS(ConsoleDetails, TextEdit);
+
+    Signal<const String&> lineActivated;
+
+    ConsoleDetails()
+    {
+        setReadOnly(true);
+        setShowLineNumbers(false);
+        setWordWrap(true);
+    }
+
+    void onMousePress(MouseEvent& e) override
+    {
+        TextEdit::onMousePress(e);
+        if (e.button == 0 && e.clickCount == 2 && isEnabledInTree()) activateLine();
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        if (e.key == Key::Return || e.key == Key::KPEnter)
+        {
+            e.consumed = true;
+            activateLine();
+            return;
+        }
+        TextEdit::onKeyPress(e);
+    }
+
+private:
+    void activateLine()
+    {
+        const String line = lineAt(cursorPos().line);
+        if (!line.empty()) WidgetApp::instance().emitGone(this, lineActivated, line);
+    }
+};
+
 } // namespace
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -42,14 +93,14 @@ ConsoleWidget::ConsoleWidget()
 //  Logging API
 // ═════════════════════════════════════════════════════════════════════════════
 
-void ConsoleWidget::log(LogLevel level, const String& message)
+void ConsoleWidget::log(LogLevel level, const String& message, uint64_t tag)
 {
     float ts = ig::retained::GetIO().deltaTime; // approximate — callers can set real ts
 
     if (collapse_ && !entries_.empty())
     {
         auto& last = entries_.back();
-        if (last.level == level && last.message == message)
+        if (last.level == level && last.tag == tag && last.message == message)
         {
             last.count++;
             updateCount(level, 1);
@@ -58,9 +109,8 @@ void ConsoleWidget::log(LogLevel level, const String& message)
         }
     }
 
-    entries_.push_back({ level, message, ts, 1 });
-    if (visibleValid_ && passesFilter(entries_.back()))
-        shownLines_.push_back(firstSerial_ + entries_.size() - 1);
+    entries_.push_back({ level, message, ts, 1, countLines(message), tag });
+    if (visibleValid_ && passesFilter(entries_.back())) appendRow(firstSerial_ + entries_.size() - 1);
     updateCount(level, 1);
     trimEntries();
 
@@ -85,12 +135,11 @@ void ConsoleWidget::clear()
 {
     firstSerial_ += entries_.size();
     entries_.clear();
-    shownLines_.clear();
+    shownRows_.clear();
     countTrace_ = countInfo_ = countWarn_ = countError_ = 0;
     scrollY_ = 0;
     scrollLocked_ = false;
-    selectedLine_ = -1;
-    markDirty();
+    select(kNoSerial);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -114,6 +163,7 @@ void ConsoleWidget::setFilter(LogLevel level, bool show)
             showError_ = show;
             break;
     }
+    syncDetails();
     markDirty();
 }
 
@@ -136,17 +186,18 @@ bool ConsoleWidget::filter(LogLevel level) const
 void ConsoleWidget::setSearchText(const String& s)
 {
     searchText_ = s;
+    syncDetails();
     markDirty();
 }
 
-const ct::Deque<size_t>& ConsoleWidget::visibleLines() const
+const ct::Deque<ConsoleWidget::ShownRow>& ConsoleWidget::visibleRows() const
 {
     if (!visibleValid_ || builtTrace_ != showTrace_ || builtInfo_ != showInfo_ ||
             builtWarn_ != showWarn_ || builtError_ != showError_ || !(builtSearch_ == searchText_))
     {
-        shownLines_.clear();
+        shownRows_.clear();
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (passesFilter(entries_[i])) shownLines_.push_back(firstSerial_ + i);
+            if (passesFilter(entries_[i])) appendRow(firstSerial_ + i);
         builtTrace_ = showTrace_;
         builtInfo_ = showInfo_;
         builtWarn_ = showWarn_;
@@ -154,12 +205,78 @@ const ct::Deque<size_t>& ConsoleWidget::visibleLines() const
         builtSearch_ = searchText_;
         visibleValid_ = true;
     }
-    return shownLines_;
+    return shownRows_;
 }
 
-const LogEntry& ConsoleWidget::visibleEntry(int line) const
+int ConsoleWidget::linesOf(const LogEntry& e) const
 {
-    return entries_[visibleLines()[static_cast<size_t>(line)] - firstSerial_];
+    return e.lines < rowLines_ ? e.lines : rowLines_;
+}
+
+void ConsoleWidget::appendRow(size_t serial) const
+{
+    size_t top = 0;
+    if (!shownRows_.empty())
+    {
+        const ShownRow& last = shownRows_.back();
+        top = last.top + static_cast<size_t>(linesOf(entries_[last.serial - firstSerial_]));
+    }
+    shownRows_.push_back({ serial, top });
+}
+
+const LogEntry& ConsoleWidget::rowEntry(int row) const
+{
+    return entries_[visibleRows()[static_cast<size_t>(row)].serial - firstSerial_];
+}
+
+float ConsoleWidget::rowTop(int row) const
+{
+    const ct::Deque<ShownRow>& rows = visibleRows();
+    return static_cast<float>(rows[static_cast<size_t>(row)].top - rows.front().top) * kLineH;
+}
+
+float ConsoleWidget::contentHeight() const
+{
+    const int count = static_cast<int>(visibleRows().size());
+    return count > 0 ? rowTop(count - 1) + static_cast<float>(linesOf(rowEntry(count - 1))) * kLineH : 0.f;
+}
+
+// The last row that starts at or above y (from the top of the first one).
+int ConsoleWidget::rowAt(float y) const
+{
+    int low = 0, high = static_cast<int>(visibleRows().size());
+    while (high - low > 1)
+    {
+        const int middle = low + (high - low) / 2;
+        if (rowTop(middle) <= y) low = middle;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+// The first row whose message is `serial` or a later one; the number of rows when there is none.
+int ConsoleWidget::firstRowFrom(size_t serial) const
+{
+    const ct::Deque<ShownRow>& rows = visibleRows();
+    int low = 0, high = static_cast<int>(rows.size());
+    while (low < high)
+    {
+        const int middle = low + (high - low) / 2;
+        if (rows[static_cast<size_t>(middle)].serial < serial) low = middle + 1;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+void ConsoleWidget::setRowLines(int n)
+{
+    if (n < 1) n = 1;
+    if (n == rowLines_) return;
+    rowLines_ = n;
+    visibleValid_ = false;
+    markDirty();
 }
 
 bool ConsoleWidget::passesFilter(const LogEntry& e) const
@@ -192,10 +309,16 @@ void ConsoleWidget::trimEntries()
     while ((int) entries_.size() > maxLines_)
     {
         updateCount(entries_.front().level, -entries_.front().count);
+        const int frontLines = linesOf(entries_.front());
         entries_.pop_front();
         ++firstSerial_;
-        while (!shownLines_.empty() && shownLines_.front() < firstSerial_) shownLines_.pop_front();
+        while (!shownRows_.empty() && shownRows_.front().serial < firstSerial_)
+        {
+            if (scrollLocked_) scrollY_ -= static_cast<float>(frontLines) * kLineH; // what is in view stays there
+            shownRows_.pop_front();
+        }
     }
+    if (selected_ != kNoSerial && selected_ < firstSerial_) select(kNoSerial);
 }
 
 int ConsoleWidget::messageCount(LogLevel level) const
@@ -295,6 +418,92 @@ void ConsoleWidget::layout()
 {
     Widget::layout();
     barW_ = ScrollBar::thickness(); // (painting uses this one: the theme is asked at layout)
+    if (details_)
+    {
+        const float h = shownDetailsHeight();
+        details_->setVisible(h > 0.f);
+        details_->setFontScale(12.f / Theme::instance().fontSize);
+        details_->setRect({ 0.f, rect_.h - inputHeight() - h, rect_.w, h });
+        details_->layout();
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Details
+// ═════════════════════════════════════════════════════════════════════════════
+
+void ConsoleWidget::setShowDetails(bool v)
+{
+    if (showDetails_ == v) return;
+    showDetails_ = v;
+    draggingHandle_ = hoverHandle_ = false;
+    cursor_ = CursorType::Arrow;
+    if (v && !details_)
+    {
+        ConsoleDetails* details = createChild<ConsoleDetails>();
+        details->lineActivated.connect(
+                [this](const String& line) { WidgetApp::instance().emitGone(this, detailActivated, line); });
+        details_ = details;
+    }
+    syncDetails();
+    invalidateLayout();
+    markDirty();
+}
+
+void ConsoleWidget::setDetailsHeight(float h)
+{
+    if (!(h >= 0.f) || (detailsSized_ && h == detailsH_)) return;
+    detailsH_ = h;
+    detailsSized_ = true;
+    invalidateLayout();
+    markDirty();
+}
+
+// What the list, the handle and the details share.
+float ConsoleWidget::listSpace() const
+{
+    return Math::max2(0.f, rect_.h - toolbarHeight() - inputHeight());
+}
+
+float ConsoleWidget::shownDetailsHeight() const
+{
+    if (!showDetails_) return 0.f;
+    const float room = listSpace() - kHandleH;
+    if (room < 2.f * kMinPartH) return Math::max2(0.f, room * 0.5f);
+    const float most = detailsSized_ ? room - kMinPartH : room * 0.4f;
+    return Math::max2(kMinPartH, Math::min2(detailsH_, most));
+}
+
+Rect ConsoleWidget::logRect(const Rect& abs) const
+{
+    const float taken = showDetails_ ? shownDetailsHeight() + kHandleH : 0.f;
+    return { abs.x, abs.y + toolbarHeight(), abs.w, Math::max2(0.f, listSpace() - taken) };
+}
+
+ig::detail::SplitterHandle ConsoleWidget::handle(const Rect& abs) const
+{
+    const Rect log = logRect(abs);
+    return { { abs.x, log.bottom(), abs.w, showDetails_ ? kHandleH : 0.f }, false };
+}
+
+void ConsoleWidget::syncDetails()
+{
+    if (!details_ || !showDetails_) return;
+    const LogEntry* entry = selectedEntry();
+    const size_t serial = entry ? selected_ : kNoSerial;
+    if (serial == detailsSerial_) return;
+    detailsSerial_ = serial;
+    details_->setText(entry ? entry->message : String());
+    details_->setCursorPos(0, 0);
+    details_->scrollToRow(0);
+}
+
+void ConsoleWidget::hoverAt(float x, float y)
+{
+    const bool over = showDetails_ && handle(absoluteRect()).rect.contains(x, y);
+    if (over != hoverHandle_) markDirty();
+    hoverHandle_ = over;
+    cursor_ = over || draggingHandle_ ? CursorType::SizeV : CursorType::Arrow;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -316,15 +525,17 @@ void ConsoleWidget::paint(PaintContext& ctx)
     const float inputH = inputHeight();
     Rect toolbar = { r.x, r.y, r.w, toolbarH };
     Rect input = { r.x, r.bottom() - inputH, r.w, inputH };
-    Rect logArea = { r.x, r.y + toolbarH, r.w, r.h - toolbarH - inputH };
 
     if (showToolbar_) paintToolbar(ctx, toolbar);
-    paintLog(ctx, logArea);
+    paintLog(ctx, logRect(r));
+    if (showDetails_)
+    {
+        paintHandle(ctx, r);
+        details_->paint(ctx);
+    }
     if (showInput_) paintInput(ctx, input);
 
     ctx.popClip();
-
-    // Don't call Widget::paint for children — console is self-contained
 }
 
 // ─── Toolbar ─────────────────────────────────────────────────────────────────
@@ -439,9 +650,8 @@ void ConsoleWidget::paintLog(PaintContext& ctx, const Rect& area)
     ctx.pushClip(area);
     const ConsoleColors& cc = colors();
 
-    const ct::Deque<size_t>& visible = visibleLines();
-    const int visCount = static_cast<int>(visible.size());
-    float totalH = visCount * kLineH;
+    const int visCount = static_cast<int>(visibleRows().size());
+    const float totalH = contentHeight();
 
     // Auto-scroll: snap to bottom when not locked
     if (autoScroll_ && !scrollLocked_)
@@ -455,18 +665,13 @@ void ConsoleWidget::paintLog(PaintContext& ctx, const Rect& area)
     if (scrollY_ > maxScroll) scrollY_ = maxScroll;
     if (scrollY_ < 0) scrollY_ = 0;
 
-    float y = area.y - scrollY_;
+    const float y = area.y - scrollY_;
 
-    // Lines above the one at the top of the view are skipped below anyway
-    for (int visIdx = std::max(0, static_cast<int>(scrollY_ / kLineH) - 1); visIdx < visCount;
-            visIdx++)
+    for (int row = rowAt(scrollY_); row < visCount; ++row)
     {
-        const LogEntry& e = entries_[visible[static_cast<size_t>(visIdx)] - firstSerial_];
-
-        float lineY = y + visIdx * kLineH;
-
-        // Skip if above or below viewport
-        if (lineY + kLineH < area.y) continue;
+        const LogEntry& e = rowEntry(row);
+        const float lineY = y + rowTop(row);
+        const float rowH = static_cast<float>(linesOf(e)) * kLineH;
         if (lineY > area.bottom()) break;
 
         // Row bg for warn/error levels
@@ -474,14 +679,14 @@ void ConsoleWidget::paintLog(PaintContext& ctx, const Rect& area)
         if (bg.a > 0)
         {
             ctx.fill.SetColor(bg);
-            ctx.fillRect(area.x, lineY, area.w, kLineH);
+            ctx.fillRect(area.x, lineY, area.w, rowH);
         }
 
         // Selection highlight
-        if (visIdx == selectedLine_)
+        if (visibleRows()[static_cast<size_t>(row)].serial == selected_)
         {
             ctx.fill.SetColor(cc.selection);
-            ctx.fillRect(area.x, lineY, area.w, kLineH);
+            ctx.fillRect(area.x, lineY, area.w, rowH);
         }
 
         float px = area.x + 6.f;
@@ -502,25 +707,7 @@ void ConsoleWidget::paintLog(PaintContext& ctx, const Rect& area)
         ctx.font.Print(levelTag(e.level), px, textY + ctx.font.GetAscender());
         px += ctx.font.GetTextWidth(levelTag(e.level)) + 6.f;
 
-        // Message
-        setupFont(ctx, levelColor(e.level), 12.f);
-        ctx.font.Print(e.message.c_str(), px, textY + ctx.font.GetAscender());
-
-        // Collapse badge
-        if (e.count > 1)
-        {
-            char badge[16];
-            snprintf(badge, sizeof(badge), "x%d", e.count);
-            float msgW = ctx.font.GetTextWidth(e.message.c_str());
-            float bx = px + msgW + 8.f;
-            setupFont(ctx, cc.badgeText, 10.f);
-            float bw = ctx.font.GetTextWidth(badge) + 8.f;
-            float bh = 14.f;
-            float by = lineY + (kLineH - bh) * 0.5f;
-            ctx.fill.SetColor(cc.badgeBg);
-            ctx.fillRoundedRect(bx, by, bw, bh, 3.f);
-            ctx.font.Print(badge, bx + 4.f, by + (bh - 10.f) * 0.5f + ctx.font.GetAscender());
-        }
+        paintMessage(ctx, e, area, px, lineY);
     }
 
     // Scrollbar
@@ -530,6 +717,70 @@ void ConsoleWidget::paintLog(PaintContext& ctx, const Rect& area)
     }
 
     ctx.popClip();
+}
+
+// The lines of a message its row shows, each on its own; x is where the text begins.
+void ConsoleWidget::paintMessage(PaintContext& ctx, const LogEntry& e, const Rect& area, float x, float lineY)
+{
+    constexpr size_t kMaxBytes = 1024; // more than any list shows: the rest of the line is in the details
+    const ConsoleColors& cc = colors();
+    const int lines = linesOf(e);
+    size_t start = 0;
+    for (int i = 0; i < lines; ++i)
+    {
+        size_t end = start;
+        while (end < e.message.size() && e.message[end] != '\n') ++end;
+        size_t stop = end;
+        if (stop > start && e.message[stop - 1] == '\r') --stop;
+        if (stop - start > kMaxBytes)
+        {
+            stop = start + kMaxBytes;
+            while (stop > start && (static_cast<unsigned char>(e.message[stop]) & 0xC0) == 0x80) --stop;
+        }
+        lineScratch_.assign(e.message.c_str() + start, stop - start);
+        if (i == lines - 1 && e.lines > lines) lineScratch_ += " ...";
+        start = end + 1;
+
+        const float textY = lineY + static_cast<float>(i) * kLineH + (kLineH - 12.f) * 0.5f;
+        setupFont(ctx, levelColor(e.level), 12.f);
+        ctx.font.Print(lineScratch_.c_str(), x, textY + ctx.font.GetAscender());
+
+        // Collapse badge
+        if (i == 0 && e.count > 1)
+        {
+            char badge[16];
+            snprintf(badge, sizeof(badge), "x%d", e.count);
+            const float msgW = ctx.font.GetTextWidth(lineScratch_.c_str());
+            setupFont(ctx, cc.badgeText, 10.f);
+            const float bw = ctx.font.GetTextWidth(badge) + 8.f;
+            const float bh = 14.f;
+            const float bx = Math::min2(x + msgW + 8.f, area.right() - barW_ - bw - 4.f);
+            const float by = lineY + (kLineH - bh) * 0.5f;
+            if (bx < x + msgW)
+            {
+                // It covers the end of a message that does not fit
+                ctx.fill.SetColor(bgColor_.a > 0 ? bgColor_ : cc.bg);
+                ctx.fillRect(bx - 4.f, lineY, area.right() - bx + 4.f, kLineH);
+            }
+            ctx.fill.SetColor(cc.badgeBg);
+            ctx.fillRoundedRect(bx, by, bw, bh, 3.f);
+            ctx.font.Print(badge, bx + 4.f, by + (bh - 10.f) * 0.5f + ctx.font.GetAscender());
+        }
+    }
+}
+
+// ─── Handle of the details ───────────────────────────────────────────────────
+
+void ConsoleWidget::paintHandle(PaintContext& ctx, const Rect& abs)
+{
+    const LayoutColors& lc = Theme::instance().layout;
+    const ig::detail::SplitterHandle h = handle(abs);
+    const bool hot = hoverHandle_ || draggingHandle_;
+    ctx.fill.SetColor(draggingHandle_ ? lc.splitHandleDrag : hot ? lc.splitHandleHover : lc.splitHandle);
+    ctx.fillRect(h.rect.x, h.rect.y, h.rect.w, h.rect.h);
+    ctx.fill.SetColor(hot ? lc.splitGripHot : lc.splitGrip);
+    h.drawGrip([&ctx](const ig::Vec2& at, float radius)
+            { ctx.fillRect(at.x - radius, at.y - radius, 2.f * radius, 2.f * radius); });
 }
 
 // ─── Scrollbar ───────────────────────────────────────────────────────────────
@@ -599,14 +850,16 @@ void ConsoleWidget::paintInput(PaintContext& ctx, const Rect& area)
 
 const LogEntry* ConsoleWidget::selectedEntry() const
 {
-    if (selectedLine_ < 0) return nullptr;
-    int visIdx = 0;
-    for (const auto& entry : entries_) {
-        if (!passesFilter(entry)) continue;
-        if (visIdx == selectedLine_) return &entry;
-        visIdx++;
-    }
-    return nullptr;
+    if (selected_ < firstSerial_ || selected_ - firstSerial_ >= entries_.size()) return nullptr;
+    const LogEntry& entry = entries_[selected_ - firstSerial_];
+    return passesFilter(entry) ? &entry : nullptr;
+}
+
+void ConsoleWidget::select(size_t serial)
+{
+    selected_ = serial;
+    syncDetails();
+    markDirty();
 }
 
 void ConsoleWidget::onMousePress(MouseEvent& e)
@@ -616,7 +869,17 @@ void ConsoleWidget::onMousePress(MouseEvent& e)
     const float inputH = inputHeight();
     Rect toolbar = { r.x, r.y, r.w, toolbarH };
     Rect input = { r.x, r.bottom() - inputH, r.w, inputH };
-    Rect logArea = { r.x, r.y + toolbarH, r.w, r.h - toolbarH - inputH };
+    const Rect logArea = logRect(r);
+
+    if (e.button == 0 && showDetails_ && handle(r).rect.contains(e.x, e.y))
+    {
+        draggingHandle_ = true;
+        handleGesture_.begin({ e.x, e.y }, shownDetailsHeight(), ig::detail::SplitterPart::Handle, false, false);
+        hoverAt(e.x, e.y);
+        markDirty();
+        e.consumed = true;
+        return;
+    }
 
     // Click in toolbar — check filter buttons & clear
     if (toolbar.contains(e.x, e.y))
@@ -633,6 +896,7 @@ void ConsoleWidget::onMousePress(MouseEvent& e)
             if (btn.contains(e.x, e.y))
             {
                 *filters[i] = !*filters[i];
+                syncDetails();
                 markDirty();
                 e.consumed = true;
                 return;
@@ -658,21 +922,19 @@ void ConsoleWidget::onMousePress(MouseEvent& e)
     // Click in log area — select line
     if (logArea.contains(e.x, e.y))
     {
-        float relY = e.y - logArea.y + scrollY_;
-        int line = (int) (relY / kLineH);
-
-        // Map to visible index
-        const int visCount = static_cast<int>(visibleLines().size());
-
-        if (line >= 0 && line < visCount) selectedLine_ = line;
-        else
-            selectedLine_ = -1;
+        const float at = e.y - logArea.y + scrollY_;
+        const bool onRow = at >= 0.f && at < contentHeight();
 
         inputFocused_ = false;
         setFocused(true);
-        markDirty();
+        select(onRow ? visibleRows()[static_cast<size_t>(rowAt(at))].serial : kNoSerial);
         e.consumed = true;
-        if (const LogEntry* entry = selectedEntry()) entryActivated.emit(*entry);
+        if (!onRow) return;
+        const LogEntry* entry = selectedEntry();
+        if (entry && WidgetApp::instance().emitGone(this, entryActivated, *entry)) return;
+        entry = selectedEntry();
+        if (entry && e.button == 0 && e.clickCount == 2)
+            WidgetApp::instance().emitGone(this, entryOpened, *entry);
         return;
     }
 
@@ -705,28 +967,52 @@ void ConsoleWidget::onMousePress(MouseEvent& e)
 void ConsoleWidget::onMouseRelease(MouseEvent& e)
 {
     e.consumed = true;
+    if (!draggingHandle_ || e.button != 0) return;
+    draggingHandle_ = false;
+    hoverAt(e.x, e.y);
+    markDirty();
+}
+
+void ConsoleWidget::onMouseMove(MouseEvent& e)
+{
+    hoverAt(e.x, e.y);
+    if (!draggingHandle_) return;
+    e.consumed = true;
+    const float bottom = 2.f * handleGesture_.start - handleGesture_.move({ e.x, e.y }, false);
+    setDetailsHeight(Math::max2(kMinPartH, Math::min2(bottom, listSpace() - kHandleH - kMinPartH)));
+}
+
+void ConsoleWidget::onMouseLeave()
+{
+    Widget::onMouseLeave();
+    if (hoverHandle_) markDirty();
+    hoverHandle_ = false;
+}
+
+// Moves the view, and locks it where it is when that is not the end.
+void ConsoleWidget::scrollBy(float dy)
+{
+    const float maxScroll = Math::max2(0.f, contentHeight() - logRect(absoluteRect()).h);
+    scrollY_ = Math::max2(0.f, Math::min2(scrollY_ + dy, maxScroll));
+    scrollLocked_ = scrollY_ < maxScroll - 1.f;
+    markDirty();
+}
+
+void ConsoleWidget::showRow(int row)
+{
+    const float top = rowTop(row);
+    const float bottom = top + static_cast<float>(linesOf(rowEntry(row))) * kLineH;
+    const float h = logRect(absoluteRect()).h;
+    if (top < scrollY_) scrollBy(top - scrollY_);
+    else if (bottom > scrollY_ + h)
+        scrollBy(bottom - h - scrollY_);
 }
 
 void ConsoleWidget::onMouseScroll(MouseEvent& e)
 {
     Rect r = absoluteRect();
-    Rect logArea = { r.x, r.y + toolbarHeight(), r.w, r.h - toolbarHeight() - inputHeight() };
-
-    if (!logArea.contains(e.x, e.y)) return;
-
-    scrollY_ -= e.scrollY * kLineH * 3.f;
-
-    const int visCount = static_cast<int>(visibleLines().size());
-    float totalH = visCount * kLineH;
-    float maxScroll = std::max(0.f, totalH - logArea.h);
-
-    if (scrollY_ < 0) scrollY_ = 0;
-    if (scrollY_ > maxScroll) scrollY_ = maxScroll;
-
-    // Determine if user is at bottom
-    scrollLocked_ = (scrollY_ < maxScroll - 1.f);
-
-    markDirty();
+    if (!logRect(r).contains(e.x, e.y)) return;
+    scrollBy(-e.scrollY * kLineH * 3.f);
     e.consumed = true;
 }
 
@@ -743,7 +1029,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
         if (!searchMode_)
         {
             searchBuf_.clear();
-            searchText_.clear();
+            setSearchText(String());
         }
         inputFocused_ = showInput_ && !searchMode_;
         markDirty();
@@ -754,11 +1040,10 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
     // Ctrl+C — copy selected line
     if (e.ctrl && e.key == ig::retained::Key::C)
     {
-        if (selectedLine_ >= 0 && selectedLine_ < static_cast<int>(visibleLines().size()))
+        if (const LogEntry* entry = selectedEntry())
         {
             auto& io = ig::retained::GetIO();
-            if (io.setClipboardText)
-                io.setClipboardText(visibleEntry(selectedLine_).message.c_str());
+            if (io.setClipboardText) io.setClipboardText(entry->message.c_str());
         }
         e.consumed = true;
         return;
@@ -779,11 +1064,11 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
         {
             searchMode_ = false;
             searchBuf_.clear();
-            searchText_.clear();
+            setSearchText(String());
         }
         else
         {
-            selectedLine_ = -1;
+            select(kNoSerial);
         }
         markDirty();
         e.consumed = true;
@@ -797,8 +1082,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
         {
             const size_t prev = utf8PrevOffset(searchBuf_, searchBuf_.size());
             searchBuf_.erase(prev, searchBuf_.size() - prev);
-            searchText_ = searchBuf_;
-            markDirty();
+            setSearchText(searchBuf_);
             e.consumed = true;
             return;
         }
@@ -899,19 +1183,26 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
     else
     {
         // Not in input — arrow keys scroll log / move selection
-        if (e.key == ig::retained::Key::Up)
+        const bool up = e.key == ig::retained::Key::Up;
+        if (up || e.key == ig::retained::Key::Down)
         {
-            if (selectedLine_ > 0) selectedLine_--;
-            markDirty();
             e.consumed = true;
+            const int count = static_cast<int>(visibleRows().size());
+            if (count == 0) return;
+            const int from = selected_ == kNoSerial ? (up ? count : 0) : firstRowFrom(selected_);
+            const bool onRow = from < count && visibleRows()[static_cast<size_t>(from)].serial == selected_;
+            const int row = Math::max2(0, Math::min2(up ? from - 1 : from + (onRow ? 1 : 0), count - 1));
+            showRow(row);
+            select(visibleRows()[static_cast<size_t>(row)].serial);
             return;
         }
-        if (e.key == ig::retained::Key::Down)
+        if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
         {
-            const int visCount = static_cast<int>(visibleLines().size());
-            if (selectedLine_ < visCount - 1) selectedLine_++;
-            markDirty();
-            e.consumed = true;
+            if (const LogEntry* entry = selectedEntry())
+            {
+                e.consumed = true;
+                WidgetApp::instance().emitGone(this, entryOpened, *entry);
+            }
             return;
         }
         // Tab to focus input
@@ -932,8 +1223,7 @@ void ConsoleWidget::onTextInput(KeyEvent& e)
     if (searchMode_ && !inputFocused_)
     {
         searchBuf_ += e.text;
-        searchText_ = searchBuf_;
-        markDirty();
+        setSearchText(searchBuf_);
         e.consumed = true;
         return;
     }

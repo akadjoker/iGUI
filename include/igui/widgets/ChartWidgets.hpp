@@ -105,7 +105,8 @@ private:
     Rect barRect() const;
     Rect handleRect(int idx) const;
     int hitStop(float mx, float my) const;
-    void sortStops();
+    int insertStop(float pos, const Color& color); // its index
+    int placeStop(int idx);                        // in order again; its index now
     void emit();
 };
 
@@ -294,6 +295,7 @@ public:
     void setSeriesVisible(int idx, bool v)
     {
         series_[idx].visible = v;
+        dataRangeKnown_ = false;
         markDirty();
     }
 
@@ -317,17 +319,13 @@ public:
     }
 
     /// @brief Set the y-axis range and disable auto range.
-    void setYRange(float yMin, float yMax)
-    {
-        yMin_ = yMin;
-        yMax_ = yMax;
-        autoY_ = false;
-        markDirty();
-    }
+    void setYRange(float yMin, float yMax);
     /// @brief Enable or disable automatic y-axis range.
     void setAutoYRange(bool a)
     {
         autoY_ = a;
+        userY_ = false;
+        if (a) fixedY_ = false;
         markDirty();
     }
     /// @brief Set the maximum number of points per series.
@@ -370,8 +368,14 @@ private:
     String yLabel_;
 
     float yMin_ = 0, yMax_ = 1;
+    bool fixedY_ = false; // setYRange: what resetView() goes back to
+    bool userY_ = false;  // the automatic range is off because the view was panned or zoomed
     bool autoY_ = true;
     int maxPoints_ = 0;
+    // The least and the greatest value of the visible series, kept until the data changes (computeAutoRange runs in every paint)
+    bool dataRangeKnown_ = false;
+    bool dataAny_ = false;
+    float dataMin_ = 0, dataMax_ = 1;
 
     bool showGrid_ = true;
     bool showLegend_ = true;
@@ -409,7 +413,7 @@ enum class TangentMode
 
 struct CurveKey
 {
-    float time = 0;
+    double time = 0; // double: the curves of a Timeline clip hold the media's own time
     float value = 0;
     float tanInX = -0.1f, tanInY = 0;
     float tanOutX = 0.1f, tanOutY = 0;
@@ -527,7 +531,7 @@ public:
     float evaluate(int curveId, float time) const;
     /// @brief Evaluate a list of keys (sorted by time) without an editor: the same Hermite/Bezier
     /// curve.
-    static float evaluateKeys(const ct::Vector<CurveKey>& keys, float time);
+    static float evaluateKeys(const ct::Vector<CurveKey>& keys, double time);
     /// @brief The tangents of a key from its neighbours (what the Auto mode does while editing).
     /// With monotone, the curve never goes beyond its points (no overshoot between them).
     static void autoTangentsAt(ct::Vector<CurveKey>& keys, int keyIdx, bool monotone = false);
@@ -600,7 +604,8 @@ private:
 
     float snap(float val, float grid) const;
     void autoTangents(CurveData& c, int keyIdx);
-    float evalSegment(const CurveKey& k0, const CurveKey& k1, float t) const;
+    void endKeyDrag();
+    float evalSegment(const CurveKey& k0, const CurveKey& k1, double t) const;
 
     struct HitResult
     {

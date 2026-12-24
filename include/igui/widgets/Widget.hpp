@@ -323,6 +323,8 @@ struct PaintContext
     ///        @p width is the width of @p text when the caller has measured it
     ///        already (a negative one is measured here).
     String fitText(const String& text, float room, float width = -1.0f);
+    /// @brief The same, cut in the middle: a path keeps its start and, longer, its end.
+    String fitTextMiddle(const String& text, float room);
     /// @brief Prints @p text (@p width wide) from x, with its baseline at y. Text that runs past a
     ///        side of @p bounds is cut there: a widget never draws over its neighbours. Up and
     ///        down the clip is loose, so a taller font is not cut. Text that fits is printed
@@ -885,6 +887,9 @@ public:
     {
         (void) p;
     }
+    /// @brief Make this widget a drop target without a subclass: @p accepts says which payloads, @p received gets one that
+    ///        was dropped. It is asked before acceptsDrop. Empty functions take it away.
+    void setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received);
     /// @brief A drag passes over this widget or one inside it (window coordinates).
     virtual void onDragHover(const DragPayload& p, float x, float y)
     {
@@ -1145,6 +1150,29 @@ public:
         return layoutAlign_;
     }
 
+    /// @brief The size a BoxLayout gives the widget in place of its sizeHint(): 0 keeps the hint's.
+    ///        Along the box a stretch wins over it; across the box it counts with an alignment
+    ///        other than Fill.
+    void setFixedSize(float w, float h)
+    {
+        if (fixedSize_.x == w && fixedSize_.y == h) return;
+        fixedSize_ = { w, h };
+        markDirty();
+        invalidateLayout();
+    }
+    Vec2f fixedSize() const
+    {
+        return fixedSize_;
+    }
+    /// @brief sizeHint() with the fixed size over it: what a BoxLayout asks for.
+    Vec2f layoutHint() const
+    {
+        Vec2f hint = fixedSize_.x > 0.0f && fixedSize_.y > 0.0f ? fixedSize_ : sizeHint();
+        if (fixedSize_.x > 0.0f) hint.x = fixedSize_.x;
+        if (fixedSize_.y > 0.0f) hint.y = fixedSize_.y;
+        return hint;
+    }
+
     /// @brief Set stretch factor for parent layout expansion.
     void setStretch(float s)
     {
@@ -1169,6 +1197,7 @@ protected:
     bool focused_ = false;
     bool hovered_ = false;
     bool pressed_ = false;
+    bool tookPress_ = false; // a press was dispatched to it and its release was not yet (WidgetApp::bubble)
     bool acceptsFocus_ = false;
     bool tabStop_ = true;
     bool dirty_ = true;
@@ -1181,6 +1210,7 @@ protected:
     Edges margins_;
     Align layoutAlign_ = Align::Fill;
     float stretch_ = 0.0f;
+    Vec2f fixedSize_;
 
     String id_;
     ct::HashSet<String> tags_;
@@ -1192,6 +1222,9 @@ protected:
     float tooltipDelay_ = 0.6f; // seconds before tooltip appears
     CursorType cursor_ = CursorType::Arrow;
     Menu* contextMenu_ = nullptr;                      // owned - deleted in ~Widget
+    struct DropHandler;
+    DropHandler* dropHandler_ = nullptr;
+    bool dropHere(const DragPayload& p); // false: not taken (emits)
     const ig::retained::Font* overrideFont_ = nullptr; // optional per-widget font
 };
 

@@ -124,6 +124,7 @@ private:
     IconId typeToIcon(AssetType t) const;
     Color typeToColor(AssetType t) const;
     int hitItem(float mx, float my) const;
+    void itemsInSight(float top, float pitch, int cols, const Rect& view, int& first, int& end) const;
 
     struct GridLayout
     {

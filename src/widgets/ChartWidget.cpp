@@ -1666,6 +1666,73 @@ void Chart::paintBars(PaintContext& ctx, const Rect& b, const Rect& plot)
     ctx.drawLine(ax + 0.5f, ay, ax + 0.5f, ay + area.h);
 }
 
+// What a line with many points for each pixel covers: for each half pixel across, the edges of the line in `rows` (four y, see
+// DrawList::addBand). False when x goes back or a point is not a number: such a line is drawn point by point.
+static bool lineBand(const ct::Vector<Vec2>& line, float thickness, ct::Vector<Vec2>& cells, ct::Vector<float>& rows)
+{
+    const size_t n = line.size();
+    const float x0 = line[0].x;
+    const float width = line[n - 1].x - x0;
+    if (!(width >= 1.0f) || !(width < 20000.0f)) return false;
+    for (size_t i = 0; i < n; ++i)
+        if (!(line[i].y - line[i].y == 0.0f) || (i > 0 && !(line[i].x >= line[i - 1].x))) return false;
+
+    // The lowest and the highest y of the line in each quarter of a pixel.
+    const int count = static_cast<int>(ceilf(width * 4.0f));
+    cells.resize(static_cast<size_t>(count));
+    for (int k = 0; k < count; ++k) cells[static_cast<size_t>(k)] = Vec2{ 1e30f, -1e30f };
+    for (size_t i = 0; i + 1 < n; ++i)
+    {
+        const float xa = (line[i].x - x0) * 4.0f, xb = (line[i + 1].x - x0) * 4.0f;
+        const float ya = line[i].y, yb = line[i + 1].y;
+        int from = static_cast<int>(xa), to = static_cast<int>(xb);
+        if (from > count - 1) from = count - 1;
+        if (to > count - 1) to = count - 1;
+        const float slope = xb > xa ? (yb - ya) / (xb - xa) : 0.0f;
+        for (int k = from; k <= to; ++k)
+        {
+            const float y0 = k == from ? ya : ya + (static_cast<float>(k) - xa) * slope;
+            const float y1 = k == to ? yb : ya + (static_cast<float>(k + 1) - xa) * slope;
+            Vec2& c = cells[static_cast<size_t>(k)];
+            c.x = fminf(c.x, fminf(y0, y1));
+            c.y = fmaxf(c.y, fmaxf(y0, y1));
+        }
+    }
+
+    // The edges: the cells within reach, each let out by the half width of a round pen at its distance.
+    const float core = (thickness > 2.0f ? thickness - 1.0f : 1.0f) * 0.5f, reach = core + 1.0f;
+    const int around = static_cast<int>(ceilf(reach * 4.0f));
+    const int samples = count / 2 + 1;
+    rows.resize(static_cast<size_t>(samples) * 4);
+    for (int s = 0; s < samples; ++s)
+    {
+        float* row = &rows[static_cast<size_t>(s) * 4];
+        row[0] = row[1] = 1e30f;
+        row[2] = row[3] = -1e30f;
+        for (int d = -around; d < around; ++d)
+        {
+            const int k = s * 2 + d;
+            if (k < 0 || k >= count) continue;
+            const Vec2& c = cells[static_cast<size_t>(k)];
+            const float across = (static_cast<float>(d) + 0.5f) * 0.25f;
+            const float outer = reach * reach - across * across, inner = core * core - across * across;
+            if (outer > 0.0f)
+            {
+                const float r = sqrtf(outer);
+                row[0] = fminf(row[0], c.x - r);
+                row[3] = fmaxf(row[3], c.y + r);
+            }
+            if (inner > 0.0f)
+            {
+                const float r = sqrtf(inner);
+                row[1] = fminf(row[1], c.x - r);
+                row[2] = fmaxf(row[2], c.y + r);
+            }
+        }
+    }
+    return true;
+}
+
 // Lines and scatter: every visible series over a shared x axis, numeric when
 // any series has xs, the categories (or the indices) otherwise.
 void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
@@ -1837,14 +1904,26 @@ void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
         if (se.line && polyline_.size() >= 2)
         {
             ctx.line.SetColor(c.r, c.g, c.b, c.a);
-            ctx.drawPolyline(polyline_, lineWidth_, false);
+            const bool dense = static_cast<float>(polyline_.size()) > 2.0f * area.w;
+            if (dense && lineBand(polyline_, lineWidth_, bandCells_, bandRows_))
+                ctx.drawList.addBand(polyline_[0].x, 0.5f, &bandRows_[0], static_cast<int>(bandRows_.size() / 4), c);
+            else
+                ctx.drawPolyline(polyline_, lineWidth_, false);
         }
         const bool dots = se.markers && (!se.line || n <= 60);
-        for (size_t k = firstPoint; k < points_.size(); ++k)
+        // Many dots go in one piece, the one under the pointer over them.
+        const bool batch = dots && n > 60;
+        if (batch)
+        {
+            polyline_.clear();
+            for (size_t k = firstPoint; k < points_.size(); ++k) polyline_.push_back(Vec2{ points_[k].x + b.x, points_[k].y + b.y });
+            if (!polyline_.empty()) ctx.drawList.addCirclesFilled(&polyline_[0], static_cast<int>(polyline_.size()), markerSize_, c);
+        }
+        for (size_t k = batch && (hovered_.series != s) ? points_.size() : firstPoint; k < points_.size(); ++k)
         {
             const Point& pt = points_[k];
             const bool hot = hovered_.series == pt.series && hovered_.index == pt.index;
-            if (!dots && !hot)
+            if (!hot && (batch || !dots))
                 continue;
             const Color fill = hot ? lighten(c, 0.3f) : c;
             ctx.fill.SetColor(fill.r, fill.g, fill.b, fill.a);

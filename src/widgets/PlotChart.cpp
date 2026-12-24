@@ -2,6 +2,7 @@
 
 #include "PlotChart.hpp"
 #include "PlotChartCore.hpp"
+#include "FitClip.hpp"
 
 #ifndef NDEBUG
 #define IGUI_PLOT_REQUIRE(cond, message)                                                                           \
@@ -2155,6 +2156,7 @@ void PlotChart::paint(PaintContext& ctx)
     Impl& d = *impl_;
     const Rect a = absoluteRect();
     if (ctx.isClipped(a)) return;
+    FitClip fit(ctx, a, 160.0f, 80.0f);
     const Theme& t = Theme::instance();
     const PlotColors& pc = t.plot;
 

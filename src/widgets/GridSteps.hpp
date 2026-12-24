@@ -1,6 +1,6 @@
 #pragma once
 // ═════════════════════════════════════════════════════════════════════════════
-//  GridSteps.hpp — how many steps a loop over a float range takes, worked out before the loop.
+//  GridSteps.hpp — how many steps a loop over a range takes, worked out before the loop.
 //
 //  `for (float x = a; x < b; x += step)` does not end when step is 0, negative or NaN, or when x is so
 //  big that x + step == x (above 2^24 a float cannot add one), and with a huge range it draws a line for every
@@ -32,11 +32,12 @@ inline int pixelCap(float px)
 /// can land a step either side of first + k * step), but never more than maxCount. Zero when a number is NaN or
 /// infinite, `step` is not positive or `last` is before `first`. The count is worked out in double, so a range as
 /// wide as the floats are does not overflow it.
-inline int stepLimit(float first, float last, float step, int maxCount)
+inline int stepLimit(double first, double last, double step, int maxCount)
 {
-    if (maxCount <= 0 || !(step > 0.0f) || !(last >= first)) return 0;
-    if (!Math::isFinite(first) || !Math::isFinite(last) || !Math::isFinite(step)) return 0;
-    const double n = floor((static_cast<double>(last) - static_cast<double>(first)) / static_cast<double>(step)) + 2.0;
+    if (maxCount <= 0 || !(step > 0.0) || !(last >= first)) return 0;
+    // (infinite, or so far out that the difference would be)
+    if (!(fabs(first) <= 3.5e38) || !(fabs(last) <= 3.5e38) || !(step <= 3.5e38)) return 0;
+    const double n = floor((last - first) / step) + 2.0;
     if (!(n < static_cast<double>(maxCount))) return maxCount;
     return static_cast<int>(n);
 }

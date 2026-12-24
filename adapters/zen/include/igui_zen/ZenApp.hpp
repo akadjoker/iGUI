@@ -2,6 +2,7 @@
 #include <igui_zen/ExternalRaster.hpp>
 #include <igui_zen/GlRaster.hpp>
 #include <igui_zen/SoftRaster.hpp>
+#include "TitleBar.hpp"
 #include <WidgetApp.hpp>
 
 #include <ct/function.hpp>
@@ -273,6 +274,11 @@ public:
     // ── several windows ──────────────────────────────────────────────────
     bool supportsWindows() const;
     Window *mainWindow() { return main_; }
+    /// The window draws its own title bar: the system's is taken away (Placement::decorated = false makes the window without
+    /// it from the start), `bar` drags the window, its edges resize it, and the bar's buttons minimize, maximize and close it. The bar shows
+    /// the window's state. nullptr, or deleting the bar, gives the system's title bar back. w: nullptr is the main window. Not for a
+    /// window of the application's own (Config::window): false.
+    bool setTitleBar(ig::retained::TitleBar *bar, Window *w = nullptr);
     // Opens a window and makes it current, so widgets() builds its tree.
     // nullptr where windows are not supported or the window could not open.
     Window *openWindow(const WindowDesc &desc);
@@ -319,11 +325,16 @@ public:
         bool discardPreEdit_ = false;
         bool resetIme_ = false;
         ig::Rect textInputRect_;
+        ig::retained::TitleBar *titleBar_ = nullptr;
+        ig::retained::Signal<>::SlotId titleSlots_[4] = {};
+        bool resizable_ = true;
     };
 
 private:
     friend struct AppTestAccess;
     static void frameThunk(PlatformWindow *w, void *user);
+    static HitTestResult titleHit(PlatformWindow *w, int x, int y, void *user);
+    void dropTitleBar(Window *w);
     bool frameWindow(Window *w, bool driven); // false: nothing changed, the frame was not painted
     void idleWait(int ms);                    // where pump() waits when no window painted (ZenApp.cpp: the one place the adapter sleeps)
     void renderGl(Window *w);

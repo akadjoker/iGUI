@@ -31,13 +31,36 @@ namespace ig
 namespace retained
 {
 
-bool findSnap(const ct::Vector<float>& candidates, float t, float threshold, float& out)
+// The numbers of a time (Math has the float ones).
+namespace
+{
+bool finiteTime(double t)
+{
+    return fabs(t) <= 1.7e308;
+}
+double minTime(double a, double b)
+{
+    return b < a ? b : a;
+}
+double maxTime(double a, double b)
+{
+    return a < b ? b : a;
+}
+// NaN gives `keep`, everything else is kept within the times a timeline holds.
+double saneTime(double t, double keep)
+{
+    if (t != t) return keep;
+    return t < -kTimelineMaxTime ? -kTimelineMaxTime : (t > kTimelineMaxTime ? kTimelineMaxTime : t);
+}
+} // namespace
+
+bool findSnap(const ct::Vector<double>& candidates, double t, double threshold, double& out)
 {
     bool found = false;
-    float bestDistance = 0.0f;
+    double bestDistance = 0.0;
     for (size_t i = 0; i < candidates.size(); ++i)
     {
-        const float distance = std::fabs(candidates[i] - t);
+        const double distance = fabs(candidates[i] - t);
         // A NaN edge or time is nowhere near: it must not win (every comparison with it is false).
         if (!(distance <= threshold)) continue;
         if (found && distance >= bestDistance) continue;
@@ -48,16 +71,16 @@ bool findSnap(const ct::Vector<float>& candidates, float t, float threshold, flo
     return found;
 }
 
-float snapTime(const ct::Vector<float>& candidates, float t, float threshold)
+double snapTime(const ct::Vector<double>& candidates, double t, double threshold)
 {
-    float out = t;
+    double out = t;
     return findSnap(candidates, t, threshold, out) ? out : t;
 }
 
-float snapFrame(float t, float fps)
+double snapFrame(double t, double fps)
 {
-    if (!(fps > 0.0f) || !std::isfinite(t)) return t;
-    return std::round(t * fps) / fps;
+    if (!(fps > 0.0) || !finiteTime(t)) return t;
+    return round(t * fps) / fps;
 }
 
 } // namespace retained
@@ -269,18 +292,35 @@ ct::Vector<int> Timeline::visibleTracks() const
     return rows;
 }
 
+// The children of each track as lists, in the order of the tracks: a walk of the tree then looks at each track once. (Made for every
+// walk: track() gives the tracks out to be changed.)
+void Timeline::linkChildren() const
+{
+    const int count = trackCount();
+    firstChild_.clear();
+    firstChild_.resize(static_cast<size_t>(count) + 1, -1);
+    nextSibling_.resize(static_cast<size_t>(count));
+    for (int i = count - 1; i >= 0; --i)
+    {
+        const int parent = tracks_[i].parent;
+        if (parent < -1 || parent >= count) continue;
+        nextSibling_[i] = firstChild_[parent + 1];
+        firstChild_[parent + 1] = i;
+    }
+}
+
 // The rows into a vector that is kept from call to call (an idle frame must not allocate).
 void Timeline::collectVisibleTracks(ct::Vector<int>& rows) const
 {
     rows.clear();
+    linkChildren();
     auto visit = [&](auto&& self, int parent) -> void
     {
-        for (int i = 0; i < trackCount(); ++i)
-            if (tracks_[i].parent == parent)
-            {
-                rows.push_back(i);
-                if (tracks_[i].expanded) self(self, i);
-            }
+        for (int i = firstChild_[parent + 1]; i >= 0; i = nextSibling_[i])
+        {
+            rows.push_back(i);
+            if (tracks_[i].expanded) self(self, i);
+        }
     };
     visit(visit, -1);
 }
@@ -289,14 +329,14 @@ void Timeline::collectVisibleTracks(ct::Vector<int>& rows) const
 int Timeline::visibleTrackCount() const
 {
     int count = 0;
+    linkChildren();
     auto visit = [&](auto&& self, int parent) -> void
     {
-        for (int i = 0; i < trackCount(); ++i)
-            if (tracks_[i].parent == parent)
-            {
-                ++count;
-                if (tracks_[i].expanded) self(self, i);
-            }
+        for (int i = firstChild_[parent + 1]; i >= 0; i = nextSibling_[i])
+        {
+            ++count;
+            if (tracks_[i].expanded) self(self, i);
+        }
     };
     visit(visit, -1);
     return count;
@@ -377,11 +417,11 @@ void Timeline::clearTracks()
     markDirty();
 }
 
-int Timeline::addKeyframe(int trackId, float time)
+int Timeline::addKeyframe(int trackId, double time)
 {
     if (trackId < 0 || trackId >= static_cast<int>(tracks_.size())) return -1;
-    if (Math::isNaN(time)) return -1; // a keyframe nowhere would be a line that is not a number
-    time = Math::sane(time, 0.0f, -kTimelineMaxTime, kTimelineMaxTime);
+    if (time != time) return -1; // a keyframe nowhere would be a line that is not a number
+    time = saneTime(time, 0.0);
     dragMode_ = DragMode::None;
     auto& kfs = tracks_[trackId].keyframes;
     TimelineKeyframe kf;
@@ -408,13 +448,13 @@ void Timeline::removeKeyframe(int trackId, int keyIdx)
     }
 }
 
-int Timeline::addClip(int trackId, float start, float end, const String& label, const Color& color)
+int Timeline::addClip(int trackId, double start, double end, const String& label, const Color& color)
 {
     if (trackId < 0 || trackId >= static_cast<int>(tracks_.size())) return -1;
-    if (Math::isNaN(start) || Math::isNaN(end)) return -1; // a clip nowhere would be a rectangle that is not a number
+    if (start != start || end != end) return -1; // a clip nowhere would be a rectangle that is not a number
     TimelineClip clip;
-    clip.start = Math::sane(start, 0.0f, -kTimelineMaxTime, kTimelineMaxTime);
-    clip.end = Math::sane(end, 1.0f, -kTimelineMaxTime, kTimelineMaxTime);
+    clip.start = saneTime(start, 0.0);
+    clip.end = saneTime(end, 1.0);
     clip.label = label;
     clip.color = color;
     clip.id = nextClipId_++;
@@ -530,14 +570,14 @@ bool Timeline::dragTargetExists() const
     }
 }
 
-int Timeline::splitClip(int trackId, int clipIdx, float t)
+int Timeline::splitClip(int trackId, int clipIdx, double t)
 {
     if (trackId < 0 || trackId >= static_cast<int>(tracks_.size())) return -1;
     auto& clips = tracks_[trackId].clips;
     if (clipIdx < 0 || clipIdx >= static_cast<int>(clips.size())) return -1;
     TimelineClip second = clips[clipIdx];
     // (written so that a NaN t is refused too: every comparison with it is false)
-    if (!(t > second.start + 0.02f && t < second.end - 0.02f)) return -1;
+    if (!(t > second.start + 0.02 && t < second.end - 0.02)) return -1;
     second.id = nextClipId_++;
     second.offset = second.offset + (t - second.start) * second.speed;
     second.start = t;
@@ -627,7 +667,7 @@ void Timeline::clearKeySelection()
     markDirty();
 }
 
-int Timeline::clipAt(int trackId, float t) const
+int Timeline::clipAt(int trackId, double t) const
 {
     if (trackId < 0 || trackId >= trackCount()) return -1;
     const auto& clips = tracks_[trackId].clips;
@@ -636,12 +676,30 @@ int Timeline::clipAt(int trackId, float t) const
     return -1;
 }
 
-void Timeline::setTimeRange(float start, float end)
+void Timeline::setPlayhead(double t)
 {
-    if (!Math::isFinite(start) || !Math::isFinite(end)) return;
-    start = Math::sane(start, viewStart_, -kTimelineMaxTime, kTimelineMaxTime);
-    end = Math::sane(end, viewEnd_, -kTimelineMaxTime, kTimelineMaxTime);
-    if (end - start < 0.0001f) return;
+    playhead_ = saneTime(t, playhead_);
+    markDirty();
+}
+
+void Timeline::setMarkedRange(double in, double out)
+{
+    if (in != in || out != out)
+    {
+        clearMarkedRange();
+        return;
+    }
+    rangeIn_ = saneTime(in, 0.0);
+    rangeOut_ = saneTime(out, -1.0);
+    markDirty();
+}
+
+void Timeline::setTimeRange(double start, double end)
+{
+    if (!finiteTime(start) || !finiteTime(end)) return;
+    start = saneTime(start, viewStart_);
+    end = saneTime(end, viewEnd_);
+    if (end - start < 0.0001) return;
     viewStart_ = start;
     viewEnd_ = end;
     markDirty();
@@ -666,30 +724,24 @@ void Timeline::cancelGrab()
 //  Coordinate helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-float Timeline::timeToX(float t) const
+float Timeline::timeToX(double t) const
 {
-    Rect b = absoluteRect();
-    float contentW = std::max(1.0f, b.w - kHeaderW - edgePadding_ * 2);
-    return b.x + kHeaderW + edgePadding_ + (t - viewStart_) / (viewEnd_ - viewStart_) * contentW;
+    return timeMap(absoluteRect()).x(t);
 }
 
-float Timeline::xToTime(float x) const
+double Timeline::xToTime(float x) const
 {
-    Rect b = absoluteRect();
-    float contentW = std::max(1.0f, b.w - kHeaderW - edgePadding_ * 2);
-    return viewStart_ + (x - b.x - kHeaderW - edgePadding_) / contentW * (viewEnd_ - viewStart_);
+    return timeMap(absoluteRect()).t(x);
 }
 
 // timeToX / xToTime for a widget rectangle already in hand: the loops over every clip and every
 // key of a track run them thousands of times, and each timeToX() would walk up the parents to
-// find the same rectangle again. The arithmetic is the same.
+// find the same rectangle again.
 Timeline::TimeMap Timeline::timeMap(const Rect& b) const
 {
     TimeMap m;
-    m.bx = b.x;
-    m.header = kHeaderW;
-    m.edge = edgePadding_;
-    m.width = std::max(1.0f, b.w - kHeaderW - edgePadding_ * 2);
+    m.left = b.x + kHeaderW + edgePadding_;
+    m.width = Math::max2(1.0f, b.w - kHeaderW - edgePadding_ * 2);
     m.start = viewStart_;
     m.range = viewEnd_ - viewStart_;
     return m;
@@ -706,7 +758,7 @@ int Timeline::trackAtY(float y) const
     return rows[idx];
 }
 
-bool Timeline::pointAt(int trackId, float time, float& x, float& y)
+bool Timeline::pointAt(int trackId, double time, float& x, float& y)
 {
     if (time < viewStart_ || time > viewEnd_) return false;
     const Rect b = absoluteRect();
@@ -759,9 +811,9 @@ static constexpr float kFadeHandleInset = 9.0f;
 
 // The length of a fade as it is drawn and grabbed: a length that is not a number, or is negative,
 // is no fade, and an enormous one is as long as a time of the timeline can be.
-static float fadeLength(float fade)
+static double fadeLength(double fade)
 {
-    return Math::sane(fade, 0.0f, 0.0f, kTimelineMaxTime);
+    return maxTime(0.0, saneTime(fade, 0.0));
 }
 
 float Timeline::fadeHandleX(const TimelineClip& clip, bool out) const
@@ -828,22 +880,21 @@ bool Timeline::overClipEdge(float mx, float my) const
     return false;
 }
 
-float Timeline::snapLimit() const
+double Timeline::snapLimit() const
 {
-    Rect b = absoluteRect();
-    const float contentW = std::max(1.0f, b.w - kHeaderW - edgePadding_ * 2);
-    return 8.0f * (viewEnd_ - viewStart_) / contentW;
+    const TimeMap m = timeMap(absoluteRect());
+    return 8.0 * m.range / m.width;
 }
 
 // Every time worth snapping to: zero, the playhead, the application's targets, the keyframes of
 // every track and the edges of the clips. The clip being dragged and its linked partners are left
 // out, and so is the keyframe being dragged.
 void Timeline::snapCandidates(int track, int clip, int keyTrack, int key,
-        ct::Vector<float>& out) const
+        ct::Vector<double>& out) const
 {
     out.clear();
     const int link = track >= 0 && clip >= 0 ? tracks_[track].clips[clip].link : -1;
-    out.push_back(0.0f);
+    out.push_back(0.0);
     out.push_back(playhead_);
     for (size_t i = 0; i < snapTargets_.size(); ++i) out.push_back(snapTargets_[i]);
     for (int ti = 0; ti < trackCount(); ++ti)
@@ -867,20 +918,20 @@ void Timeline::snapCandidates(int track, int clip, int keyTrack, int key,
     }
 }
 
-bool Timeline::snapToEdges(float t, int track, int clip, int keyTrack, int key, float& out) const
+bool Timeline::snapToEdges(double t, int track, int clip, int keyTrack, int key, double& out) const
 {
     if (!snapping_) return false;
-    ct::Vector<float> candidates;
+    ct::Vector<double> candidates;
     snapCandidates(track, clip, keyTrack, key, candidates);
     return findSnap(candidates, t, snapLimit(), out);
 }
 
 // Pulls t to the nearest edge, keyframe or the playhead when it is within a few pixels, and to a
 // whole frame when nothing is that close.
-float Timeline::snap(float t, int track, int clip, int keyTrack, int key) const
+double Timeline::snap(double t, int track, int clip, int keyTrack, int key) const
 {
     if (!snapping_) return t;
-    float edge = t;
+    double edge = t;
     if (snapToEdges(t, track, clip, keyTrack, key, edge)) return edge;
     return snapFrame(t, fps_);
 }
@@ -1163,8 +1214,8 @@ void Timeline::onMousePress(MouseEvent& e)
                     }
                     else
                     {
-                        const float time = std::max(clip.offset,
-                                std::min(clip.offset + (clip.end - clip.start) * clip.speed,
+                        const double time = maxTime(clip.offset,
+                                minTime(clip.offset + (clip.end - clip.start) * clip.speed,
                                         clip.offset + (xToTime(e.x) - clip.start) * clip.speed));
                         const float f = 1.0f - (e.y - cy - 2.0f) / (ch - 4.0f);
                         const float value = std::max(clip.envelopeMin,
@@ -1247,7 +1298,7 @@ void Timeline::onMousePress(MouseEvent& e)
     if (e.clickCount >= 2)
     {
         clearSelection();
-        const int key = addKeyframe(ti, std::clamp(xToTime(e.x), viewStart_, viewEnd_));
+        const int key = addKeyframe(ti, maxTime(viewStart_, minTime(viewEnd_, xToTime(e.x))));
         onKeyframeAdded.emit(ti, key);
         e.consumed = true;
         return;
@@ -1367,8 +1418,8 @@ void Timeline::onMouseRelease(MouseEvent& e)
     const bool keyDragged = dragMode_ == DragMode::MoveKey && dragTrack_ >= 0 &&
                             dragTrack_ < static_cast<int>(tracks_.size()) && dragIndex_ >= 0 &&
                             dragIndex_ < static_cast<int>(tracks_[dragTrack_].keyframes.size());
-    const float droppedTime = keyDragged ? tracks_[dragTrack_].keyframes[dragIndex_].time : 0.0f;
-    const float startTime = dragOrigTime_;
+    const double droppedTime = keyDragged ? tracks_[dragTrack_].keyframes[dragIndex_].time : 0.0;
+    const double startTime = dragOrigTime_;
     dragMoved_ = false;
     dragMode_ = DragMode::None;
     dragTrack_ = -1;
@@ -1408,7 +1459,7 @@ void Timeline::onMouseRelease(MouseEvent& e)
     {
         for (size_t i = 0; i < keyGroup.size(); ++i)
         {
-            const float now = tracks_[keyGroup[i].track].keyframes[keyGroup[i].key].time;
+            const double now = tracks_[keyGroup[i].track].keyframes[keyGroup[i].key].time;
             if (now != keyGroup[i].time && app.emitGone(this, onKeyframeDropped, keyGroup[i].track, keyGroup[i].key, keyGroup[i].time, now)) return;
         }
     }
@@ -1498,7 +1549,7 @@ void Timeline::onMouseMove(MouseEvent& e)
 
         case DragMode::Pan:
         {
-            float dt = xToTime(dragStartX_) - xToTime(e.x);
+            const double dt = xToTime(dragStartX_) - xToTime(e.x);
             viewStart_ = panStartView_ + dt;
             viewEnd_ = panStartEnd_ + dt;
             markDirty();
@@ -1507,21 +1558,21 @@ void Timeline::onMouseMove(MouseEvent& e)
         }
         case DragMode::MoveKey:
         {
-            float dt = xToTime(e.x) - xToTime(dragStartX_);
-            const float snapped = snap(dragOrigTime_ + dt, -1, -1, dragTrack_, dragIndex_);
-            const float time = std::clamp(snapped, viewStart_, viewEnd_);
+            const double dt = xToTime(e.x) - xToTime(dragStartX_);
+            const double snapped = snap(dragOrigTime_ + dt, -1, -1, dragTrack_, dragIndex_);
+            const double time = maxTime(viewStart_, minTime(viewEnd_, snapped));
             dragMoved_ = true;
             // Several selected keys move together by the same amount, each on its own track.
             if (keyGroup_.size() > 1)
             {
-                float delta = time - dragOrigTime_;
-                float earliest = keyGroup_[0].time;
+                double delta = time - dragOrigTime_;
+                double earliest = keyGroup_[0].time;
                 for (size_t i = 1; i < keyGroup_.size(); ++i)
-                    earliest = std::min(earliest, keyGroup_[i].time);
-                delta = std::max(delta, -earliest);
+                    earliest = minTime(earliest, keyGroup_[i].time);
+                delta = maxTime(delta, -earliest);
                 for (size_t i = 0; i < keyGroup_.size(); ++i)
                 {
-                    const float moved = keyGroup_[i].time + delta;
+                    const double moved = keyGroup_[i].time + delta;
                     tracks_[keyGroup_[i].track].keyframes[keyGroup_[i].key].time = moved;
                     onKeyframeMoved.emit(keyGroup_[i].track, keyGroup_[i].key, moved);
                 }
@@ -1545,24 +1596,24 @@ void Timeline::onMouseMove(MouseEvent& e)
 
         case DragMode::MoveClip:
         {
-            const float dt = xToTime(e.x) - xToTime(dragStartX_);
-            const float len = dragOrigEnd_ - dragOrigTime_;
-            float start = dragOrigTime_ + dt;
-            float edge = 0.0f;
+            const double dt = xToTime(e.x) - xToTime(dragStartX_);
+            const double len = dragOrigEnd_ - dragOrigTime_;
+            double start = dragOrigTime_ + dt;
+            double edge = 0.0;
             if (snapToEdges(start, dragTrack_, dragIndex_, -1, -1, edge)) start = edge;
             else if (snapToEdges(start + len, dragTrack_, dragIndex_, -1, -1, edge))
                 start = edge - len;
             else if (snapping_)
                 start = snapFrame(start, fps_);
-            start = std::max(0.0f, start);
+            start = maxTime(0.0, start);
             // Several selected clips move together by the same amount, each on its own track.
             if (dragGroup_.size() > 1)
             {
-                float delta = start - dragOrigTime_;
-                float earliest = dragGroup_[0].start;
+                double delta = start - dragOrigTime_;
+                double earliest = dragGroup_[0].start;
                 for (size_t i = 1; i < dragGroup_.size(); ++i)
-                    earliest = std::min(earliest, dragGroup_[i].start);
-                delta = std::max(delta, -earliest);
+                    earliest = minTime(earliest, dragGroup_[i].start);
+                delta = maxTime(delta, -earliest);
                 for (size_t i = 0; i < dragGroup_.size(); ++i)
                 {
                     auto& moved = tracks_[dragGroup_[i].track].clips[dragGroup_[i].clip];
@@ -1598,13 +1649,13 @@ void Timeline::onMouseMove(MouseEvent& e)
         }
         case DragMode::ResizeClipL:
         {
-            const float dt = xToTime(e.x) - xToTime(dragStartX_);
+            const double dt = xToTime(e.x) - xToTime(dragStartX_);
             auto& clip = tracks_[dragTrack_].clips[dragIndex_];
-            float start = snap(dragOrigTime_ + dt, dragTrack_, dragIndex_);
+            double start = snap(dragOrigTime_ + dt, dragTrack_, dragIndex_);
             // Trimming the head cannot reveal media before its first frame.
             if (clip.sourceLength > 0)
-                start = std::max(start, dragOrigTime_ - dragOrigOffset_ / clip.speed);
-            start = std::max(0.0f, std::min(start, clip.end - 0.04f));
+                start = maxTime(start, dragOrigTime_ - dragOrigOffset_ / clip.speed);
+            start = maxTime(0.0, minTime(start, clip.end - 0.04));
             if (clip.sourceLength > 0)
                 clip.offset = dragOrigOffset_ + (start - dragOrigTime_) * clip.speed;
             clip.start = start;
@@ -1616,12 +1667,12 @@ void Timeline::onMouseMove(MouseEvent& e)
         }
         case DragMode::ResizeClipR:
         {
-            const float dt = xToTime(e.x) - xToTime(dragStartX_);
+            const double dt = xToTime(e.x) - xToTime(dragStartX_);
             auto& clip = tracks_[dragTrack_].clips[dragIndex_];
-            float end = snap(dragOrigEnd_ + dt, dragTrack_, dragIndex_);
-            end = std::max(end, clip.start + 0.04f);
+            double end = snap(dragOrigEnd_ + dt, dragTrack_, dragIndex_);
+            end = maxTime(end, clip.start + 0.04);
             if (clip.sourceLength > 0)
-                end = std::min(end, clip.start + (clip.sourceLength - clip.offset) / clip.speed);
+                end = minTime(end, clip.start + (clip.sourceLength - clip.offset) / clip.speed);
             clip.end = end;
             dragMoved_ = true;
             onClipChanged.emit(dragTrack_, dragIndex_);
@@ -1636,10 +1687,10 @@ void Timeline::onMouseMove(MouseEvent& e)
             const bool out = dragMode_ == DragMode::MoveFadeOut;
             // The handle follows the pointer by how far it has moved since it was grabbed: the
             // fade in gets longer to the right, the fade out to the left.
-            // (fmaxf and fminf drop a NaN: a clip or a fade that is not a number asks for 0)
-            const float moved = xToTime(e.x) - xToTime(dragStartX_);
-            const float fade = fmaxf(0.0f,
-                    fminf(clip.end - clip.start, dragOrigFade_ + (out ? -moved : moved)));
+            // (fmax and fmin drop a NaN: a clip or a fade that is not a number asks for 0)
+            const double moved = xToTime(e.x) - xToTime(dragStartX_);
+            const double fade = fmax(0.0,
+                    fmin(clip.end - clip.start, dragOrigFade_ + (out ? -moved : moved)));
             (out ? clip.fadeOut : clip.fadeIn) = fade; // the application may change it back
             dragMoved_ = true;
             markDirty();
@@ -1658,13 +1709,13 @@ void Timeline::onMouseMove(MouseEvent& e)
             while (row < static_cast<int>(rows.size()) && rows[row] != dragTrack_) ++row;
             const float cy = b.y + kRulerH + row * kTrackH - verticalScroll_ + 3;
             const float ch = kTrackH - 6;
-            float time = clip.offset + (xToTime(e.x) - clip.start) * clip.speed;
-            const float lo = clip.offset, hi = clip.offset + (clip.end - clip.start) * clip.speed;
-            time = std::max(lo, std::min(hi, time));
+            double time = clip.offset + (xToTime(e.x) - clip.start) * clip.speed;
+            const double lo = clip.offset, hi = clip.offset + (clip.end - clip.start) * clip.speed;
+            time = maxTime(lo, minTime(hi, time));
             // Points keep their order along the clip.
-            if (dragKey_ > 0) time = std::max(time, clip.envelope[dragKey_ - 1].time + 0.001f);
+            if (dragKey_ > 0) time = maxTime(time, clip.envelope[dragKey_ - 1].time + 0.001);
             if (dragKey_ + 1 < static_cast<int>(clip.envelope.size()))
-                time = std::min(time, clip.envelope[dragKey_ + 1].time - 0.001f);
+                time = minTime(time, clip.envelope[dragKey_ + 1].time - 0.001);
             const float f = 1.0f - (e.y - cy - 2.0f) / (ch - 4.0f);
             const float value = std::max(clip.envelopeMin,
                     std::min(clip.envelopeMax,
@@ -1683,13 +1734,12 @@ void Timeline::onMouseMove(MouseEvent& e)
         {
             // The clip keeps the same piece of media but takes more or less time: that is the
             // speed.
-            const float dt = xToTime(e.x) - xToTime(dragStartX_);
+            const double dt = xToTime(e.x) - xToTime(dragStartX_);
             auto& clip = tracks_[dragTrack_].clips[dragIndex_];
-            const float used = (dragOrigEnd_ - dragOrigTime_) * dragOrigSpeed_; // seconds of media
-            float end = snap(dragOrigEnd_ + dt, dragTrack_, dragIndex_);
-            end = std::max(end, clip.start + 0.04f);
-            float speed = used / (end - clip.start);
-            speed = std::max(0.1f, std::min(32.0f, speed));
+            const double used = (dragOrigEnd_ - dragOrigTime_) * dragOrigSpeed_; // seconds of media
+            double end = snap(dragOrigEnd_ + dt, dragTrack_, dragIndex_);
+            end = maxTime(end, clip.start + 0.04);
+            const double speed = maxTime(0.1, minTime(32.0, used / (end - clip.start)));
             clip.speed = speed;
             clip.end = clip.start + used / speed;
             dragMoved_ = true;
@@ -1748,10 +1798,10 @@ void Timeline::onMouseScroll(MouseEvent& e)
         return;
     }
     // Wheel, or Shift + wheel: zoom the time (the width), centred on mouse X
-    float tAtMouse = std::max(viewStart_, xToTime(e.x));
-    float factor = (wheel > 0) ? 0.9f : 1.1f;
-    const float nextRange = (viewEnd_ - viewStart_) * factor;
-    if (!std::isfinite(nextRange) || nextRange < 0.001f || nextRange > 1000000.0f) return;
+    const double tAtMouse = maxTime(viewStart_, xToTime(e.x));
+    const double factor = (wheel > 0) ? 0.9 : 1.1;
+    const double nextRange = (viewEnd_ - viewStart_) * factor;
+    if (!finiteTime(nextRange) || nextRange < 0.001 || nextRange > 1000000.0) return;
     viewStart_ = tAtMouse + (viewStart_ - tAtMouse) * factor;
     viewEnd_ = tAtMouse + (viewEnd_ - tAtMouse) * factor;
     markDirty();
@@ -1864,9 +1914,9 @@ bool Timeline::spanRect(const TimelineSpan& span, Rect& out) const
 {
     // (a span whose times are not numbers, or that ends before it starts, is not there; the infinities and
     // the enormous are as far as a time of the timeline goes)
-    const float start = Math::sane(span.start, 0.0f, -kTimelineMaxTime, kTimelineMaxTime);
-    const float end = Math::sane(span.end, 0.0f, -kTimelineMaxTime, kTimelineMaxTime);
-    if (Math::isNaN(span.start) || Math::isNaN(span.end) || !(end > start)) return false;
+    const double start = saneTime(span.start, 0.0);
+    const double end = saneTime(span.end, 0.0);
+    if (span.start != span.start || span.end != span.end || !(end > start)) return false;
     const Rect b = absoluteRect();
     const auto rows = visibleTracks();
     int rowA = -1, rowB = -1;
@@ -1988,14 +2038,14 @@ void Timeline::paintClipCurve(PaintContext& ctx, const TimeMap& tm, const Timeli
 {
     if (keys.empty() || !(max > min) || !(x1 > x0) || !Math::isFinite(max - min)) return;
     // Time is a straight line of x, so the media time of a pixel needs no xToTime each step.
-    const float t0 = clip.offset + (tm.t(x0) - clip.start) * clip.speed;
-    const float perPixel = (tm.t(x0 + 1.0f) - tm.t(x0)) * clip.speed;
-    if (!(perPixel > 0.0f) || !Math::isFinite(perPixel) || !Math::isFinite(t0)) return;
+    const double t0 = clip.offset + (tm.t(x0) - clip.start) * clip.speed;
+    const double perPixel = tm.range / tm.width * clip.speed;
+    if (!(perPixel > 0.0) || !finiteTime(perPixel) || !finiteTime(t0)) return;
     const float scale = (clipH - 4.0f) / (max - min), bottom = clipY + clipH - 2.0f;
     // (fmaxf and fminf drop a NaN: a value that is not a number is drawn at the top)
     const auto yOf = [&](float v)
     { return bottom - fmaxf(0.0f, fminf(max - min, v - min)) * scale; };
-    const auto xOf = [&](float t) { return x0 + (t - t0) / perPixel; };
+    const auto xOf = [&](double t) { return static_cast<float>(x0 + (t - t0) / perPixel); };
     curvePath_.clear();
     const int count = static_cast<int>(keys.size());
     float x = x0;
@@ -2068,31 +2118,33 @@ void Timeline::paintRuler(PaintContext& ctx, const Rect& b)
 void Timeline::paintTimeTicks(PaintContext& ctx, const Rect& b)
 {
     // Compute nice tick step
-    float range = viewEnd_ - viewStart_;
-    float rough = range / 10.0f;
-    float mag = std::pow(10.0f, std::floor(std::log10(rough)));
-    float norm = rough / mag;
-    float step;
-    if (norm < 1.5f) step = mag;
-    else if (norm < 3.5f)
+    const double range = viewEnd_ - viewStart_;
+    const double rough = range / 10.0;
+    const double mag = pow(10.0, floor(log10(rough)));
+    const double norm = rough / mag;
+    double step;
+    if (norm < 1.5) step = mag;
+    else if (norm < 3.5)
         step = 2 * mag;
-    else if (norm < 7.5f)
+    else if (norm < 7.5)
         step = 5 * mag;
     else
         step = 10 * mag;
 
     float asc = setupFont(ctx, ec().tlRulerText, 10.0f);
 
-    float tStart = std::floor(viewStart_ / step) * step;
+    const double tStart = floor(viewStart_ / step) * step;
     // The ticks are counted before they are drawn: a range that is empty or not a number has none, and one so
-    // far from zero that adding the step to a time changes nothing (a float above 2^24 does not add one) has
-    // the one at its start, so the loop always ends.
-    int ticks = range > 0.0f && Math::isFinite(range) ? stepLimit(tStart, viewEnd_, step, pixelCap(b.w)) : 0;
-    const float far = fabsf(tStart) > fabsf(viewEnd_) ? fabsf(tStart) : fabsf(viewEnd_);
+    // far from zero that adding the step to a time changes nothing has the one at its start, so the loop always ends.
+    int ticks = range > 0.0 && finiteTime(range) ? stepLimit(tStart, viewEnd_, step, pixelCap(b.w)) : 0;
+    const double far = maxTime(fabs(tStart), fabs(viewEnd_));
     if (ticks > 1 && !(far + step > far)) ticks = 1;
-    float t = tStart;
-    for (int tick = 0; tick < ticks && t <= viewEnd_; ++tick, t += step)
+    // (a tick on the end of the view can come out a rounding past it)
+    const double last = viewEnd_ + step * 1e-6;
+    for (int tick = 0; tick < ticks; ++tick)
     {
+        const double t = tStart + tick * step;
+        if (t > last) break;
         float x = timeToX(t);
         if (x < b.x + kHeaderW || x > b.x + b.w) continue;
 
@@ -2101,20 +2153,20 @@ void Timeline::paintTimeTicks(PaintContext& ctx, const Rect& b)
         ctx.fillRect(x, b.y + kRulerH - 10, 1, 10);
 
         // Label
-        char buf[16];
-        if (fps_ > 0 && step < 1.0f && fabsf(t * fps_) < 2.0e9f)
-            snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::round(t * fps_)));
-        else if (t >= 60.0f && t < 2.0e9f)
+        char buf[24];
+        if (fps_ > 0 && step < 1.0 && fabs(t * fps_) < 1.0e15)
+            snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(round(t * fps_)));
+        else if (t >= 60.0 && t < 2.0e9)
             snprintf(buf, sizeof(buf), "%d:%02d", static_cast<int>(t) / 60,
                     static_cast<int>(t) % 60);
         else
-            numtext::cformat(buf, sizeof(buf), "%gs", roundf(t * 100.0f) / 100.0f);
+            numtext::cformat(buf, sizeof(buf), "%gs", round(t * 100.0) / 100.0);
 
         ctx.font.SetColor(ec().tlRulerText);
         ctx.font.Print(buf, x + 2, b.y + (kRulerH - 10.0f) * 0.5f + asc);
 
         // Minor ticks (4 subdivisions)
-        float minor = step / 4;
+        const double minor = step / 4;
         ctx.fill.SetColor(ec().tlTickMinor);
         for (int m = 1; m < 4; ++m)
         {
@@ -2125,21 +2177,21 @@ void Timeline::paintTimeTicks(PaintContext& ctx, const Rect& b)
     }
 }
 
-void Timeline::setBarRuler(float bpm, int beatsPerBar)
+void Timeline::setBarRuler(double bpm, int beatsPerBar)
 {
-    if (!(bpm > 0.0f) || !Math::isFinite(bpm))
+    if (!(bpm > 0.0) || !finiteTime(bpm))
     {
         clearBarRuler();
         return;
     }
-    barTempo_ = bpm < 1.0f ? 1.0f : (bpm > 999.0f ? 999.0f : bpm);
+    barTempo_ = bpm < 1.0 ? 1.0 : (bpm > 999.0 ? 999.0 : bpm);
     barBeats_ = beatsPerBar < 1 ? 1 : (beatsPerBar > 64 ? 64 : beatsPerBar);
     markDirty();
 }
 
 void Timeline::clearBarRuler()
 {
-    barTempo_ = 0.0f;
+    barTempo_ = 0.0;
     barBeats_ = 0;
     markDirty();
 }
@@ -2150,30 +2202,30 @@ void Timeline::clearBarRuler()
 // by the pixels there are (GridSteps.hpp), whatever the range of the view and the tempo.
 void Timeline::paintBarTicks(PaintContext& ctx, const Rect& b)
 {
-    const float range = viewEnd_ - viewStart_;
-    if (!(range > 0.0f) || !Math::isFinite(range)) return;
-    const float beatSec = 60.0f / barTempo_;
-    const float barSec = beatSec * static_cast<float>(barBeats_);
-    const float pxBar = fabsf(timeToX(barSec) - timeToX(0.0f));
+    const double range = viewEnd_ - viewStart_;
+    if (!(range > 0.0) || !finiteTime(range)) return;
+    const double beatSec = 60.0 / barTempo_;
+    const double barSec = beatSec * barBeats_;
+    const float pxBar = static_cast<float>(barSec / range * timeMap(b).width);
     const float pxBeat = pxBar / static_cast<float>(barBeats_);
     int every = 1;
     while (pxBar * static_cast<float>(every) < 36.0f && every < (1 << 24)) every *= 2;
-    const float step = barSec * static_cast<float>(every);
+    const double step = barSec * every;
     const bool barLines = every > 1 && pxBar >= 4.0f;
     const bool beatTicks = every == 1 && pxBeat >= 8.0f;
     const bool beatLabels = every == 1 && pxBeat >= 40.0f;
 
     const float asc = setupFont(ctx, ec().tlRulerText, 10.0f);
-    const float tStart = floorf(viewStart_ / step) * step;
+    const double tStart = floor(viewStart_ / step) * step;
     int ticks = stepLimit(tStart, viewEnd_, step, pixelCap(b.w));
-    const float far = fabsf(tStart) > fabsf(viewEnd_) ? fabsf(tStart) : fabsf(viewEnd_);
+    const double far = maxTime(fabs(tStart), fabs(viewEnd_));
     if (ticks > 1 && !(far + step > far)) ticks = 1;
     const float left = b.x + kHeaderW, right = b.x + b.w;
     for (int tick = 0; tick < ticks; ++tick)
     {
-        const float t = tStart + static_cast<float>(tick) * step;
+        const double t = tStart + tick * step;
         if (t > viewEnd_) break;
-        const double bar = floor(static_cast<double>(t) / static_cast<double>(barSec) + 0.5) + 1.0;
+        const double bar = floor(t / barSec + 0.5) + 1.0;
         const float x = timeToX(t);
         if (x >= left && x <= right)
         {
@@ -2192,7 +2244,7 @@ void Timeline::paintBarTicks(PaintContext& ctx, const Rect& b)
             ctx.fill.SetColor(ec().tlTickMinor);
             for (int m = 1; m < every; ++m)
             {
-                const float mx = timeToX(t + static_cast<float>(m) * barSec);
+                const float mx = timeToX(t + m * barSec);
                 if (mx < left || mx > right) continue;
                 ctx.fillRect(mx, b.y + kRulerH - 5, 1, 5);
             }
@@ -2201,7 +2253,7 @@ void Timeline::paintBarTicks(PaintContext& ctx, const Rect& b)
         {
             for (int k = 1; k < barBeats_; ++k)
             {
-                const float bx = timeToX(t + static_cast<float>(k) * beatSec);
+                const float bx = timeToX(t + k * beatSec);
                 if (bx < left || bx > right) continue;
                 ctx.fill.SetColor(ec().tlTickMinor);
                 ctx.fillRect(bx, b.y + kRulerH - 5, 1, 5);
@@ -2278,9 +2330,7 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
         float nameY = ty + (kTrackH - 10.0f) * 0.5f + ascName;
         int depth = 0;
         for (int p = trk.parent; p >= 0; p = tracks_[p].parent) ++depth;
-        bool children = false;
-        for (const auto& child: tracks_)
-            if (child.parent == ti) children = true;
+        const bool children = firstChild_[ti + 1] >= 0; // (linked by collectVisibleTracks above)
         ctx.pushClip({ b.x, b.y + kRulerH, kHeaderW - 2 * kBtn - kBtnGap - 10.0f,
             std::max(0.0f, b.h - kRulerH) });
         if (children) ctx.font.Print(trk.expanded ? "v" : ">", b.x + 6 + depth * 14, nameY);
@@ -2344,14 +2394,14 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
                 const float x0 = std::max(cx0, b.x + kHeaderW);
                 const float x1 = std::min(cx1, b.x + b.w);
                 const float mid = clipY + clipH * 0.5f;
-                float previous = clip.offset + (tm.t(x0) - clip.start) * clip.speed;
+                double previous = clip.offset + (tm.t(x0) - clip.start) * clip.speed;
                 ctx.fill.SetColor(255, 255, 255, 105);
                 for (float x = x0; x < x1; x += 2.0f)
                 {
-                    const float source =
+                    const double source =
                             clip.offset + (tm.t(x + 2.0f) - clip.start) * clip.speed;
-                    const float peak = peakProvider_(clip.media, std::min(previous, source),
-                            std::max(previous, source));
+                    const float peak = peakProvider_(clip.media, minTime(previous, source),
+                            maxTime(previous, source));
                     previous = source;
                     if (peak <= 0.0f) continue;
                     // the quiet parts show too: the loudness is drawn by its square root
@@ -2363,16 +2413,16 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
             // The fades: the line the loudness follows over them (equal power, like the mixer's),
             // the bar above the line darkened, and a handle at the top end of each when they can
             // be dragged.
-            const float fadeIn = fadeLength(clip.fadeIn), fadeOut = fadeLength(clip.fadeOut);
-            if (fadeIn > 0.0f || fadeOut > 0.0f || clip.editableFades)
+            const double fadeIn = fadeLength(clip.fadeIn), fadeOut = fadeLength(clip.fadeOut);
+            if (fadeIn > 0.0 || fadeOut > 0.0 || clip.editableFades)
             {
                 const float left = fmaxf(cx0, b.x + kHeaderW);
                 const float right = fminf(cx1, b.x + b.w);
                 const float top = clipY + 2.0f, bottom = clipY + clipH - 2.0f;
                 for (int side = 0; side < 2; ++side)
                 {
-                    const float length = side ? fadeOut : fadeIn;
-                    if (!(length > 0.0f)) continue;
+                    const double length = side ? fadeOut : fadeIn;
+                    if (!(length > 0.0)) continue;
                     const float fx0 = side ? tm.x(clip.end - length) : cx0;
                     const float fx1 = side ? cx1 : tm.x(clip.start + length);
                     const float from = fmaxf(left, fx0), to = fminf(right, fx1);
@@ -2577,10 +2627,10 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
             {
                 const int o = paintVisible_[oi];
                 // sorted by start: from here on nothing starts before this clip ends
-                if (trk.clips[o].start - trk.clips[a].end >= -0.01f) break;
-                const float s = std::max(trk.clips[a].start, trk.clips[o].start);
-                const float e = std::min(trk.clips[a].end, trk.clips[o].end);
-                if (e - s < 0.01f || trk.clips[a].generator >= 0 || trk.clips[o].generator >= 0)
+                if (trk.clips[o].start - trk.clips[a].end >= -0.01) break;
+                const double s = maxTime(trk.clips[a].start, trk.clips[o].start);
+                const double e = minTime(trk.clips[a].end, trk.clips[o].end);
+                if (e - s < 0.01 || trk.clips[a].generator >= 0 || trk.clips[o].generator >= 0)
                     continue;
                 const float x0 = tm.x(s), x1 = tm.x(e);
                 if (x1 < b.x + kHeaderW || x0 > b.x + b.w) continue;
