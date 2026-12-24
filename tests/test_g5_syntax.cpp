@@ -539,7 +539,7 @@ void testEditorEdits()
 double now()
 {
     timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
     return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
 }
 
@@ -551,45 +551,43 @@ String repeat(const char* unit, size_t length)
     return s;
 }
 
-// The best of a few runs of highlighting one line.
 double timeLine(const SH& hl, const String& line)
 {
-    double best = 1e9;
-    for (int run = 0; run < 5; ++run)
-    {
-        const double t0 = now();
-        const SH::HighlightResult r = hl.highlightLine(0, line, 0);
-        const double t = now() - t0;
-        if (t < best) best = t;
-        if (r.spans.empty() && !line.empty()) best = 1e9;
-    }
-    return best;
+    const double t0 = now();
+    const SH::HighlightResult r = hl.highlightLine(0, line, 0);
+    const double t = now() - t0;
+    return r.spans.empty() && !line.empty() ? 1e9 : t;
 }
 
 double timeFile(const SH& hl, const ct::Vector<String>& lines, size_t count)
 {
-    double best = 1e9;
-    for (int run = 0; run < 3; ++run)
+    const double t0 = now();
+    int state = 0;
+    size_t spans = 0;
+    for (size_t i = 0; i < count; ++i)
     {
-        const double t0 = now();
-        int state = 0;
-        size_t spans = 0;
-        for (size_t i = 0; i < count; ++i)
-        {
-            const SH::HighlightResult r = hl.highlightLine(static_cast<int>(i), lines[i % lines.size()], state);
-            state = r.state;
-            spans += r.spans.size();
-        }
-        const double t = now() - t0;
-        if (t < best && spans > 0) best = t;
+        const SH::HighlightResult r = hl.highlightLine(static_cast<int>(i), lines[i % lines.size()], state);
+        state = r.state;
+        spans += r.spans.size();
     }
-    return best;
+    const double t = now() - t0;
+    return spans > 0 ? t : 1e9;
 }
 
-void checkLinear(const char* what, double half, double full)
+// The best time of the half and of the whole, measured in turns: a busy machine slows both alike. More turns are taken while
+// the ratio looks bad; noise goes away with them, a quadratic cost (four times) does not.
+template <typename Half, typename Full>
+void checkLinear(const char* what, Half timeHalf, Full timeFull)
 {
-    // linear doubles; quadratic would be four times
-    const double ratio = full / (half > 1e-9 ? half : 1e-9);
+    double half = 1e9, full = 1e9, ratio = 0;
+    for (int run = 0; run < 15; ++run)
+    {
+        const double h = timeHalf(), f = timeFull();
+        if (h < half) half = h;
+        if (f < full) full = f;
+        ratio = full / (half > 1e-9 ? half : 1e-9);
+        if (run >= 2 && ratio < 3.2) break;
+    }
     printf("  %-54s %8.3f ms for half, %8.3f ms for all (x%.2f)\n", what, half * 1e3, full * 1e3, ratio);
     char label[160];
     snprintf(label, sizeof label, "%s: no quadratic slowdown", what);
@@ -618,11 +616,14 @@ void testLongLinesAndFiles()
         { &java, "java: a<a<a<...", "a<" },
     };
     for (const Case& c: lines)
-        checkLinear(c.name, timeLine(*c.hl, repeat(c.unit, 50000)), timeLine(*c.hl, repeat(c.unit, 100000)));
+    {
+        const String half = repeat(c.unit, 50000), full = repeat(c.unit, 100000);
+        checkLinear(c.name, [&] { return timeLine(*c.hl, half); }, [&] { return timeLine(*c.hl, full); });
+    }
     const ct::Vector<String> csLines = splitLines(readFile("Sample.cs"));
     const ct::Vector<String> javaLines = splitLines(readFile("Sample.java"));
-    checkLinear("c#: a file of 50000 lines (the sample over and over)", timeFile(cs, csLines, 25000), timeFile(cs, csLines, 50000));
-    checkLinear("java: a file of 50000 lines", timeFile(java, javaLines, 25000), timeFile(java, javaLines, 50000));
+    checkLinear("c#: a file of 50000 lines (the sample over and over)", [&] { return timeFile(cs, csLines, 25000); }, [&] { return timeFile(cs, csLines, 50000); });
+    checkLinear("java: a file of 50000 lines", [&] { return timeFile(java, javaLines, 25000); }, [&] { return timeFile(java, javaLines, 50000); });
     // the outline of the same files
     String big;
     for (int k = 0; k < 420; ++k)
