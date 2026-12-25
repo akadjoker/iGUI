@@ -484,6 +484,89 @@ void testSelectors()
     check(fonts == 2, "a long list of faces is cut and tolerated");
 }
 
+bool equals(const ig::String& out, const char* wanted)
+{
+    const size_t length = strlen(wanted);
+    if (out.size() == length && memcmp(out.data(), wanted, length) == 0) return true;
+    printf("log was [%.*s]\n", static_cast<int>(out.size()), out.data());
+    return false;
+}
+
+void testLog()
+{
+    Scene s;
+    ig::String out, other;
+    bool expanded = true, ticked = false;
+    int mode = 0;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.label("before");
+        if (mode == 1) c.logToString(out);
+        if (mode == 2) c.logToClipboard();
+        c.label("first");
+        c.sameLine();
+        c.label("beside");
+        c.treeNode("node##id", expanded);
+        c.indent();
+        c.checkbox("leaf", ticked);
+        c.unindent();
+        c.unindent();
+        c.logText("raw\n");
+        if (mode != 0) c.logToString(other);
+        c.label("after");
+        if (mode != 3) c.logFinish();
+        c.label("outside");
+        c.endWindow();
+    };
+
+    s.frame(build);
+    check(out.empty() && !s.context.isLogging(), "nothing is logged unasked");
+    mode = 1;
+    s.frame(build);
+    check(equals(out, "first beside\nnode\n    leafraw\nafter\n"), "lines and indentation");
+    check(other.empty() && !s.context.isLogging(), "a second log is ignored while one is open");
+    out.clear();
+    mode = 2;
+    s.frame(build);
+    check(strcmp(s.backend.clipboard, "first beside\nnode\n    leafraw\nafter\n") == 0,
+            "the log reaches the clipboard");
+    s.frame(build);
+    check(strcmp(s.backend.clipboard, "first beside\nnode\n    leafraw\nafter\n") == 0,
+            "the clipboard log starts empty again");
+
+    // Off screen items are logged too.
+    ig::String all;
+    int clicks = 0;
+    const auto tall = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("tall", ig::Rect(0.0f, 0.0f, 300.0f, 120.0f))) return;
+        c.logToString(all);
+        for (int i = 0; i < 30; ++i)
+        {
+            c.pushId(static_cast<uint64_t>(i));
+            if (c.button(i == 29 ? "last" : "row")) ++clicks;
+            c.popId();
+        }
+        c.endWindow();
+    };
+    Scene t;
+    t.frame(tall);
+    check(all.size() > 5u && memcmp(all.data() + all.size() - 5u, "last\n", 5u) == 0,
+            "a button scrolled out of view is logged, and endFrame closes the log");
+    check(!t.context.isLogging(), "no log survives the frame");
+    t.context.logText("nothing");
+    t.context.logFinish();
+    check(clicks == 0, "logging presses nothing");
+
+    // With room in the string and no log open, frames do not allocate.
+    mode = 2;
+    for (int i = 0; i < 4; ++i) s.frame(build);
+    const unsigned long long allocations = gAllocs;
+    for (int i = 0; i < 4; ++i) s.frame(build);
+    check(gAllocs == allocations, "a clipboard log does not allocate every frame");
+}
+
 int main()
 {
     testReference();
@@ -493,6 +576,7 @@ int main()
     testOptionsMenu();
     testSpeedTweaks();
     testSelectors();
+    testLog();
     if (gFailures == 0) printf("all colour and tools checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }

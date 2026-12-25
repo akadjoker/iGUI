@@ -1932,6 +1932,7 @@ bool Context::windowSubmittedRecently(const WindowState& window) const
 
 const DrawData& Context::endFrame()
 {
+    logFinish();
     navigateMenus();
     // Before the lists are gathered: the ring goes in the list of its item.
     if (navEnabled_)
@@ -3227,7 +3228,7 @@ bool Context::buttonImpl(StringView labelText, const Rect& bounds, const TextMet
     const StringView text = visibleLabel(labelText);
     const bool hovered = itemHovered(rect, clip, id);
     const bool clicked = repeatClick(id, rect, clip, itemClicked(rect, clip, id));
-    if (outOfView(rect, clip)) return clicked;
+    if (!logOut_ && outOfView(rect, clip)) return clicked;
     const Color background = hovered ? theme_.buttonHovered : theme_.buttonBackground;
     drawFrame(*drawList, rect, background, hovered ? theme_.inputBorderHover : theme_.buttonBorder,
             theme_.borderRadius, clip);
@@ -3280,7 +3281,7 @@ bool Context::textLink(StringView labelText, const Rect& bounds)
     const bool hovered = itemHovered(rect, clip, id);
     const bool clicked = itemClicked(rect, clip, id);
     if (hovered) pointerCursor_ = PointerCursor::Hand;
-    if (outOfView(rect, clip)) return clicked;
+    if (!logOut_ && outOfView(rect, clip)) return clicked;
     const StringView text = visibleLabel(labelText);
     const TextMetrics metrics = measureText(theme_.font, text, scaledFontSize());
     const Color color = hovered ? shade(theme_.linkColor, 1.25f) : theme_.linkColor;
@@ -3345,7 +3346,7 @@ bool Context::checkboxImpl(StringView labelText, bool& value, const Rect& bounds
     const bool hovered = itemHovered(hit, clip, id);
     const bool clicked = itemClicked(hit, clip, id);
     if (clicked) value = !value;
-    if (outOfView(widget, clip))
+    if (!logOut_ && outOfView(widget, clip))
     {
         if (clicked) item_.edited = true;
         return clicked;
@@ -3574,7 +3575,7 @@ bool Context::collapsingHeaderImpl(StringView labelText, bool& expanded, bool* o
         item_.toggledOpen = true;
     }
 
-    if (outOfView(rect, clip)) return expanded;
+    if (!logOut_ && outOfView(rect, clip)) return expanded;
 
     const Color background =
             style.selected ? theme_.selectableSelected
@@ -3663,7 +3664,7 @@ bool Context::treeNode(StringView labelText, bool& expanded, const TreeStyle& st
     }
     if (navEnabled_) treeRowKeys(id, arrowId, labelX, expanded, style);
 
-    if (outOfView(rect, clip)) return expanded;
+    if (!logOut_ && outOfView(rect, clip)) return expanded;
     if (style.selected)
         drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.selectableSelected, clip);
     else if (style.framed)
@@ -4862,7 +4863,7 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
                 shown ? items[static_cast<Span<const StringView>::size_type>(currentItem)]
                       : StringView(),
                 givenWidth, rect.height, flags);
-    if (!outOfView(rect, clip))
+    if (logOut_ || !outOfView(rect, clip))
         drawComboHeader(*drawList, rect,
             shown ? items[static_cast<Span<const StringView>::size_type>(currentItem)]
                   : StringView(),
@@ -6923,7 +6924,7 @@ bool Context::sliderCore(StringView labelText, double& value, double minimum, do
     bool changed = false;
     if (sliderChanged)
         changed = setScalarValue(value, dragged, low, high, integer, true, singlePrecision);
-    const bool visible = !outOfView(rect, clip);
+    const bool visible = logOut_ || !outOfView(rect, clip);
     const double normalized =
             minimum == maximum || !visible
                     ? 0.0
@@ -8872,7 +8873,7 @@ bool Context::inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, boo
     const bool enterReturnsTrue = (flags & InputTextFlags::EnterReturnsTrue) != 0u;
     const bool enterReturns = enterReturnsTrue && focused && enterPressed_;
     if (enterReturns) enterPressed_ = false;
-    if (!focused && outOfView(rect, clip)) return false;
+    if (!focused && !logOut_ && outOfView(rect, clip)) return false;
 
     const Color background = focused ? theme_.buttonHovered
                                      : (hovered ? theme_.buttonHovered : theme_.buttonBackground);
@@ -9345,7 +9346,7 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
         // Out of view there is no text to format; it still takes its turn at Tab.
         rect = contentRect(bounds);
         clip = contentClip();
-        if (outOfView(rect, clip))
+        if (!logOut_ && outOfView(rect, clip))
         {
             itemHovered(rect, clip, id);
             itemClicked(rect, clip, id);
@@ -10764,7 +10765,7 @@ void Context::progressBar(float value, float maximum, const Rect& bounds, String
 
     const Rect rect = contentRect(bounds);
     const Rect clip = contentClip();
-    if (outOfView(rect, clip)) return;
+    if (!logOut_ && outOfView(rect, clip)) return;
     drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.progressBackground, clip);
 
     if (value < 0.0f)
@@ -16984,6 +16985,7 @@ void Context::dummy(float width, float height)
 void Context::indent(float pixels)
 {
     if (!currentWindow() || pixels <= 0.0f) return;
+    if (logOut_) ++logDepth_;
     layout_.origin.x += pixels;
     layout_.cursor.x = layout_.origin.x;
     layout_.hasLastItem = false;
@@ -16992,6 +16994,7 @@ void Context::indent(float pixels)
 void Context::unindent(float pixels)
 {
     if (!currentWindow() || pixels <= 0.0f) return;
+    if (logOut_ && logDepth_ > 0) --logDepth_;
     const float nextOrigin = layout_.origin.x - pixels;
     layout_.origin.x = nextOrigin > layout_.baseOriginX ? nextOrigin : layout_.baseOriginX;
     layout_.cursor.x = layout_.origin.x;
@@ -17562,6 +17565,7 @@ TextMetrics Context::measureText(FontId font, StringView text, float logicalSize
 void Context::drawText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
         float logicalSize, const Color& color, const Rect& clip)
 {
+    if (logOut_) logRendered(text, position, logicalSize);
     // Text only goes down and right from its position.
     if (position.y > clip.y + clip.height + logicalSize ||
             position.x > clip.x + clip.width + logicalSize)
@@ -17569,6 +17573,61 @@ void Context::drawText(DrawList& drawList, FontId font, StringView text, const V
     if (!textProvider_ ||
             !textProvider_->appendText(drawList, font, text, position, logicalSize, color, clip))
         drawList.addText(text, position, font, logicalSize, color, clip);
+}
+
+void Context::logToString(ct::String& out)
+{
+    if (logOut_) return;
+    logOut_ = &out;
+    logDepth_ = 0;
+    logLineOpen_ = false;
+    logWrote_ = false;
+}
+
+void Context::logToClipboard()
+{
+    if (logOut_) return;
+    logClipboard_.clear();
+    logToString(logClipboard_);
+}
+
+void Context::logText(StringView text)
+{
+    if (!logOut_ || text.empty()) return;
+    for (StringView::size_type i = 0u; i < text.size(); ++i) logOut_->push_back(text[i]);
+    logLineOpen_ = text[text.size() - 1u] != '\n';
+    logWrote_ = true;
+}
+
+void Context::logFinish()
+{
+    if (!logOut_) return;
+    if (logWrote_ && logLineOpen_) logOut_->push_back('\n');
+    if (logOut_ == &logClipboard_ && !logClipboard_.empty())
+        backend_.setClipboardText(StringView(logClipboard_.data(), logClipboard_.size()));
+    logOut_ = nullptr;
+}
+
+void Context::logRendered(StringView text, const Vec2& position, float logicalSize)
+{
+    if (text.empty()) return;
+    ct::String& out = *logOut_;
+    if (logLineOpen_ && position.y > logLineY_ + logicalSize * 0.5f)
+    {
+        out.push_back('\n');
+        logLineOpen_ = false;
+    }
+    else if (logLineOpen_)
+        out.push_back(' ');
+    logLineY_ = position.y;
+    for (StringView::size_type i = 0u; i < text.size(); ++i)
+    {
+        if (!logLineOpen_)
+            for (int space = 0; space < logDepth_ * 4; ++space) out.push_back(' ');
+        out.push_back(text[i]);
+        logLineOpen_ = text[i] != '\n';
+    }
+    logWrote_ = true;
 }
 
 void Context::drawDragDropPreview()

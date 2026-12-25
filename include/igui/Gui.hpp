@@ -2070,6 +2070,26 @@ public:
     ///        baked size. Choosing one makes it the base font, under any pushFont().
     ///        Draws nothing and returns false when the provider lists no faces.
     bool fontSelector(StringView label, float width = 0.0f);
+    // ── Text log ─────────────────────────────────────────────────────────────
+    /// @brief Appends to `out` the text of everything submitted until logFinish(), in
+    ///        submission order: a new line when it goes down, a space otherwise, four
+    ///        spaces for each indent() made since here. Items scrolled out of view are
+    ///        included. Not captured: widget states and shapes (ticks, slider fills,
+    ///        arrows, separators), what a closed node, a collapsed window or a virtual
+    ///        list does not submit, custom DrawList text, text a widget shortens to fit
+    ///        (it is logged shortened) and anything drawn by endFrame(). Nodes are not
+    ///        opened for the log. `out` must live until logFinish(). Ignored while a
+    ///        log is already open; endFrame() closes it.
+    void logToString(ct::String& out);
+    /// @brief The same, and logFinish() puts the text in the clipboard.
+    void logToClipboard();
+    /// @brief Adds text to the open log as it is.
+    void logText(StringView text);
+    void logFinish();
+    bool isLogging() const
+    {
+        return logOut_ != nullptr;
+    }
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
     bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,
@@ -3528,6 +3548,13 @@ private:
     FontPush fonts_[kFontStackSize];
     int fontDepth_;
     void clearStyleStacks();
+    ct::String* logOut_ = nullptr;
+    ct::String logClipboard_;
+    float logLineY_ = 0.0f;
+    int logDepth_ = 0;
+    bool logLineOpen_ = false;
+    bool logWrote_ = false;
+    void logRendered(StringView text, const Vec2& position, float logicalSize);
     bool activeWidgetEdited_;
     WidgetId hotWidget_;
     // Tempo acumulado desde o primeiro frame, para o que anima sozinho (a barra
