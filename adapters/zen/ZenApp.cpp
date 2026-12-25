@@ -498,6 +498,9 @@ bool App::create(const Config &config)
     app.setTextureUpdateA8(
             [this](rt::TextureHandle t, const unsigned char* p, int w, int h)
             { return updateTextureA8(t, p, w, h); });
+    app.setTextureUpdateA8Region(
+            [this](rt::TextureHandle t, const unsigned char* p, int x, int y, int w, int h, int stride)
+            { return updateTextureA8Region(t, p, x, y, w, h, stride); });
     app.setTextureDestroy([this](rt::TextureHandle t) {
         for (auto it = uploadedTextures_.begin(); it != uploadedTextures_.end(); ++it)
         {
@@ -1265,7 +1268,16 @@ bool App::frameWindow(Window *w, bool driven)
         if (atlas_.dynamicColor())
             updateTexture(atlas_.dynamicTexture(), atlas_.dynamicPixels(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         else
-            updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
+        {
+            // The rectangle that changed when it is known, the whole page otherwise.
+            int x = 0, y = 0, width = 0, height = 0;
+            const int stride = atlas_.dynamicWidth();
+            if (!atlas_.dynamicDirtyRect(x, y, width, height) ||
+                    !updateTextureA8Region(atlas_.dynamicTexture(),
+                            atlas_.dynamicAlpha() + static_cast<size_t>(y) * static_cast<size_t>(stride) + x, x, y,
+                            width, height, stride))
+                updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), stride, atlas_.dynamicHeight());
+        }
         atlas_.clearDynamicDirty();
     }
     rt::Render();
@@ -1521,6 +1533,14 @@ bool App::updateTextureA8(rt::TextureHandle t, const unsigned char *alpha, int w
     if (external_)
         return external_->updateTextureA8(t, alpha, w, h);
     return useGl_ ? gl_.updateTextureA8(t, alpha, w, h) : raster_.updateTextureA8(t, alpha, w, h);
+}
+
+bool App::updateTextureA8Region(rt::TextureHandle t, const unsigned char *alpha, int x, int y, int w, int h, int stride)
+{
+    if (external_)
+        return external_->updateTextureA8Region(t, alpha, x, y, w, h, stride);
+    return useGl_ ? gl_.updateTextureA8Region(t, alpha, x, y, w, h, stride)
+                  : raster_.updateTextureA8Region(t, alpha, x, y, w, h, stride);
 }
 
 void App::presentWindow(Window *w)

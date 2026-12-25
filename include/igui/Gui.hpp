@@ -106,6 +106,9 @@ struct WindowState
     // application stopped submitting is not on screen, so it must not keep
     // catching the pointer (topWindowAt) or holding the modal lock.
     uint64_t lastFrame = 0;
+    // What it drew last frame, counted while metricsWindow() is open.
+    uint32_t drawnTriangles = 0u;
+    uint32_t drawnCommands = 0u;
     // Submetida agora pela primeira vez, ou depois de ter estado fora (ver
     // isWindowAppearing).
     bool appeared = false;
@@ -1871,6 +1874,13 @@ public:
     {
         return item_.toggledOpen;
     }
+    /// @brief Whether any of `rect` (display coordinates) can be seen here: inside the clip of the
+    ///        window or child being filled. For skipping work, not for occlusion by other windows.
+    bool isRectVisible(const Rect& rect) const
+    {
+        const Rect visible = intersect(rect, contentClip());
+        return visible.width > 0.0f && visible.height > 0.0f;
+    }
     // O item ainda cai dentro do que se vê: um item rolado para fora de um child
     // não é visível.
     bool isItemVisible() const
@@ -3401,7 +3411,6 @@ private:
         bool hasOuterBottom;
         bool fillsCell;
         // Set by a table inside one of the cells: the row has one, the pointer is over one.
-        bool rowHasTable;
         bool innerHovered;
         // A coluna do cabeçalho sob o ponteiro (ver tableHoveredColumn).
         int headerHoveredColumn;
@@ -3463,7 +3472,6 @@ private:
                   nested(false),
                   hasOuterBottom(false),
                   fillsCell(false),
-                  rowHasTable(false),
                   innerHovered(false),
                   headerHoveredColumn(-1),
                   contentY(0.0f),
@@ -3576,6 +3584,8 @@ private:
     uint32_t tableContainer() const;
     void drawTableColumnLines(float top, float bottom, const Rect& clip);
     void drawTableRowRest(float rowHeight);
+    void countDrawn(WindowState& window) const;
+    uint64_t metricsFrame_ = 0u;
     Rect tableRowStyleClip() const;
     // Onde está a lista de cada combo de conteúdo livre, em pixels do conteúdo. É
     // por id, como as listas: um combo fechado esquece onde estava (ver beginCombo).
@@ -3623,6 +3633,8 @@ private:
     // As larguras que cada coluna pediu, por tabela (ver TableStyle::sizingFixedFit):
     // o que o conteúdo de uma coluna mede vale para o frame seguinte.
     ct::HashMap<WidgetId, ct::Vector<float>> tableFitWidths_;
+    // Rows that were taller than the minimum last frame (0: not), for the alternate band.
+    ct::HashMap<WidgetId, ct::Vector<float>> tableRowHeights_;
     ct::HashMap<WidgetId, ct::Vector<float>> tableUserWidths_;
     // Mede a largura do conteúdo da célula em curso (o chamador já a submeteu) e
     // guarda-a na coluna dela do modelo.

@@ -1205,7 +1205,7 @@ void DrawList::addRectRounded(const Rect& rect, float radius, const Color& color
     }
     const Color edge(core.r, core.g, core.b, 0u);
 
-    // A crisp side lands on whole pixels; its corners move with it.
+    // A crisp line lands on whole pixels, never on a tie a GPU breaks its own way.
     float shiftX[2] = { 0.0f, 0.0f }, shiftY[2] = { 0.0f, 0.0f };
     if (crisp)
     {
@@ -1259,13 +1259,15 @@ void DrawList::addRectRounded(const Rect& rect, float radius, const Color& color
     const float y0 = top + radius + shiftY[0], y1 = bottom - radius + shiftY[1];
     if (x1 > x0)
     {
-        addLine(Vec2(x0, top), Vec2(x1, top), color, clip, thickness);
-        addLine(Vec2(x1, bottom), Vec2(x0, bottom), color, clip, thickness);
+        const float y = top + shiftY[0], low = bottom + shiftY[1];
+        addLine(Vec2(x0, y), Vec2(x1, y), color, clip, thickness);
+        addLine(Vec2(x1, low), Vec2(x0, low), color, clip, thickness);
     }
     if (y1 > y0)
     {
-        addLine(Vec2(right, y0), Vec2(right, y1), color, clip, thickness);
-        addLine(Vec2(left, y1), Vec2(left, y0), color, clip, thickness);
+        const float x = left + shiftX[0], far = right + shiftX[1];
+        addLine(Vec2(far, y0), Vec2(far, y1), color, clip, thickness);
+        addLine(Vec2(x, y1), Vec2(x, y0), color, clip, thickness);
     }
 }
 

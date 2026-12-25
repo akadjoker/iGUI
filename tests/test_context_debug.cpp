@@ -424,10 +424,57 @@ void testConfigUsed()
     }
 }
 
+// Two scroll bars with one id, isRectVisible() and the counts of each window.
+void testBarsAndCounts()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    ig::ContextConfig config = context.config();
+    config.debugLog = true;
+    context.setConfig(config);
+    bool same = false, inside = false, outside = true, metrics = true;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("main", ig::Rect(300.0f, 0.0f, 400.0f, 600.0f)))
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                if (c.beginChild(i == 0 || same ? "a" : "b", 60.0f))
+                    for (int k = 0; k < 12; ++k) c.label("line");
+                c.endChild();
+            }
+            inside = c.isRectVisible(ig::Rect(290.0f, 100.0f, 30.0f, 10.0f));
+            outside = c.isRectVisible(ig::Rect(100.0f, 100.0f, 30.0f, 10.0f));
+            c.endWindow();
+        }
+        c.metricsWindow(&metrics);
+    };
+    harness.frame(build);
+    harness.frame(build);
+    check(countOf(context, Kind::IdClash) == 0, "bars of two children do not clash");
+    check(inside && !outside, "isRectVisible");
+    ig::String text;
+    harness.frame(
+            [&](ig::Context& c)
+            {
+                c.logToString(text);
+                build(c);
+                c.logFinish();
+            });
+    check(strstr(text.c_str(), " triangles, ") != nullptr, "the metrics count each window");
+    check(strstr(text.c_str(), "  0 triangles, ") == nullptr, "... and each one drew something");
+    same = true;
+    harness.frame(build);
+    harness.frame(build);
+    check(countOf(context, Kind::IdClash) >= 1, "two bars with one id clash");
+}
+
 } // namespace
 
 int main()
 {
+    testBarsAndCounts();
     testOff();
     testNoFalseClash();
     testClash();

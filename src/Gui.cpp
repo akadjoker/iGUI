@@ -2120,6 +2120,9 @@ const DrawData& Context::endFrame()
         const WindowState* window = windows_.get(windowOrder_[i]);
         if (window && window->open && window->lastFrame == frameNumber_) ++frameStats_.windows;
     }
+    if (metricsFrame_ == frameNumber_)
+        for (ct::Vector<WindowHandle>::size_type i = 0; i < windowOrder_.size(); ++i)
+            if (WindowState* window = windows_.get(windowOrder_[i])) countDrawn(*window);
     if (frame_.deltaSeconds > 0.0f)
     {
         const float rate = 1.0f / frame_.deltaSeconds;
@@ -2635,6 +2638,7 @@ void Context::drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& cli
 void Context::paintScrollbar(DrawList& drawList, const Rect& track, const Rect& thumb,
         const Color& trackColor, const Rect& clip, WidgetId id)
 {
+    if (debug_) debugSubmit(id, 8u);
     const float rounding = theme_.scrollbarRounding > 0.0f && theme_.scrollbarRounding < 1.0e4f
                                    ? theme_.scrollbarRounding
                                    : 0.0f;
@@ -13563,9 +13567,26 @@ Rect Context::windowDrawClip() const
                            : Rect(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
 }
 
+void Context::countDrawn(WindowState& window) const
+{
+    uint32_t indices = 0u;
+    window.drawnCommands = 0u;
+    const DrawList* lists[2] = { &window.drawList, &window.overlayDrawList };
+    for (int k = 0; k < 2; ++k)
+    {
+        const DrawData data = lists[k]->data(frame_.displaySize, frame_.dpiScale);
+        window.drawnCommands += static_cast<uint32_t>(data.commands.size());
+        for (Span<const DrawCommand>::size_type i = 0; i < data.commands.size(); ++i)
+            if (data.commands[i].type == DrawCommandType::Geometry)
+                indices += data.commands[i].payload.geometry.indexCount;
+    }
+    window.drawnTriangles = indices / 3u;
+}
+
 void Context::metricsWindow(bool* open)
 {
     if (open && !*open) return;
+    metricsFrame_ = frameNumber_;
     WindowOptions options;
     options.autoResize = true;
     const auto line = [this](const char* format, auto... values)
@@ -13594,10 +13615,12 @@ void Context::metricsWindow(bool* open)
         {
             const WindowState* window = windows_.get(windowOrder_[i]);
             if (!window || !window->open || !windowSubmittedRecently(*window)) continue;
-            line("%llx  %.0f, %.0f  %.0f x %.0f", static_cast<unsigned long long>(window->id),
+            line("%llx  %.0f, %.0f  %.0f x %.0f  %u triangles, %u commands",
+                    static_cast<unsigned long long>(window->id),
                     static_cast<double>(window->bounds.x), static_cast<double>(window->bounds.y),
                     static_cast<double>(window->bounds.width),
-                    static_cast<double>(window->bounds.height));
+                    static_cast<double>(window->bounds.height), window->drawnTriangles,
+                    window->drawnCommands);
         }
     }
     endWindow();
@@ -14190,7 +14213,6 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     {
         if (inCell)
         {
-            table_->rowHasTable = true;
             fillEdgeSet_ = fillsCell;
             fillEdge_ = outer.right();
         }
@@ -14373,7 +14395,6 @@ void Context::endChild()
                               : nullptr;
         if (state.inCell)
         {
-            table_->rowHasTable = true;
             fillEdgeSet_ = state.fillsCell;
             fillEdge_ = state.outer.right();
         }
@@ -15556,7 +15577,6 @@ void Context::TableState::reset()
     nested = false;
     hasOuterBottom = false;
     fillsCell = false;
-    rowHasTable = false;
     innerHovered = false;
     headerHoveredColumn = -1;
     contentY = 0.0f;
@@ -16291,7 +16311,6 @@ bool Context::tableNextColumn()
     if (table_->column == 0)
     {
         ++table_->row;
-        table_->rowHasTable = false;
         drawTableRowStyle();
     }
     const int model = tableModelColumn(table_->column);
@@ -16361,8 +16380,16 @@ void Context::drawTableRowStyle()
     const Rect clip = tableRowStyleClip();
     const float top = table_->rowY - tableRowSpacing() * 0.5f;
     const float height = tableMinimumRowHeight() + tableRowSpacing();
+    float band = height;
     if (table_->style.alternateRows && (table_->row & 1) != 0)
-        drawList->addRectFilled(Rect(table_->bounds.x, top, table_->bounds.width, height),
+    {
+        const ct::Vector<float>* tall = tableRowHeights_.find(table_->id);
+        const auto row = static_cast<ct::Vector<float>::size_type>(table_->row);
+        if (tall && row < tall->size() && (*tall)[row] > 0.0f)
+            band = (*tall)[row] + tableRowSpacing();
+    }
+    if (table_->style.alternateRows && (table_->row & 1) != 0)
+        drawList->addRectFilled(Rect(table_->bounds.x, top, table_->bounds.width, band),
                 Color(theme_.textColor.r, theme_.textColor.g, theme_.textColor.b, 14u), clip);
     if (!table_->style.borders) return;
     const float left = table_->bounds.x;
@@ -16394,11 +16421,25 @@ void Context::drawTableColumnLines(float top, float bottom, const Rect& clip)
     }
 }
 
-// A row that holds a table is taller than the lines drawn when it started.
+// A row may end taller than the lines drawn when it started.
 void Context::drawTableRowRest(float rowHeight)
 {
-    if (!table_->style.borders || !table_->rowHasTable) return;
     const float minimum = tableMinimumRowHeight();
+    if (table_->style.alternateRows && (table_->row & 1) != 0 && table_->row < 100000)
+    {
+        const float tall = rowHeight > minimum ? rowHeight : 0.0f;
+        const auto row = static_cast<ct::Vector<float>::size_type>(table_->row);
+        ct::Vector<float>* kept = tableRowHeights_.find(table_->id);
+        if (kept && row < kept->size())
+            (*kept)[row] = tall;
+        else if (tall > 0.0f)
+        {
+            ct::Vector<float>& heights = tableRowHeights_[table_->id];
+            while (heights.size() <= row) heights.push_back(0.0f);
+            heights[row] = tall;
+        }
+    }
+    if (!table_->style.borders) return;
     if (rowHeight <= minimum) return;
     const float from = table_->rowY + minimum + tableRowSpacing() * 0.5f;
     drawTableColumnLines(from, from + rowHeight - minimum, tableRowStyleClip());
@@ -16452,6 +16493,7 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     const float gripWidth = 6.0f;
     const Rect resizeGrip(bounds.right() - gripWidth * 0.5f, bounds.y, gripWidth, bounds.height);
     const WidgetId resizeId = combineIds(id, 0x54424c5253495a45ull);
+    if (debug_ && canResize) debugSubmit(resizeId, 8u);
     const bool pressedResize = canResize && pointerPressedIn(intersect(resizeGrip, clip), left) &&
                                activeWidget_ == InvalidWidgetId;
     if (pressedResize)
@@ -17023,7 +17065,6 @@ void Context::endTable()
     if (height <= 0.0f) return;
     if (inCell)
     {
-        table_->rowHasTable = true;
         if (pointerOver(intersect(bounds, contentClip()))) table_->innerHovered = true;
         // A table that took what was left of the cell does not widen a fit column.
         fillEdgeSet_ = fillsCell;
@@ -18235,7 +18276,8 @@ void Context::debugSubmit(WidgetId id, unsigned role)
             (itemFlagBits_ & ItemFlags::AllowDuplicateId) != 0u)
         return;
     DebugState::Seen& item = debug_->seen[id];
-    if (debug_->pending[0] != '\0')
+    // A bar or a grip has no name of its own to take.
+    if (role < 8u && debug_->pending[0] != '\0')
     {
         for (int i = 0; i < 24; ++i) item.label[i] = debug_->pending[i];
         debug_->pending[0] = '\0';

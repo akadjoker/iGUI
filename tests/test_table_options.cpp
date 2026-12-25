@@ -626,10 +626,51 @@ void testNestedInnerScroll()
     check(near(s.cells[0][0].y, outerY), "the outer one stays");
 }
 
+// The band behind every other row covers a tall one, from the second frame on.
+void testTallRowBand()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    ig::TableStyle style;
+    style.alternateRows = true;
+    ig::Rect tall;
+    const ig::DrawData* last = nullptr;
+    for (int f = 0; f < 3; ++f)
+        last = &harness.frame(
+                [&](ig::Context& c)
+                {
+                    if (c.beginWindow("w", kWindow))
+                    {
+                        if (c.beginTable("t", 1, style, 300.0f))
+                        {
+                            for (int row = 0; row < 3; ++row)
+                            {
+                                c.tableNextColumn();
+                                c.dummy(50.0f, row == 1 ? 120.0f : 10.0f);
+                                if (row == 1) tall = c.itemRect();
+                            }
+                            c.endTable();
+                        }
+                        c.endWindow();
+                    }
+                });
+    const ig::DrawData& data = *last;
+    bool covered = false;
+    for (size_t i = 0; i + 3u < data.vertices.size(); ++i)
+        if (data.vertices[i].color.a == 14u && data.vertices[i].position.y <= tall.y + 0.01f &&
+                data.vertices[i + 2u].color.a == 14u &&
+                data.vertices[i + 2u].position.y >= tall.y + 119.0f)
+            covered = true;
+    check(tall.height > 119.0f, "the row is tall");
+    check(covered, "the band covers a tall row");
+}
+
 } // namespace
 
 int main()
 {
+    testTallRowBand();
     testNoResize();
     testNoReorder();
     testNoHide();

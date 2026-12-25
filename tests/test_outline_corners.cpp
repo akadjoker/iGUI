@@ -16,6 +16,7 @@ int g_failures = 0;
 struct Grid
 {
     float alpha[Size][Size];
+    double tie = 0.00017; // which way a line between two pixels falls, downwards
 
     void draw(const ig::DrawData& data)
     {
@@ -34,7 +35,7 @@ struct Grid
         }
     }
 
-    // One sample a pixel, a hair past the centre: the top-left rule of a GPU.
+    // One sample a pixel, a hair off the centre as a GPU breaks ties (OpenGL: upwards).
     void triangle(const ig::DrawVertex& a, const ig::DrawVertex& b, const ig::DrawVertex& c)
     {
         const double abx = b.position.x - a.position.x, aby = b.position.y - a.position.y;
@@ -44,7 +45,7 @@ struct Grid
         for (int y = 0; y < Size; ++y)
             for (int x = 0; x < Size; ++x)
             {
-                const double px = x + 0.50011 - a.position.x, py = y + 0.50017 - a.position.y;
+                const double px = x + 0.50011 - a.position.x, py = y + 0.5 + tie - a.position.y;
                 const double u = (px * acy - py * acx) / area;
                 const double w = (abx * py - aby * px) / area;
                 if (u < 0.0 || w < 0.0 || u + w > 1.0) continue;
@@ -131,29 +132,32 @@ int main()
     const float radii[6] = { 0.0f, 2.0f, 4.0f, 7.0f, 10.0f, 20.0f };
     const float thicknesses[6] = { 1.0f, 2.0f, 3.0f, 4.0f, 1.5f, 2.5f };
     static Grid grid;
-    for (int o = 0; o < 3; ++o)
+    for (int o = 0; o < 6; ++o)
         for (int r = 0; r < 6; ++r)
             for (int t = 0; t < 6; ++t)
                 for (int faint = 0; faint < 2; ++faint)
                 {
+                    const float offset = offsets[o % 3];
+                    grid.tie = o < 3 ? 0.00017 : -0.00017;
                     const float thickness = thicknesses[t];
                     const ig::Color color(255, 255, 255, faint ? 128 : 255);
                     const float full = static_cast<float>(color.a) / 255.0f;
-                    const ig::Rect rect(12.0f + offsets[o], 12.0f + offsets[o], 40.0f, 40.0f);
+                    const ig::Rect rect(12.0f + offset, 12.0f + offset, 40.0f, 40.0f);
                     ig::DrawList list;
                     list.addRectRounded(rect, radii[r], color, clip, thickness);
                     grid.draw(list.data(ig::Vec2(64.0f, 64.0f), 1.0f));
                     const float peak = grid.peak();
-                    check(peak > full * 0.95f, "colour", offsets[o], radii[r], thickness, peak);
-                    check(peak < full + 0.02f, "painted twice", offsets[o], radii[r], thickness,
+                    check(peak > full * 0.95f, "colour", offset, radii[r], thickness, peak);
+                    check(peak < full + 0.02f, "painted twice", offset, radii[r], thickness,
                             peak);
-                    check(!grid.leaks(full * 0.3f), "hole", offsets[o], radii[r], thickness, 0.0f);
+                    check(!grid.leaks(full * 0.3f), "hole", offset, radii[r], thickness, 0.0f);
                     // Off the grid the two sides sample the fringe differently.
-                    if (offsets[o] != 0.25f && thickness == floorf(thickness))
-                        check(grid.skew() < 0.05f, "uneven", offsets[o], radii[r], thickness,
+                    if (offset != 0.25f && thickness == floorf(thickness))
+                        check(grid.skew() < 0.05f, "uneven", offset, radii[r], thickness,
                                 grid.skew());
                 }
 
+    grid.tie = 0.00017;
     // A square corner is a full one, whatever the thickness.
     ig::DrawList square;
     square.addRect(ig::Rect(12.0f, 12.0f, 40.0f, 40.0f), ig::Color(255, 255, 255, 255), clip, 3.0f);

@@ -623,7 +623,7 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     static bool paletteMade = false;
     if (!paletteMade)
         for (int i = 0; i < 24; ++i)
-            palette[i] = ig::Color::FromHSV(static_cast<float>(i) / 24.0f, 0.7f, 0.85f);
+            palette[i] = ig::Color::FromHSV(static_cast<float>(i) * 15.0f, 0.7f, 0.85f);
     paletteMade = true;
     ig::Color picked = ig::Color::FromFloat(s.col4[0], s.col4[1], s.col4[2]);
     if (ui.colorPaletteEdit("palette", ig::Span<ig::Color>(palette, 24u), picked))

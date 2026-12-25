@@ -346,6 +346,8 @@ private:
     bool updateTexture(ig::retained::TextureHandle t, const unsigned char *rgba, int w, int h);
     ig::retained::TextureHandle createTextureA8(int w, int h, const unsigned char *alpha);
     bool updateTextureA8(ig::retained::TextureHandle t, const unsigned char *alpha, int w, int h);
+    bool updateTextureA8Region(ig::retained::TextureHandle t, const unsigned char *alpha, int x, int y, int w, int h,
+            int stride);
     // Drawn by the GPU (OpenGL or the application's ExternalRaster) and not by SoftRaster.
     bool accelerated() const
     {

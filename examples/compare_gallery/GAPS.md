@@ -1,9 +1,10 @@
 # Levantamento de paridade: iGUI vs demo do ImGui
 
-O que o demo do ImGui (`imgui_demo.cpp`, o `ShowDemoWindow()`) tem e o **modo
-imediato do iGUI não exprime**. Cada linha desta lista corresponde a um
-`gallery::reportGap()` em [GalleryIgui.cpp](./GalleryIgui.cpp), que é a fonte de
-verdade: o espelho regista a lacuna no sítio exato onde ela aparece.
+O que o demo do ImGui (`imgui_demo.cpp`, o `ShowDemoWindow()`) tem e o que lhe
+corresponde no **modo imediato do iGUI**. O espelho é a
+[GalleryIgui.cpp](./GalleryIgui.cpp), com as aplicações de exemplo em
+[GalleryApps.cpp](./GalleryApps.cpp); o que um dia não se consiga exprimir regista-se
+com `gallery::reportGap()` no sítio onde aparece. Hoje não há nenhuma.
 
 Para tirar a lista atualizada do binário:
 
@@ -12,17 +13,18 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIGUI_BUILD_COMPARE_GALLERY=ON \
       -DIGUI_BUILD_SDL2_DEMO=ON -DIGUI_BUILD_OPENGL_BACKEND=ON -DIGUI_BUILD_FONT=ON \
       -DIGUI_BENCH_IMGUI_DIR=/caminho/para/imgui
 cmake --build build --target igui_compare_gallery
-./build/examples/compare_gallery/igui_compare_gallery --hidden --frames=120 --open-all
+./build/examples/compare_gallery/igui_compare_gallery --hidden --frames=60 --open-all --app=all --error-checks
 ```
 
 O `--hidden` corre sem janela visível; o `--open-all` abre as mesmas secções nos dois
 lados (os nós de dentro de cada uma ficam fechados no demo do ImGui, e o espelho não
 os tem todos, por isso os tempos são uma indicação: a comparação com trabalho igual é
 a do `bench/`). Sem ele só se vê o que estiver aberto, e as lacunas das secções
-fechadas não são registadas. O resumo no fim imprime as lacunas e a geometria dos
-dois lados: na revisão atual o espelho tem **2 lacunas** registadas e submete
-330 itens. O número só conta as secções desenhadas no frame (com o `--open-all`), por isso uma lacuna que se fecha e uma lacuna nova que aparece no mesmo sítio
-trocam entre si; o que interessa é a tabela e a linha impressa no fim.
+fechadas não são registadas. O `--app=all` abre também as catorze aplicações de exemplo
+(ou uma, com `--app=NOME`; só do lado do iGUI, por isso os tempos dessa execução não se
+comparam) e o `--error-checks` conta os erros de uso da API. O resumo no fim imprime
+tudo: na revisão atual são **0 lacunas** em 336 itens, sem erros de uso. O número só
+conta as secções desenhadas no frame.
 
 Para uma secção de cada vez - é assim que se põe lado a lado o mesmo ecrã - o
 `--only=NOME` desenha **só** essa secção, no topo e sem o header dela
@@ -41,8 +43,10 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 
 - **existe** — há um widget do iGUI que faz o mesmo (por vezes com outro nome).
 - **parcial** — há algo que serve, mas falta a parte indicada.
-- **não existe** — não há equivalente; no espelho fica uma nota `[iGUI: nao existe]`
-  e a lacuna entra no relatório.
+- **não existe** — não há equivalente.
+
+Nenhuma linha está hoje em "parcial" ou "não existe"; o que é diferente por escolha
+está dito na própria linha.
 
 ## Texto
 
@@ -84,7 +88,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `DragInt2/3/4` | `dragInt2/3/4` | existe |
 | `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O `inputScalar` tem botões de passo (`step`, e `fastStep` com o Control), que repetem enquanto se carrega |
 | `DragFloatRange2` / `DragIntRange2` | `dragFloatRange2` / `dragIntRange2` | existe: duas caixas (mínimo e máximo) com o rótulo no fim, cada uma limitada pela outra e pelo tecto/fundo da gama |
-| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange`, `RoundToFormat` | parcial: existem estes cinco (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). O arredondamento ao formato é opcional (no ImGui é o normal, e aqui o `RoundToFormat` liga-o). Não há `ClampZeroRange` porque não tem o que mudar: um intervalo com mínimo igual ao máximo já prende o valor. O `SliderFlags::SpeedTweaks` é o contrário do `NoSpeedTweaks`: por omissão não há escalas; com ele, num drag o Alt anda a 1/100 e o Shift a 10x, e as setas (no drag e no slider) a 1/10 com Control e a 10x com Shift (o passo de teclado do slider é 1/100 do intervalo; nos inteiros com Control anda de 1 em 1); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
+| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange`, `RoundToFormat`, `SpeedTweaks` | existe, com alguns ao contrário do ImGui (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). O arredondamento ao formato é opcional (no ImGui é o normal, e aqui o `RoundToFormat` liga-o). Não há `ClampZeroRange` porque não tem o que mudar: um intervalo com mínimo igual ao máximo já prende o valor. O `SliderFlags::SpeedTweaks` é o contrário do `NoSpeedTweaks`: por omissão não há escalas; com ele, num drag o Alt anda a 1/100 e o Shift a 10x, e as setas (no drag e no slider) a 1/10 com Control e a 10x com Shift (o passo de teclado do slider é 1/100 do intervalo; nos inteiros com Control anda de 1 em 1); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
 | `ImGuiSliderFlags_ClampOnInput` / `AlwaysClamp` (o Ctrl+clique pode sair do intervalo) | `AllowOutOfRange` | existe, com outro nome: no ImGui é o comportamento por omissão e o flag é o que limita |
 | `InputFloat` / `InputFloat2/3/4` | `inputFloat` / `inputFloat2/3/4` | existe |
 | `InputInt` | `inputInt` | existe |
@@ -103,7 +107,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `InputTextWithHint` | `inputTextWithHint` (a dica sai na cor do texto desativado enquanto o campo está vazio) | existe |
 | `CallbackCompletion`, `CallbackHistory` | `InputTextFlags::CaptureTab`/`CaptureUpDown` + `isKeyPressed` + `setInputTextSelection` | existe, sem callback: o campo fica com a tecla, o chamador muda o texto e põe o cursor |
 | `CallbackCharFilter`, `CallbackResize` | `setNextInputTextFilter(filter, user)`, os `Chars*` | existe o filtro de caracteres (vale para o campo seguinte, de uma ou várias linhas; só aceita ou rejeita, não troca o carácter); o `CallbackResize` não faz falta, o texto é um `String` que cresce sozinho |
-| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`, `NoUndoRedo`, `ParseEmptyRefVal`, `DisplayEmptyRefVal`) | parcial: existem estes quinze (o `ParseEmptyRefVal`/`DisplayEmptyRefVal` são dos campos numéricos, com zero como valor de referência); o `inputTextMultiline` recebe o `ReadOnly`, os `Chars*`, o `AllowTabInput`, o `AutoSelectAll`, o `CaptureTab` e o `NoUndoRedo`, e ignora o `EnterReturnsTrue`, o `Password` e o `CaptureUpDown` |
+| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`, `NoUndoRedo`, `ParseEmptyRefVal`, `DisplayEmptyRefVal`, `CtrlEnterForNewLine`) | existe (o `ParseEmptyRefVal`/`DisplayEmptyRefVal` são dos campos numéricos, com zero como valor de referência). O `inputTextMultiline` recebe-os também, com o `EnterReturnsTrue` a devolver true no Ctrl+Enter e o `CtrlEnterForNewLine` a trocar as duas teclas |
 | Seleção dentro do `InputText` (rato, Shift+setas, Ctrl+setas, duplo clique, Ctrl+A/C/X/V, desfazer) | `inputText`/`inputTextMultiline` | existe |
 
 ## Combos, listas e seleção
@@ -171,9 +175,9 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ColorEdit3`/`ColorEdit4` numa linha (campos, amostra que abre o seletor, HDR) | `colorEdit3`/`colorEdit4` (`ColorEditFlags`: `Float`, `Hdr`, `NoInputs`, `NoPicker`) | existe |
 | `ColorPicker4` aberto na janela | `colorEdit` | existe; sem rótulo visível enche o rect |
 | `ColorButton` | `colorButton` (com o rótulo ao lado, como o `colorEdit`) | existe |
-| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` no `colorEdit3`/`4` (`Float`, `Uint8`, `Hdr`, `NoInputs`, `NoPicker`, `NoLabel`, `AlphaPreview`, `AlphaPreviewHalf`, `DisplayRgb`/`Hsv`/`Hex`, `PickerHueBar`/`Wheel`, `OptionsMenu`, `InputHsv`, `NoAlphaBar`, `NoSmallPreview`, `NoSidePreview`); o `colorEdit` do picker recebe uma cor de referência opcional e mostra uma fila de campos por cada `Display*` pedido | parcial: a barra de alfa está ligada por omissão no de 4 canais (o `NoAlphaBar` tira-a, o contrário do `AlphaBar` do ImGui); o `InputHsv` só vale nos `colorEdit3`/`4` com `float` (os de `Color` ignoram-no); não há os pickers `Triangle`/`Square`. O hex é um só campo, aplicado com 6 ou 8 dígitos |
+| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` no `colorEdit3`/`4` (`Float`, `Uint8`, `Hdr`, `NoInputs`, `NoPicker`, `NoLabel`, `AlphaPreview`, `AlphaPreviewHalf`, `DisplayRgb`/`Hsv`/`Hex`, `PickerHueBar`/`Wheel`, `OptionsMenu`, `InputHsv`, `NoAlphaBar`, `NoSmallPreview`, `NoSidePreview`, `DragDrop`); o `colorEdit` do picker recebe uma cor de referência opcional e mostra uma fila de campos por cada `Display*` pedido | existe: a barra de alfa está ligada por omissão no de 4 canais (o `NoAlphaBar` tira-a, o contrário do `AlphaBar` do ImGui); a barra de matiz vem com o quadrado e a roda com o triângulo, como no ImGui; o `InputHsv` vale nos `colorEdit3`/`4` (num `Color` o r, g, b são matiz, saturação e valor) e o picker ignora-o; com o `DragDrop` a amostra arrasta-se para outra ou para uma paleta. O hex é um só campo, aplicado com 6 ou 8 dígitos |
 | `SetColorEditOptions` | `setColorEditOptions(flags)` | existe: valores por omissão de campos, tipo, picker e `AlphaPreview`; o que a chamada disser vence dentro do mesmo grupo. Com o `OptionsMenu`, o botão direito abre um menu (campos, `0..255`/`0.0..1.0`, barra ou roda, copiar a cor) e a escolha fica nestas opções, que são globais e não por widget |
-| Palette widgets | — | **não existe** |
+| Palette widgets | `colorPalette`, `colorPaletteEdit` | existe: um clique escolhe, a cor igual ao valor fica contornada, e as amostras arrastam-se; no `Edit` o botão direito guarda a cor atual na amostra e largar uma cor substitui-a |
 
 ## Barras de progresso
 
@@ -202,7 +206,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `BeginPopup(..., ImGuiWindowFlags_MenuBar)` (um popup com barra de menus) | `beginMenuBar(rect)` dentro do `beginPopup` | existe (a barra leva o rect do chamador, como em todo o iGUI), e um clique nos itens desse menu não fecha o popup: o menu é dele, e os itens saem fora da caixa do popup |
 | `BeginPopupModal`/`EndPopup`/`CloseCurrentPopup` | `beginPopupModal(titulo, p_open)`/`endPopup`/`closeCurrentPopup` | existe: abre-se com o `openPopup` do título, sai centrado, com barra de título própria (e um X quando o chamador dá o `bool *open`), desenhado por cima de todas as janelas e com o resto da interface atrás de um véu; fecha com o Escape, o X ou o `closeCurrentPopup` - e **não** fecha com um clique fora (é o que o distingue de um popup, e o que trava os atalhos enquanto está aberto). A `messageBox` e a `beginDialog` continuam a ser as caixas de OK/Cancelar |
 | `BeginPopupContextItem`/`Window`/`Void` | `beginItemContextMenu`, `beginWindowContextMenu`, `beginContextMenu`, `beginVoidContextMenu` | existe: o `beginVoidContextMenu` chama-se fora de qualquer janela |
-| `BeginTooltip` como popup | — | **não existe** |
+| `BeginTooltip` como popup | `beginTooltipAtPointer()`, `beginTooltipAt(posição)` | existe: uma tooltip com widgets que não depende do item anterior |
 
 ## Menus
 
@@ -232,7 +236,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `BeginDisabled`/`EndDisabled` | `beginDisabled`/`endDisabled` | existe (aninhável; os widgets ficam sem interação e o desenho é atenuado no `DrawList`, sem acumular a atenuação) |
-| `IsItemDisabled`, `PushItemFlag(Disabled)` | `isDisabled()` (diz se está dentro do bloco), `isItemDisabled()` | existe: `isItemDisabled` responde pelo último item; as flags por item (`PushItemFlag`) não existem |
+| `IsItemDisabled`, `PushItemFlag(Disabled)` | `isDisabled()` (diz se está dentro do bloco), `isItemDisabled()`, `pushItemFlag`/`popItemFlag` | existe: `isItemDisabled` responde pelo último item |
 
 ## Layout e scrolling
 
@@ -243,7 +247,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ImGuiChildFlags_*`: Borders, ResizeX/Y, AutoResize, AlwaysAutoResize, NavFlattened | `ChildOptions`: `border`, `resizeX`, `resizeY`, `autoWidth`, `autoHeight`, `saveSize`, `minimumSize`, `maximumSize` | existe: a navegação por setas e Tab já passa entre o pai e o child sem opção, e `saveSize` guarda o tamanho arrastado no ficheiro de estado |
 | `BeginGroup`/`EndGroup` | `beginGroup`/`endGroup` | existe: o bloco é um item lá fora (a margem muda lá dentro, `sameLine` a seguir salta o bloco todo), tem rect e responde ao hover, sem id nem clique (o `beginPropertyRow` continua a ser a linha rótulo/valor alinhada) |
 | A altura de uma linha é a do item mais alto dela | `LayoutState::lineTop`/`lineHeight` | existe (era a do último item, o que puxava a linha seguinte para cima quando o último item de um `sameLine` era mais baixo) |
-| `Columns`/`BeginColumns` (API antiga) | — | **não existe** |
+| `Columns`/`BeginColumns` (API antiga) | `beginColumns`/`nextColumn`/`endColumns` | existe; para código novo as tabelas fazem mais |
 | `ImGuiListClipper` | `beginVirtualList` (+Table/Tree), com altura fixa ou por item | existe: devolve `first`/`last` e a aplicação desenha-os; com alturas diferentes a aplicação dá-as por uma função, e um item que mude fora da vista só conta depois de `invalidateVirtualList` ou de voltar a ser visto |
 | `PushItemWidth`/`PopItemWidth`/`SetNextItemWidth`/`CalcItemWidth` | `pushItemWidth`/`popItemWidth`/`setNextItemWidth`/`calcItemWidth` | existe (uma guarda de profundidade: um `pushItemWidth` dentro de outro bloco herda a largura de fora em vez de a repor) |
 | `AlignTextToFramePadding` | `alignTextToFramePadding` | existe: desloca o próximo texto (o `label`, o `textDisabled` e o `textColored`), não o cursor - o widget da mesma linha fica onde estava |
@@ -257,7 +261,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `AlwaysAutoResize`, `NoBackground`/`SetNextWindowBgAlpha`, `NoInputs`, `NoBringToFrontOnFocus`, `SetNextWindowPos` com pivot | `WindowOptions::autoResize`, `backgroundAlpha`, `inputs`, `raiseOnFocus`, `pivot` | existe |
 | Recolher a janela (seta e duplo clique no título), `SetNextWindowCollapsed` | `WindowOptions::collapsible`, `setNextWindowCollapsed(collapsed, Condition)` | existe: é preciso pedir (`collapsible`); é o mesmo estado que o botão de minimizar, e fica guardado no `.ini` |
 | Scroll da própria janela, `SetScrollY`, `SetScrollHereY`, `GetScrollMaxY` | `WindowOptions::scroll`, `setScrollY`, `scrollToItem`, `maximumScrollY` (também no `beginChild`) | existe na vertical, e a janela só rola quando o pede (no ImGui rola por omissão) |
-| `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | `WindowOptions` (`titleBar`, `resize`, `scroll`, `inputs`, `raiseOnFocus`, `scrollWithMouse`, `navigation`, `focusOnAppearing`), `beginMenuBar` sem flag | parcial: `NoDecoration` faz-se com `titleBar`/`resize`/`scroll` a falso; o `navigation` junta o `NoNavInputs` e o `NoNavFocus`, não separados |
+| `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | `WindowOptions` (`titleBar`, `resize`, `scroll`, `inputs`, `raiseOnFocus`, `scrollWithMouse`, `navigation`, `navigationInputs`, `navigationFocus`, `focusOnAppearing`), `beginMenuBar` sem flag | existe: `NoDecoration` faz-se com `titleBar`/`resize`/`scroll` a falso; o `navigation` desliga as duas partes, e o `navigationInputs` (`NoNavInputs`) e o `navigationFocus` (`NoNavFocus`) cada uma |
 
 ## Fontes
 
@@ -270,11 +274,11 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `io.FontDefault` (o `ShowFontSelector` muda a fonte do interface todo) | `pushFont` para o frame todo, lido da escolha do frame anterior | existe (é o que a galeria faz: o combo da secção "Fonts" só vale a partir do frame seguinte, como no ImGui) |
 | `AddFontFromMemoryTTF` (uma fonte a partir de bytes) | `FontAtlas(bytes, ranges, w, h, bakedSize)` | existe (os bytes são validados antes de chegarem ao stb, que não se defende sozinho de um ficheiro que não seja fonte) |
 | `AddFontFromFileTTF` | o ficheiro é lido pela aplicação e passado como bytes | existe (não há leitura de disco dentro da biblioteca, que não tem sistema de ficheiros) |
-| Merge de ícones numa fonte, `GlyphRanges` por face | `FontAtlas::loadFont(bytes, size, ranges)` | os ranges são por face; o merge (uma face a acrescentar glifos a outra) **não existe** |
+| Merge de ícones numa fonte, `GlyphRanges` por face | `FontAtlas::loadFont(bytes, size, ranges)`, `FontAtlas::mergeFont(into, bytes, ranges, ...)` | existe |
 | Métricas por face (`ImFont::Ascent`/`Descent`/`GetFontSize`) | `bakedSize(FontId)`, `lineHeight(FontId)`, `ascent(FontId)`, `measureText(FontId, ...)` | existe |
-| `ImFontAtlas` dinâmico (backend fornece as texturas: `ImTextureData`) | — | **não existe**: o atlas é construído uma vez e o backend carrega-o |
-| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | `fontSelector`, `setFontScale` | parcial: há escala global de fonte (o texto e as alturas de barras de título, menus e widgets com moldura acompanham; espaçamentos, larguras, rectângulos dados pela aplicação e as linhas do sequenciador não). Não há densidade de rasterização |
-| Inspector do atlas (`ShowFontAtlas`: loader, compactar/esticar, rects empacotadas, glifos com zoom, realce de cada rect) | `FontInspector::draw(ui, atlas)` (alvo `igui::font_inspector`), `FontAtlas::glyphs(face)` | parcial: a face, os glifos com zoom, os retângulos e as medidas de cada um; não há loader, nem compactar ou esticar (o atlas é cozido de uma vez) |
+| `ImFontAtlas` dinâmico (backend fornece as texturas: `ImTextureData`) | `FontAtlas::setDynamic(true, alturaMáxima)` | existe: desligado por omissão; ligado, um glifo entra no atlas quando é pedido e o backend recebe só o que mudou |
+| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | `fontSelector`, `setFontScale`, `FontAtlas::setRasterDensity`/`requestRasterDensity` | existe: a escala global leva o texto e as alturas de barras de título, menus e widgets com moldura; os espaçamentos, as larguras e os retângulos dados pela aplicação ficam como estão. A densidade desenha os glifos com mais pixels sem mudar as medidas |
+| Inspector do atlas (`ShowFontAtlas`: loader, compactar/esticar, rects empacotadas, glifos com zoom, realce de cada rect) | `FontInspector::draw(ui, atlas)` e `drawEditable` (alvo `igui::font_inspector`), `FontAtlas::glyphs(face)` | existe: a face, os glifos com zoom, os retângulos e as medidas de cada um; o `drawEditable` liga os glifos a pedido, muda a densidade e estica ou compacta o atlas. Há um só carregador de fontes, por isso não há escolha dele |
 
 ## Imagens
 
@@ -282,7 +286,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | --- | --- | --- |
 | `Image` | `image(texture, w, h, uv, tint)` | existe |
 | `ImageButton` / `ImageWithBg` | `imageButton` (com `tint` e `background`), `image(..., tint, background)` | existe |
-| Texturas dinâmicas (`ImTextureRef`/`ImTextureData`, atlas gerido pelo backend) | `TextureId` + `addImage` | parcial: o backend cria a textura, não há protocolo de atualização incremental |
+| Texturas dinâmicas (`ImTextureRef`/`ImTextureData`, atlas gerido pelo backend) | `DynamicTexture`, `Backend::syncTexture`/`releaseTexture` | existe: a imagem é da aplicação, que muda os pixels quando quer; o backend cria a textura e recebe só o retângulo que mudou |
 
 ## Estado do item e da janela
 
@@ -291,11 +295,11 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `IsItemHovered/Active/Clicked/Focused/Edited/Disabled` | `isItemHovered/isItemActive/isItemClicked/isItemFocused/isItemEdited/isItemDisabled` | existe (o `LastItemData` do iGUI); há também `isHovered(id)`/`isClicked(id)` para widgets próprios |
 | `IsItemActivated/Deactivated/DeactivatedAfterEdit`, `IsItemToggledOpen`, `IsItemVisible`, `IsItemEnabled` | `isItemActivated/isItemDeactivated/isItemDeactivatedAfterEdit/isItemToggledOpen/isItemVisible` | existe, menos o `IsItemEnabled` (aqui o `beginDisabled` corta tudo o que está dentro e o `isItemDisabled` diz que o último item o está) |
 | `GetItemRectMin/Max/Size`, `GetItemID` | `itemRect()`, `itemId()` | existe |
-| `GetItemFlags` | — | **não existe** |
+| `GetItemFlags` | `itemFlags()`, `currentItemFlags()` | existe |
 | `IsItemHovered` com flags (`Delay`, `Stationary`, `AllowWhenBlockedBy*`, `AllowWhenDisabled`, `RectOnly`) | `isItemHovered(ItemHoverFlags)` | existe: `Delay`, `Stationary`, `AllowWhenBlockedByActiveItem`, `AllowWhenBlockedByPopup`, `RectOnly` e `AllowWhenDisabled`; o `ContextConfig::disabledTooltips` (desligado por omissão) faz o `tooltip` valer também num item desativado |
 | `IsItemHoverable`, `SetItemAllowOverlap`, `SetNextItemAllowOverlap` | `setNextItemAllowOverlap`, `SelectableFlags::AllowOverlap` | existe: a sobreposição serve qualquer item (como no ImGui, precisa de um frame com o ponteiro em cima); no lugar do `IsItemHoverable`, um widget próprio usa o `isHovered(id, rect)` |
 | `IsWindowFocused/Hovered/Appearing/Collapsed`, `IsAnyItemHovered/Active` | `isWindowFocused`/`isWindowHovered`/`isWindowAppearing`/`isWindowCollapsed`, `isAnyItemHovered`/`Active`/`Focused` | existe (recolhida e minimizada são o mesmo estado; o `isWindowCollapsed` responde pelo último `beginWindow`) |
-| `GetWindowDrawList`, `ImDrawList` público, `IsRectVisible` | `windowDrawList()` + `windowDrawClip()`, `foregroundDrawList()` e os `draw*` do `Context` | existe, menos o `IsRectVisible` |
+| `GetWindowDrawList`, `ImDrawList` público, `IsRectVisible` | `windowDrawList()` + `windowDrawClip()`, `foregroundDrawList()`, os `draw*` do `Context` e `isRectVisible(rect)` | existe |
 | `SetItemTooltip` | `tooltip` | existe: texto de uma só linha, sem formato |
 
 ## Teclado, rato e navegação
@@ -307,36 +311,36 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Ctrl+Tab troca de janela |
 | `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
 | `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `setNextFrameWantCaptureKeyboard`/`Mouse`, `shortcut(key, route, ...)`, `setItemKeyOwner` | existe: as rotas são `Focused`, `Global` e `Always` (não há `RouteActive` nem as variantes `OverFocused`/`OverActive`); um chamador mais forte submetido mais tarde só é conhecido a partir do segundo frame; o `isKeyPressed` não olha a donos |
-| `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `ContextConfig` (`config`/`setConfig`) + `Theme` + `FrameInfo` + `setWindowStatePath` + `setFontScale` | parcial: o `ContextConfig` tem os tempos, os limiares, a navegação por teclado, o registo e as tooltips, e a galeria edita-o; faltam o `NoMouse`/`NoKeyboard`, o `MouseDrawCursor`, os `BackendFlags` e a recuperação de erros |
+| `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `ContextConfig` (`config`/`setConfig`) + `Theme` + `FrameInfo` + `setWindowStatePath` + `setFontScale` | existe: o `ContextConfig` tem os tempos, os limiares, a navegação por teclado, o registo, as tooltips, o `mouseInput`/`keyboardInput` (`NoMouse`/`NoKeyboard`), o `drawMouseCursor` e o `errorChecks`, e a galeria edita-o. O que o backend sabe fazer é o `backendFlags()`; os erros de uso saem no `lastError()` e no `setErrorHandler()`; o relógio é o `time()`. A escala de fonte fica no `setFontScale` |
 
 ## Ferramentas do demo (não são widgets)
 
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
-| `ShowMetricsWindow` (Debugger) | `metricsWindow(&open)` e `frameStats()` | existe: tempo, vértices, comandos, item sob o rato/ativo/com foco e a lista das janelas; sem a inspeção por comando |
+| `ShowMetricsWindow` (Debugger) | `metricsWindow(&open)` e `frameStats()` | existe: tempo, vértices, comandos, item sob o rato/ativo/com foco e a lista das janelas com os triângulos e os comandos de cada uma; sem a inspeção por comando |
 | `ShowStyleEditor` | a janela `styleEditorWindow` do espelho (menu Tools) | existe: os 15 tamanhos e as 20 cores do `Theme` por slider/botão de cor, com picker, mais o "Revert" |
 | `ShowAboutWindow` | a janela `aboutWindow` do espelho (menu Tools) | existe |
 | `ShowUserGuide` (tabelas de atalhos) | `userGuide()` | existe: só diz o que o iGUI faz mesmo (um clique sem mover abre o campo de um drag, em vez do Ctrl+clique) |
 | `ShowDebugLogWindow` | `debugLogWindow(&open)` sobre o `setDebugLog` | existe |
-| `ShowIDStackToolWindow` | `idStackWindow(&open)`, `idStackPath()` | existe: a pilha do item debaixo do ponteiro, com o nome ou o número de cada nível |
+| `ShowIDStackToolWindow`, Item Picker | `idStackWindow(&open)`, `idStackPath()`, `startItemPicker()` | existe: a pilha do item debaixo do ponteiro, com o nome ou o número de cada nível; o picker escolhe um item com um clique sem o usar |
 | `ShowStyleSelector` / `ShowFontSelector` | `styleSelector(label)` / `fontSelector(label)` | existe: o de estilo lista os quatro `ThemePreset` e troca só as cores (a pré-visualização fica vazia num tema editado); o de fontes lista as primeiras 32 faces do atlas por número e tamanho (as faces não têm nome) e muda a fonte base |
 | Style vars (`PushStyleColor/Var`, `PopStyleColor/Var`) | `pushStyleColor(&Theme::campo)`, `pushStyleVar(&Theme::campo)` | existe (ponteiro para membro: qualquer campo do tema) |
 | `ImGuiStyle` mutável em runtime | `setTheme` + `theme()` | existe (global, com as style vars para o caso pontual) |
-| Config flags (`io.ConfigFlags`) | `ContextConfig` | parcial: o que é opção do contexto está no `ContextConfig`; não há `NoMouse`/`NoKeyboard` |
-| Log/clipboard (`LogToTTY`, `LogToFile`, `LogToClipboard`, `LogToBuffer`, `LogText`) | `logToString`, `logToClipboard`, `logText`, `logFinish` | parcial: o texto dos itens submetidos (mesmo fora de vista) com mudanças de linha e a indentação do `indent()`. Não escreve em TTY nem em ficheiro (a aplicação escreve a string), não abre os nós automaticamente e não acrescenta as decorações do ImGui (`[x]`, `###`, separadores). Não apanha o que o `endFrame()` desenha, o texto que o widget encurta sai encurtado, e o log fecha no fim do frame |
+| Config flags (`io.ConfigFlags`) | `ContextConfig` (`mouseInput`, `keyboardInput`, `keyboardNavigation`, `drawMouseCursor`) | existe |
+| Log/clipboard (`LogToTTY`, `LogToFile`, `LogToClipboard`, `LogToBuffer`, `LogText`) | `logToString`, `logToClipboard`, `logToConsole`, `logToFile`, `logText`, `logFinish`, com `LogOptions` | existe: o texto dos itens submetidos (mesmo fora de vista) com mudanças de linha e a indentação do `indent()`. O `autoOpenDepth` abre os nós fechados até essa profundidade e o `decorations` acrescenta as marcas (`[x]`, `###`, separadores); ambos desligados por omissão. Não apanha o que o `endFrame()` desenha, o texto que o widget encurta sai encurtado, e o log fecha no fim do frame |
 
 ## Apps de exemplo (menu "Examples" do demo)
 
-O demo abre catorze aplicações de exemplo pelo menu. O iGUI tem widgets que
-resolvem o mesmo problema, mas não como exemplos prontos:
+O demo abre catorze aplicações de exemplo pelo menu "Examples". O espelho tem as mesmas,
+em [GalleryApps.cpp](./GalleryApps.cpp), no mesmo menu ou com `--app=NOME`:
 
 | App do demo | iGUI | Estado |
 | --- | --- | --- |
 | Main menu bar | `beginMainMenuBar` | existe |
 | Assets Browser | `beginVirtualList`/`beginVirtualTable` + `beginMultiSelect` | existe: a galeria tem 1000 itens com ícones desenhados, zoom, ordenação, escolha em caixa, arrastar da seleção e delecção |
-| Console | `inputTextMultiline` (`followTail`) + `inputText` com `CaptureTab`/`CaptureUpDown`; widget de consola no modo retido | parcial: no modo imediato compõe-se, o widget pronto é do modo retido |
+| Console | `ConsoleView` (`<igui/ConsoleView.hpp>`) | existe: linhas com cor, filtro, seleção e cópia, histórico e o Tab a completar; só as linhas à vista custam no frame |
 | Custom rendering | `draw*` do Context, `windowDrawList`/`foregroundDrawList` | existe |
-| Documents | `beginTabBar` (documento por guardar, fecho) + `beginDockSpace`/`beginDockPanel` | existe: os widgets, não o exemplo |
+| Documents | `beginTabBar` (documento por guardar, fecho) + `beginDockSpace`/`beginDockPanel` | existe, com a pergunta "Save?" ao fechar |
 | Log | `inputTextMultiline(followTail)`, `beginChild`, `TextFilter` + `inputTextFilter` | existe: o filtro diz linha a linha o que passa (termos separados por vírgulas, `-termo` exclui, sem distinguir maiúsculas em ASCII) e quem desenha as linhas é a aplicação |
 | Property editor | `beginPropertyRow`, `tableTreeCell` | existe |
 | Simple layout | `beginChild` + `sameLine` + `splitter` | existe |
@@ -415,7 +419,7 @@ Feito nesta ronda (já no `main`, com testes em `tests/test_widgets.cpp`):
       tooltip, overlay centrado e cores do tema (`plotBackground`, `plotLines`,
       `plotHistogram`).
 
-Continua em falta neste nível:
+Fechado depois, no mesmo nível:
 
 - [x] **Bullet nos headers e os flags do TreeNodeEx** (`TreeStyle` no `treeNode` e
       no `collapsingHeader`): `bullet` (um ponto em vez da seta, aberto ou fechado, e
@@ -458,8 +462,8 @@ Continua em falta neste nível:
       (`test_format_drives_display_and_parse`, `test_slider_angle`,
       `test_drag_range2`, `test_scalar_types`,
       `test_int_widgets_write_the_integer`).
-      *O que falta:* os botões de passo do `InputScalar`, o `InputScalar(N)`
-      vetorial e o `ClampZeroRange`/`NoRoundToFormat` dos flags.
+      Os botões de passo, o `inputScalarN` e o `RoundToFormat` vieram depois; o
+      `ClampZeroRange` não tem o que mudar (ver a tabela).
 - [x] **Consultas do item anterior**: `isItemHovered`, `isItemActive`,
       `isItemClicked`, `isItemFocused`, `isItemEdited`, `isItemDisabled`,
       `itemRect` e `itemId` — o `LastItemData` do iGUI (`Context::ItemStatus`,
@@ -663,8 +667,7 @@ Continua em falta neste nível:
       sizingFixedFit` dá a cada coluna a largura do maior conteúdo dela (cabeçalho
       incluído) mais a margem da célula, medida no frame anterior - o mesmo contrato
       do resto, porque o conteúdo de uma célula só se sabe depois de a submeter. A
-      largura fica guardada por tabela (pelo id). *O que falta:* o redimensionamento
-      pelo grip com o FixedFit (o grip mexe nos pesos).
+      largura fica guardada por tabela (pelo id), e arrastar o grip fixa a da coluna.
       *Onde:* `src/Gui.cpp` (`configureTable`, `tableColumnWidth`,
       `measureTableCellWidth`), `tests/test_item_status.cpp`
       (`test_table_sizing_fixed_fit`).
@@ -673,8 +676,8 @@ Continua em falta neste nível:
       `PreferSortDescending`, `NoClip`, `IndentEnable`, `DefaultHide`, `DefaultSort`), com
       `noPadding` e `contextMenuInBody`; o `DefaultHide` precisa do
       `tableColumnVisibility`. Uma tabela abre dentro de uma célula de outra, até
-      `kMaxTableDepth` (4) abertas, e a linha de fora cresce para a conter. *O que falta:*
-      a faixa das linhas alternadas só cobre a altura mínima de uma linha alta.
+      `kMaxTableDepth` (4) abertas, e a linha de fora cresce para a conter. A
+      faixa das linhas alternadas cobre uma linha alta a partir do segundo frame.
       *Onde:* `src/Gui.cpp` (`beginTable`, `endTable`, `tableColumnVisibility`),
       `tests/test_table_options.cpp`.
 - [x] **Um menu que é contentor de layout**: o corpo de um menu aberto tem o seu
@@ -766,8 +769,8 @@ Continua em falta neste nível:
 ## P3 — ferramentas e infraestrutura
 
 - [x] **Painel de métricas** (tempos, itens, vértices, draw calls e as lacunas) —
-      é a janela `metricsWindow` do espelho, no menu Tools do demo. *O que falta:*
-      os contadores por janela (o `Context` conta o frame todo) e as draw lists.
+      é a janela `metricsWindow` do espelho, no menu Tools do demo. Cada
+      janela aparece com os triângulos e os comandos que desenhou.
 - [x] **Editor de tema** em runtime (cores, paddings, raio) por cima de
       `setTheme`, sem recompilar: a janela `styleEditorWindow` edita o `Theme` em
       vigor pelo novo `Context::theme()` (o `GetStyle()` do ImGui), com um "Revert"
@@ -778,9 +781,9 @@ Continua em falta neste nível:
       ativado, desativado, foco, popup aberto e fechado, janela levantada) e o aviso
       de dois itens diferentes com o mesmo id no frame. Desligado não guarda nada.
       A janela é a `debugLogWindow` (gravar, só os choques, limpar, copiar).
-      *O que falta:* o choque de ids não se vê nos itens
-      que não passam por `itemHovered`/`itemClicked` (barras de rolagem, pegas de
-      tabelas e do dock), e um popup aberto e fechado no mesmo frame não aparece.
+      O choque de ids vê-se também nas barras de rolagem e nas pegas das tabelas (as
+      do dock saem de nós únicos). Um popup aberto e fechado no mesmo frame não aparece,
+      porque nunca chegou a existir no ecrã.
       *Onde:* `src/Gui.cpp` (`debugSubmit`/`debugEndFrame`),
       `tests/test_context_debug.cpp`.
 - [x] **Style vars** (`pushStyleColor`/`pushStyleVar`): o campo do tema é um
@@ -796,28 +799,24 @@ Continua em falta neste nível:
       (`dynamicDirtyRect`) e o `setTextureUpdateA8Region`, opcional, envia só
       esse retângulo (com stride). Sem ele, ou se devolver `false`, vai a página
       inteira como antes; o retângulo só se esquece depois de um envio bem
-      sucedido. *O que falta:* o adaptador zen não o usa (o `GlRaster`, o
-      `SoftRaster` e o `ExternalRaster` só substituem a textura inteira); páginas
-      RGBA (emoji a cores) vão inteiras, como o crescimento e o recomeço da
-      página; texturas de ícones; e o backend não cria nem destrói texturas a
-      pedido.
+      sucedido. O adaptador zen usa-o nos três rasterizadores. As páginas
+      RGBA (emoji a cores), o crescimento e o recomeço da página continuam a ir
+      inteiros. No modo imediato é o `DynamicTexture` com o `Backend::syncTexture`.
       *Onde:* `src/widgets/Retained.cpp`, `src/widgets/WidgetApp.cpp` (`paint`),
       `include/igui/widgets/WidgetApp.hpp`, `tests/test_atlas_region.cpp`.
 - [x] **`imGuiIO` equivalente** (a parte de configuração): `ig::ContextConfig`
       com `config()`/`setConfig()` — duplo clique, limiar de arrasto, repetição
       dos botões, atrasos de hover e tooltip, navegação por teclado, efeito do
       clique, log de debug e ficheiro de estado. Os setters de antes continuam e
-      os valores são os mesmos. *O que falta:* a escala de fonte tem o seu
-      `setFontScale`, fora do `ContextConfig`; o estado global
-      (ponteiro, teclas, `wants*`) continua nos métodos do `Context`, e o
-      `setEnabled` e o `setTheme` ficam de fora.
+      os valores são os mesmos. Por escolha ficam de
+      fora a escala de fonte (`setFontScale`), o `setEnabled` e o `setTheme`; o estado
+      (ponteiro, teclas, `wants*`) está nos métodos do `Context`.
       *Onde:* `src/Gui.cpp` (`config`/`setConfig`), `tests/test_context_debug.cpp`.
 
 ## Notas
 
-- As lacunas que **não** valem a pena copiar: as APIs obsoletas do ImGui
-  (`Columns`, `BeginChildFrame`, `DragScalar(N)` genérico) e o
-  `PushAllowKeyboardFocus`/`PopAllowKeyboardFocus`, já removidos.
-- O espelho (`GalleryIgui.cpp`) é a checklist viva: cada `reportGap()` que
-  desaparecer passa a ser uma linha a menos no relatório do demo, e o número de
-  lacunas impresso no fim é o progresso.
+- O que **não** vale a pena copiar: as APIs do ImGui já obsoletas ou removidas
+  (`BeginChildFrame`, `PushAllowKeyboardFocus`/`PopAllowKeyboardFocus`) e o `PlotEx`
+  interno.
+- O espelho é a checklist viva: o que o demo ganhar numa versão nova entra na
+  galeria, com um `reportGap()` enquanto não se conseguir fazer.

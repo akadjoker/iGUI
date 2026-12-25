@@ -32,6 +32,8 @@ public:
     // A texture that is white with a coverage in alpha (a font page) from one byte a pixel: kept by the driver as one byte too.
     ig::retained::TextureHandle createTextureA8(int width, int height, const unsigned char* alpha);
     bool updateTextureA8(ig::retained::TextureHandle texture, const unsigned char* alpha, int width, int height);
+    bool updateTextureA8Region(ig::retained::TextureHandle texture, const unsigned char* alpha, int x, int y, int width,
+            int height, int stride);
     void destroyTexture(ig::retained::TextureHandle texture);
     bool updateTexture(ig::retained::TextureHandle texture, const unsigned char* rgba, int width,
             int height);
