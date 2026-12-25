@@ -56,7 +56,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `TextDisabled` | `textDisabled` (usa `theme.textDisabled`) | existe |
 | `TextWrapped` / `PushTextWrapPos` | `textWrapped` (largura opcional), `pushTextWrapPos`/`popTextWrapPos` | existe no `textWrapped`; a largura dada na chamada ganha à pilha, e uma posição 0 ou negativa é a margem direita (não há "sem quebra") |
 | `Bullet` / `BulletText` | `bulletText` (com wrap, o segundo alinha sob o primeiro) e `TreeStyle::bullet` no `treeNode`/`collapsingHeader` | existe (o bullet de um nó de árvore é o ponto em vez da seta, e a linha abre e fecha na mesma) |
-| `TextLink` / `TextLinkOpenURL` | — | não existe: não há texto com ligação |
+| `TextLink` / `TextLinkOpenURL` | `textLink` / `textLinkOpenUrl`, `setOpenUrlHandler`, `Theme::linkColor` | existe: a biblioteca não abre nada, entrega o endereço à função que a aplicação regista. Não há o menu de contexto de copiar a ligação |
 | `SeparatorText` | `separatorText` | existe |
 | `SetTooltip` | `tooltip` | existe |
 
@@ -256,6 +256,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ImGuiWindowFlags_NoSavedSettings` | `WindowOptions::saveSettings` | existe |
 | Geometria fixa por frame (`SetNextWindowSize(..., Always)`) | `WindowOptions::fixedBounds` | existe |
 | `AlwaysAutoResize`, `NoBackground`/`SetNextWindowBgAlpha`, `NoInputs`, `NoBringToFrontOnFocus`, `SetNextWindowPos` com pivot | `WindowOptions::autoResize`, `backgroundAlpha`, `inputs`, `raiseOnFocus`, `pivot` | existe |
+| Recolher a janela (seta e duplo clique no título), `SetNextWindowCollapsed` | `WindowOptions::collapsible`, `setNextWindowCollapsed(collapsed, Condition)` | existe: é preciso pedir (`collapsible`); é o mesmo estado que o botão de minimizar, e fica guardado no `.ini` |
 | Scroll da própria janela, `SetScrollY`, `SetScrollHereY`, `GetScrollMaxY` | `WindowOptions::scroll`, `setScrollY`, `scrollToItem`, `maximumScrollY` (também no `beginChild`) | existe na vertical, e a janela só rola quando o pede (no ImGui rola por omissão) |
 | `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | `WindowOptions` (`titleBar`, `resize`, `scroll`, `inputs`, `raiseOnFocus`, `scrollWithMouse`, `navigation`, `focusOnAppearing`), `beginMenuBar` sem flag | parcial: `NoDecoration` faz-se com `titleBar`/`resize`/`scroll` a falso; o `navigation` junta o `NoNavInputs` e o `NoNavFocus`, não separados |
 
@@ -264,7 +265,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `PushFont`/`PopFont` com vários tamanhos | `pushStyleVar(&Theme::fontSize, x)` (ou `setNextFontSize`) | existe: o `FontAtlas` coze uma face e desenha-a **escalada** pelo tamanho lógico (ver `FontAtlas::appendText`), por isso um tamanho diferente sai sem atlas novo - nítido até ~±50%, esbatido muito além disso |
-| `SetWindowFontScale` | o mesmo `pushStyleVar` (vale para o bloco todo, widgets incluídos) | existe |
+| `SetWindowFontScale` | o mesmo `pushStyleVar` (vale para o bloco todo, widgets incluídos); `setFontScale` para a interface inteira | existe |
 | Fonte por bloco (`PushFont(ImFont*)`) | `pushFont(FontId)` / `popFont()` | existe: a face leva o tamanho de fabrico dela (a face nova não sai esticada), a pilha é de 8 níveis, um push sem pop vale só para o frame dele, e um `pushStyleVar(&Theme::fontSize, x)` por dentro continua a mandar no tamanho |
 | `AddFontDefault`/`AddFontFromMemoryTTF`, uma face por tamanho, tudo no mesmo atlas | `FontAtlas::loadFont(bytes, bakedSize, ranges)` | existe: o atlas reconstrói-se por inteiro com a face nova (o stb não guarda estado entre chamadas), por isso quem já tem a textura volta a subi-la com `pixels()` - é o que a aplicação faz uma vez, ao carregar as fontes |
 | `io.FontDefault` (o `ShowFontSelector` muda a fonte do interface todo) | `pushFont` para o frame todo, lido da escolha do frame anterior | existe (é o que a galeria faz: o combo da secção "Fonts" só vale a partir do frame seguinte, como no ImGui) |
@@ -273,7 +274,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Merge de ícones numa fonte, `GlyphRanges` por face | `FontAtlas::loadFont(bytes, size, ranges)` | os ranges são por face; o merge (uma face a acrescentar glifos a outra) **não existe** |
 | Métricas por face (`ImFont::Ascent`/`Descent`/`GetFontSize`) | `bakedSize(FontId)`, `lineHeight(FontId)`, `ascent(FontId)`, `measureText(FontId, ...)` | existe |
 | `ImFontAtlas` dinâmico (backend fornece as texturas: `ImTextureData`) | — | **não existe**: o atlas é construído uma vez e o backend carrega-o |
-| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | o combo é da aplicação (a galeria tem o seu, com `pushFont`), o tamanho é do tema | parcial: não há escala global de fonte nem densidade de rasterização - o tamanho é por bloco (`pushStyleVar`) ou por face (`pushFont`) |
+| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | o combo é da aplicação (a galeria tem o seu, com `pushFont`), `setFontScale` | parcial: há escala global de fonte (o texto e as alturas de barras de título, menus e widgets com moldura acompanham; espaçamentos, larguras, rectângulos dados pela aplicação e as linhas do sequenciador não). Não há densidade de rasterização |
 | Inspector do atlas (`ShowFontAtlas`: loader, compactar/esticar, rects empacotadas, glifos com zoom, realce de cada rect) | — | **não existe**: a aplicação lê `pixels()`, `width()`, `height()`, `faceCount()` e as métricas das faces, mas não há inspetor |
 
 ## Imagens
@@ -281,7 +282,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `Image` | `image(texture, w, h, uv, tint)` | existe |
-| `ImageButton` / `ImageWithBg` | `imageButton` (com `tint` e `background`) | parcial: o `imageButton` tem fundo e tinta próprios; o `image` sem botão não tem fundo |
+| `ImageButton` / `ImageWithBg` | `imageButton` (com `tint` e `background`), `image(..., tint, background)` | existe |
 | Texturas dinâmicas (`ImTextureRef`/`ImTextureData`, atlas gerido pelo backend) | `TextureId` + `addImage` | parcial: o backend cria a textura, não há protocolo de atualização incremental |
 
 ## Estado do item e da janela
@@ -294,7 +295,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `GetItemFlags` | — | **não existe** |
 | `IsItemHovered` com flags (`Delay`, `Stationary`, `AllowWhenBlockedBy*`, `AllowWhenDisabled`, `RectOnly`) | `isItemHovered(ItemHoverFlags)` | existe: `Delay`, `Stationary`, `AllowWhenBlockedByActiveItem`, `AllowWhenBlockedByPopup` e `RectOnly` (falta o `AllowWhenDisabled`, que aqui é o `beginDisabled` a cortar tudo) |
 | `IsItemHoverable`, `SetItemAllowOverlap`, `SetNextItemAllowOverlap` | `setNextItemAllowOverlap`, `SelectableFlags::AllowOverlap` | parcial: a sobreposição serve qualquer item (como no ImGui, precisa de um frame com o ponteiro em cima); não há `IsItemHoverable` |
-| `IsWindowFocused/Hovered/Appearing/Collapsed`, `IsAnyItemHovered/Active` | `isWindowFocused`/`isWindowHovered`/`isWindowAppearing`, `isAnyItemHovered`/`Active`/`Focused` | parcial: falta só o `Collapsed` (o iGUI não tem janelas recolhidas, tem minimizadas) |
+| `IsWindowFocused/Hovered/Appearing/Collapsed`, `IsAnyItemHovered/Active` | `isWindowFocused`/`isWindowHovered`/`isWindowAppearing`/`isWindowCollapsed`, `isAnyItemHovered`/`Active`/`Focused` | existe (recolhida e minimizada são o mesmo estado; o `isWindowCollapsed` responde pelo último `beginWindow`) |
 | `GetWindowDrawList`, `ImDrawList` público, `IsRectVisible` | `windowDrawList()` + `windowDrawClip()`, `foregroundDrawList()` e os `draw*` do `Context` | existe, menos o `IsRectVisible` |
 | `SetItemTooltip` | `tooltip` | existe: texto de uma só linha, sem formato |
 
@@ -306,8 +307,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `isPointerClicked`, `isPointerReleased`, `isPointerDoubleClicked`, `isPointerDragging`, `pointerDragDelta`, `pointerPosition`, `setPointerCursor` | existe |
 | `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Ctrl+Tab troca de janela |
 | `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
-| `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `shortcut(key, control, shift)`, `shortcut(key, control, shift, alt, super)` | parcial: o `Shortcut` tem Control, Shift, Alt e Super, sem encaminhamento; não há `SetNextFrameWantCapture*` nem `SetKeyOwner` |
-| `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `Theme` + `FrameInfo` + `setWindowStatePath` | **não existe** objeto de configuração global |
+| `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `setNextFrameWantCaptureKeyboard`/`Mouse`, `shortcut(key, route, ...)`, `setItemKeyOwner` | existe: as rotas são `Focused`, `Global` e `Always` (não há `RouteActive` nem as variantes `OverFocused`/`OverActive`); um chamador mais forte submetido mais tarde só é conhecido a partir do segundo frame; o `isKeyPressed` não olha a donos |
+| `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `Theme` + `FrameInfo` + `setWindowStatePath` + `setFontScale` | **não existe** objeto de configuração global |
 
 ## Ferramentas do demo (não são widgets)
 
@@ -807,7 +808,8 @@ Continua em falta neste nível:
       com `config()`/`setConfig()` — duplo clique, limiar de arrasto, repetição
       dos botões, atrasos de hover e tooltip, navegação por teclado, efeito do
       clique, log de debug e ficheiro de estado. Os setters de antes continuam e
-      os valores são os mesmos. *O que falta:* escala de fonte; o estado global
+      os valores são os mesmos. *O que falta:* a escala de fonte tem o seu
+      `setFontScale`, fora do `ContextConfig`; o estado global
       (ponteiro, teclas, `wants*`) continua nos métodos do `Context`, e o
       `setEnabled` e o `setTheme` ficam de fora.
       *Onde:* `src/Gui.cpp` (`config`/`setConfig`), `tests/test_context_debug.cpp`.
