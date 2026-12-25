@@ -1917,6 +1917,8 @@ struct WidgetFields
         io.value("cardRadius", &ThumbnailGrid::cardRadius_, 0.0f, 10000.0f);
         io.value("labelSize", &ThumbnailGrid::labelSize_, 1.0f, 1000.0f);
         io.value("bgColor", &ThumbnailGrid::bgColor_);
+        io.value("multiSelect", &ThumbnailGrid::multiSelect_);
+        io.value("renameEnabled", &ThumbnailGrid::renameEnabled_);
     }
     template<typename Io>
     static void fields(Io& io, ConsoleWidget*)

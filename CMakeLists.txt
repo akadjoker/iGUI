@@ -812,6 +812,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_select_node_editor_tests PRIVATE igui_widgets)
         add_test(NAME igui_select_node_editor COMMAND igui_select_node_editor_tests)
 
+        # ThumbnailGrid with several items selected, activation by Enter and renaming in place
+        add_executable(igui_select_thumbnail_grid_tests tests/test_select_thumbnail_grid.cpp)
+        target_compile_features(igui_select_thumbnail_grid_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_select_thumbnail_grid_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_thumbnail_grid COMMAND igui_select_thumbnail_grid_tests)
+
         # StepSequencer, EqualizerCurve, Spectrogram and BalanceWheel
         add_executable(igui_studio_widgets_tests tests/test_studio_widgets.cpp adapters/zen/SoftRaster.cpp)
         target_compile_features(igui_studio_widgets_tests PRIVATE cxx_std_17)
