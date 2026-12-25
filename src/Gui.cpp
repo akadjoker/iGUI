@@ -12368,25 +12368,57 @@ void Context::endVirtualTree()
     endVirtualList();
 }
 
+void Context::TableState::reset()
+{
+    parentLayout = LayoutState();
+    bounds = Rect();
+    id = InvalidWidgetId;
+    columns = 0;
+    column = -1;
+    rowY = 0.0f;
+    rowHeight = 0.0f;
+    columnWeights.clear();
+    resizableColumnWeights = nullptr;
+    totalColumnWeight = 0.0f;
+    columnVisible.clear();
+    columnFlags.clear();
+    indent = 0.0f;
+    cellShown = false;
+    headerHoveredColumn = -1;
+    contentY = 0.0f;
+    frozenHeight = 0.0f;
+    offsetY = 0.0f;
+    barStrip = 0.0f;
+    contentWidths.clear();
+    userWidths.clear();
+    freezeRows = 0;
+    viewHeight = 0.0f;
+    scrollY = false;
+    contentWidth = 0.0f;
+    offsetX = 0.0f;
+    pinWidth = 0.0f;
+    barStripH = 0.0f;
+    freezeCols = 0;
+    scrollX = false;
+    style = TableStyle();
+    row = 0;
+}
+
 bool Context::beginTable(StringView idText, int columns, float width)
 {
     if (!currentWindow() || columns <= 0 || tableActive_ || propertyRowActive_) return false;
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     if (resolvedWidth <= 0.0f) return false;
+    table_.reset();
     table_.parentLayout = layout_;
     table_.bounds = Rect(layout_.cursor.x, layout_.cursor.y, resolvedWidth, 0.0f);
     table_.contentWidth = resolvedWidth;
     const WidgetId parentId = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     table_.id = combineIds(parentId, combineIds(makeWidgetId(idText), 0x5441424c45ull));
     table_.columns = columns;
-    table_.column = -1;
     table_.rowY = layout_.cursor.y;
-    table_.contentY = 0.0f;
-    table_.rowHeight = 0.0f;
     // A linha só começa na primeira célula: o ++ dela deixa-a em 0.
     table_.row = -1;
-    table_.columnVisible.clear();
-    table_.headerHoveredColumn = -1;
     tableActive_ = true;
     idStack_.push_back(table_.id);
     return true;
@@ -12417,13 +12449,7 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights,
 {
     if (columnVisible.size() != columnWeights.size()) return false;
     if (!beginTable(idText, columnWeights, width)) return false;
-    table_.columnVisible.clear();
-    table_.columnVisible.reserve(columnVisible.size());
-    for (Span<const bool>::size_type i = 0u; i < columnVisible.size(); ++i)
-        table_.columnVisible.push_back(columnVisible[i] ? 1u : 0u);
-    table_.totalColumnWeight = 0.0f;
-    for (Span<const float>::size_type i = 0u; i < columnWeights.size(); ++i)
-        if (columnVisible[i]) table_.totalColumnWeight += columnWeights[i];
+    applyColumnVisibility(columnVisible, Span<const unsigned>());
     if (table_.totalColumnWeight <= 0.0f)
     {
         endTable();
@@ -12435,9 +12461,76 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights,
 bool Context::beginTable(StringView idText, Span<const float> columnWeights,
         Span<const bool> columnVisible, const TableStyle& style, float width)
 {
-    if (!beginTable(idText, columnWeights, columnVisible, width)) return false;
+    if (columnVisible.size() != columnWeights.size()) return false;
+    if (!beginTable(idText, columnWeights, width)) return false;
+    applyColumnVisibility(columnVisible, style.columnFlags);
+    if (table_.totalColumnWeight <= 0.0f)
+    {
+        endTable();
+        return false;
+    }
     configureTable(style);
     return true;
+}
+
+// The columns have their weights; a NoHide column stays whatever visible says.
+void Context::applyColumnVisibility(Span<const bool> visible, Span<const unsigned> flags)
+{
+    table_.columnVisible.clear();
+    table_.columnVisible.reserve(visible.size());
+    table_.totalColumnWeight = 0.0f;
+    for (Span<const bool>::size_type i = 0u; i < visible.size(); ++i)
+    {
+        const bool shown = visible[i] ||
+                           (i < flags.size() && (flags[i] & TableColumnFlags::NoHide) != 0u);
+        table_.columnVisible.push_back(shown ? 1u : 0u);
+        if (shown && i < table_.columnWeights.size())
+            table_.totalColumnWeight += table_.columnWeights[i];
+    }
+}
+
+bool Context::tableColumnVisibility(Span<bool> visible)
+{
+    if (!tableActive_ || table_.column >= 0 || table_.row >= 0 ||
+            visible.size() != static_cast<Span<bool>::size_type>(table_.columns))
+        return false;
+    if (!tableDefaultsApplied_.find(table_.id))
+    {
+        bool wanted = false;
+        for (int i = 0; i < table_.columns; ++i)
+        {
+            const unsigned flags = tableColumnFlags(i);
+            if ((flags & TableColumnFlags::DefaultHide) == 0u ||
+                    (flags & TableColumnFlags::NoHide) != 0u)
+                continue;
+            visible[static_cast<Span<bool>::size_type>(i)] = false;
+            wanted = true;
+        }
+        // Without flags there is nothing to remember, and a later call may still bring them.
+        if (wanted) tableDefaultsApplied_.put(table_.id, 1u);
+    }
+    if (table_.columnWeights.empty())
+        table_.columnWeights.assign(static_cast<ct::Vector<float>::size_type>(table_.columns), 1.0f);
+    applyColumnVisibility(Span<const bool>(visible.data(), visible.size()),
+            Span<const unsigned>(table_.columnFlags.data(), table_.columnFlags.size()));
+    if (table_.scrollX)
+    {
+        table_.pinWidth = 0.0f;
+        for (int i = 0; i < table_.freezeCols; ++i) table_.pinWidth += tableColumnWidth(i);
+    }
+    return true;
+}
+
+unsigned Context::tableColumnFlags(int model) const
+{
+    if (model < 0 || static_cast<ct::Vector<unsigned>::size_type>(model) >= table_.columnFlags.size())
+        return TableColumnFlags::None;
+    return table_.columnFlags[static_cast<ct::Vector<unsigned>::size_type>(model)];
+}
+
+float Context::tablePadding(float padding) const
+{
+    return table_.style.noPadding ? 0.0f : padding;
 }
 
 int Context::tableVisibleColumnCount() const
@@ -12451,7 +12544,31 @@ int Context::tableVisibleColumnCount() const
 
 int Context::tableHoveredColumn() const
 {
+    if (table_.headerHoveredColumn < 0 && tableActive_ && table_.style.contextMenuInBody)
+        return tableModelColumn(tableBodyColumn());
     return tableModelColumn(table_.headerHoveredColumn);
+}
+
+// The display column under the pointer anywhere in the rows submitted so far.
+int Context::tableBodyColumn() const
+{
+    if (table_.column < 0) return -1;
+    float bottom = table_.bounds.y + table_.viewHeight - table_.barStripH;
+    if (!table_.scrollY)
+    {
+        float rowHeight = tableMinimumRowHeight();
+        if (table_.rowHeight > rowHeight) rowHeight = table_.rowHeight;
+        if (layout_.hasLastItem)
+        {
+            const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_.rowY;
+            if (itemHeight > rowHeight) rowHeight = itemHeight;
+        }
+        bottom = table_.rowY + rowHeight;
+    }
+    const Rect body(table_.bounds.x, table_.bounds.y, table_.bounds.width,
+            bottom > table_.bounds.y ? bottom - table_.bounds.y : 0.0f);
+    if (!pointerOver(intersect(body, tableFrameClip()))) return -1;
+    return tableColumnAtX(pointer_.position.x);
 }
 
 bool Context::beginTable(StringView idText, Span<float> columnWeights, float width)
@@ -12489,6 +12606,12 @@ bool Context::beginTable(StringView idText, Span<float> columnWeights, const Tab
 void Context::configureTable(const TableStyle& style)
 {
     table_.style = style;
+    table_.columnFlags.clear();
+    table_.columnFlags.reserve(style.columnFlags.size());
+    for (Span<const unsigned>::size_type i = 0u; i < style.columnFlags.size(); ++i)
+        table_.columnFlags.push_back(style.columnFlags[i]);
+    // The span belongs to the caller; only the copy is read from here on.
+    table_.style.columnFlags = Span<const unsigned>();
     // As larguras deste frame são as que as células pediram no anterior.
     if (style.sizingFixedFit)
     {
@@ -12689,7 +12812,8 @@ Rect Context::tableRowClip() const
                                         : screen.y + screen.height;
     float left = table_.bounds.x;
     float right = table_.bounds.x + table_.bounds.width + table_.barStrip;
-    if (table_.scrollX && table_.freezeCols > 0 && table_.column >= 0)
+    if (table_.scrollX && table_.freezeCols > 0 && table_.column >= 0 &&
+            (tableColumnFlags(tableModelColumn(table_.column)) & TableColumnFlags::NoClip) == 0u)
     {
         if (table_.column < table_.freezeCols) right = table_.bounds.x + table_.pinWidth;
         else
@@ -12799,6 +12923,10 @@ bool Context::tableNextColumn()
         if (itemHeight > table_.rowHeight) table_.rowHeight = itemHeight;
         measureTableCellWidth();
     }
+    if (table_.cellShown &&
+            (tableColumnFlags(tableModelColumn(table_.column)) & TableColumnFlags::IndentEnable) != 0u)
+        table_.indent = layout_.origin.x - layout_.baseOriginX;
+    table_.cellShown = false;
     if (table_.column + 1 >= table_.columns)
     {
         const float minimum = tableMinimumRowHeight();
@@ -12826,9 +12954,13 @@ bool Context::tableNextColumn()
             table_.columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(model)] == 0u)
         return false;
     const float cellX = tableColumnX(table_.column);
-    layout_.origin.x = cellX;
+    const float indent = (tableColumnFlags(model) & TableColumnFlags::IndentEnable) != 0u
+                                 ? table_.indent
+                                 : 0.0f;
+    table_.cellShown = true;
+    layout_.origin.x = cellX + indent;
     layout_.baseOriginX = cellX;
-    layout_.cursor = Vec2(cellX, table_.rowY);
+    layout_.cursor = Vec2(cellX + indent, table_.rowY);
     layout_.lastItem = Rect();
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
@@ -12843,7 +12975,7 @@ void Context::measureTableCellWidth()
     if (!layout_.hasExtent) return;
     const float content = layout_.fitRight - layout_.baseOriginX;
     if (content <= 0.0f) return;
-    const float width = content + theme_.windowPadding * 2.0f;
+    const float width = content + tablePadding(theme_.windowPadding * 2.0f);
     const int model = tableModelColumn(table_.column);
     if (model < 0 ||
             static_cast<ct::Vector<float>::size_type>(model) >= table_.contentWidths.size())
@@ -12921,12 +13053,11 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     {
         const TextMetrics headerMetrics = measureText(theme_.font, text, theme_.fontSize);
         const int model = tableModelColumn(table_.column);
+        const float fitted = headerMetrics.width + tablePadding(theme_.windowPadding * 2.0f);
         if (model >= 0 &&
                 static_cast<ct::Vector<float>::size_type>(model) < table_.contentWidths.size() &&
-                headerMetrics.width + theme_.windowPadding * 2.0f >
-                        table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
-            table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)] =
-                    headerMetrics.width + theme_.windowPadding * 2.0f;
+                fitted > table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
+            table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)] = fitted;
     }
     const float width = calcItemWidth();
     if (width <= 0.0f) return false;
@@ -12936,8 +13067,15 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
             combineIds(makeWidgetId(labelText), static_cast<uint64_t>(table_.column + 1));
     const WidgetId id = combineIds(columnId, 0x5441424c45484452ull);
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const bool canResize =
-            table_.resizableColumnWeights != nullptr && table_.column + 1 < table_.columns;
+    const unsigned flags = tableColumnFlags(tableModelColumn(table_.column));
+    // The grip also takes width from the neighbour, unless the columns are sized on their own.
+    const unsigned gripFlags =
+            table_.style.sizingFixedFit
+                    ? flags
+                    : flags | tableColumnFlags(tableModelColumn(table_.column + 1));
+    const bool canResize = table_.resizableColumnWeights != nullptr &&
+                           table_.column + 1 < table_.columns &&
+                           (gripFlags & TableColumnFlags::NoResize) == 0u;
     const float gripWidth = 6.0f;
     const Rect resizeGrip(bounds.right() - gripWidth * 0.5f, bounds.y, gripWidth, bounds.height);
     const WidgetId resizeId = combineIds(id, 0x54424c5253495a45ull);
@@ -13000,7 +13138,8 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     if (tableOrder_ && tableOrder_->count > 0 && !resizing)
     {
         const WidgetId reorderId = combineIds(id, 0x54424c524f524445ull);
-        if (tableOrder_->reorderFrom < 0 && pointerPressedIn(intersect(bounds, clip), left) &&
+        if (tableOrder_->reorderFrom < 0 && (flags & TableColumnFlags::NoReorder) == 0u &&
+                pointerPressedIn(intersect(bounds, clip), left) &&
                 activeWidget_ == InvalidWidgetId)
         {
             tableOrder_->reorderFrom = table_.column;
@@ -13031,6 +13170,16 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
         {
             tableOrder_->reorderFrame = frameNumber_;
             tableOrder_->reorderTo = tableColumnAtX(pointer_.position.x);
+            // Nothing crosses a NoReorder column.
+            const int from = tableOrder_->reorderFrom;
+            const int to = tableOrder_->reorderTo;
+            for (int d = from < to ? from : to; to >= 0 && d <= (from < to ? to : from); ++d)
+            {
+                if ((tableColumnFlags(tableModelColumn(d)) & TableColumnFlags::NoReorder) == 0u)
+                    continue;
+                tableOrder_->reorderTo = -1;
+                break;
+            }
             if (pointer_.released[left])
             {
                 if (tableOrder_->reorderTo >= 0 &&
@@ -13049,7 +13198,8 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
             drawList->addRect(bounds, theme_.dialogBtnPrimary, clip, 2.0f);
     }
 
-    const bool sortable = sortColumn != nullptr && sortAscending != nullptr;
+    const bool sortable = sortColumn != nullptr && sortAscending != nullptr &&
+                          (flags & TableColumnFlags::NoSort) == 0u;
     const bool hovered = sortable && !resizing && itemHovered(bounds, clip, id);
     const bool clicked = sortable && !resizing && itemClicked(bounds, clip, id);
     if (!sortable)
@@ -13061,14 +13211,21 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
         table_.headerHoveredColumn = table_.column;
     const int modelColumn = tableModelColumn(table_.column);
     bool changed = false;
+    const bool preferDescending = (flags & TableColumnFlags::PreferSortDescending) != 0u;
     if (clicked)
     {
         if (*sortColumn == modelColumn) *sortAscending = !*sortAscending;
         else
         {
             *sortColumn = modelColumn;
-            *sortAscending = true;
+            *sortAscending = !preferDescending;
         }
+        changed = true;
+    }
+    else if (sortable && *sortColumn < 0 && (flags & TableColumnFlags::DefaultSort) != 0u)
+    {
+        *sortColumn = modelColumn;
+        *sortAscending = !preferDescending;
         changed = true;
     }
 
@@ -13087,7 +13244,7 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
                 resizeHovered ? 2.0f : 1.0f);
     }
 
-    const float padding = theme_.windowPadding * 0.5f;
+    const float padding = tablePadding(theme_.windowPadding * 0.5f);
     const float arrowSize = bounds.height * 0.28f;
     const float arrowReserve = sorted ? arrowSize + padding : 0.0f;
     const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
@@ -13170,7 +13327,7 @@ bool Context::tableTreeCell(StringView labelText, int depth, bool hasChildren, b
                 Vec2(nodeX + step * 0.5f, centerY), guide, clip, 1.0f);
     }
 
-    const float padding = theme_.windowPadding * 0.25f;
+    const float padding = tablePadding(theme_.windowPadding * 0.25f);
     const StringView text = visibleLabel(labelText);
     const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
     drawText(*drawList, theme_.font, text,
@@ -13262,7 +13419,7 @@ void Context::endTable()
     }
     const LayoutState parent = table_.parentLayout;
     const Rect bounds(parent.cursor.x, parent.cursor.y, table_.bounds.width, height);
-    table_ = TableState();
+    table_.reset();
     tableOrder_ = nullptr;
     tableActive_ = false;
     if (!idStack_.empty()) idStack_.pop_back();
@@ -14501,6 +14658,7 @@ void Context::clearWidgetState()
     tableResize_ = TableResizeState();
     tableScrolls_.clear();
     tableUserWidths_.clear();
+    tableDefaultsApplied_.clear();
     numericEditId_ = InvalidWidgetId;
     numericEditText_.clear();
     numericEditValue_ = 0.0;

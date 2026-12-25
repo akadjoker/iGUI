@@ -149,6 +149,31 @@ struct TreeStyle
     }
 };
 
+/// @brief Per column options of a table (TableStyle::columnFlags), by model column.
+struct TableColumnFlags
+{
+    static const unsigned None = 0u;
+    /// No grip that would change the width of this column.
+    static const unsigned NoResize = 1u << 0u;
+    /// The header cannot be dragged, and no other column can be dragged across it.
+    static const unsigned NoReorder = 1u << 1u;
+    /// Stays visible whatever the visibility flags of the application say.
+    static const unsigned NoHide = 1u << 2u;
+    /// The header does not sort.
+    static const unsigned NoSort = 1u << 3u;
+    /// The first click sorts descending.
+    static const unsigned PreferSortDescending = 1u << 4u;
+    /// In a table scrolled sideways, the cells are not cut at the frozen columns.
+    static const unsigned NoClip = 1u << 5u;
+    /// The cells of this column follow indent()/unindent() called inside the table. The others
+    /// start at the left of their column, which is the default.
+    static const unsigned IndentEnable = 1u << 6u;
+    /// Starts hidden: applied by tableColumnVisibility().
+    static const unsigned DefaultHide = 1u << 7u;
+    /// The column sorted while the sort column is -1.
+    static const unsigned DefaultSort = 1u << 8u;
+};
+
 // Looks of an immediate table. Every option is off by default, which draws no
 // background and no lines.
 struct TableStyle
@@ -194,6 +219,13 @@ struct TableStyle
     // borda de uma coluna (com os pesos editáveis) dá-lhe a largura escolhida, que
     // passa à frente da medida; as outras colunas não mudam de largura.
     bool sizingFixedFit;
+    // TableColumnFlags of each model column; copied by beginTable. Missing entries are None.
+    Span<const unsigned> columnFlags;
+    // No margin inside header, tree and fit-to-content cells.
+    bool noPadding;
+    // tableHoveredColumn() also answers over the body, so a header context menu opens from there.
+    // Ask after the last cell, before endTable().
+    bool contextMenuInBody;
 
     TableStyle()
             : alternateRows(false),
@@ -207,7 +239,10 @@ struct TableStyle
               scrollX(false),
               innerWidth(0.0f),
               freezeCols(0),
-              sizingFixedFit(false)
+              sizingFixedFit(false),
+              columnFlags(),
+              noPadding(false),
+              contextMenuInBody(false)
     {
     }
 };
@@ -1892,6 +1927,10 @@ public:
             float width = 0.0f);
     bool beginTable(StringView id, Span<const float> columnWeights, Span<const bool> columnVisible,
             const TableStyle& style, float width = 0.0f);
+    /// @brief Visibility of the columns, owned by the application. The first time the table is
+    ///        seen, false is written for the DefaultHide columns. Call it after beginTable and
+    ///        before the first cell, with one entry per column; false if it cannot be applied.
+    bool tableColumnVisibility(Span<bool> visible);
     /// @brief How many columns of the table being built are visible.
     int tableVisibleColumnCount() const;
     /// @brief The application's column behind the cell being submitted, when the
@@ -2608,6 +2647,10 @@ private:
         // Uma entrada por coluna (vazio = todas visíveis). Uma coluna escondida não
         // ocupa largura e o tableNextColumn dela devolve false.
         ct::Vector<uint8_t> columnVisible;
+        ct::Vector<unsigned> columnFlags;
+        // Indent carried between the cells of the IndentEnable columns.
+        float indent;
+        bool cellShown;
         // A coluna do cabeçalho sob o ponteiro (ver tableHoveredColumn).
         int headerHoveredColumn;
         // Rolagem da tabela (TableStyle::scrollY): contentY é onde a linha atual
@@ -2651,6 +2694,9 @@ private:
                   resizableColumnWeights(nullptr),
                   totalColumnWeight(0.0f),
                   columnVisible(),
+                  columnFlags(),
+                  indent(0.0f),
+                  cellShown(false),
                   headerHoveredColumn(-1),
                   contentY(0.0f),
                   frozenHeight(0.0f),
@@ -2670,6 +2716,9 @@ private:
                   row(0)
         {
         }
+
+        // Back to the defaults, keeping the memory of the vectors.
+        void reset();
     };
 
     struct TableResizeState
@@ -2762,6 +2811,12 @@ private:
     ct::HashMap<WidgetId, TableOrderState> tableOrders_;
     // A rolagem de cada tabela que rola (ver TableScrollState).
     ct::HashMap<WidgetId, TableScrollState> tableScrolls_;
+    // Tables whose DefaultHide columns were already written.
+    ct::HashMap<WidgetId, uint8_t> tableDefaultsApplied_;
+    unsigned tableColumnFlags(int model) const;
+    void applyColumnVisibility(Span<const bool> visible, Span<const unsigned> flags);
+    float tablePadding(float padding) const;
+    int tableBodyColumn() const;
     // Onde está a lista de cada combo de conteúdo livre, em pixels do conteúdo. É
     // por id, como as listas: um combo fechado esquece onde estava (ver beginCombo).
     ct::HashMap<WidgetId, float> comboScrolls_;
