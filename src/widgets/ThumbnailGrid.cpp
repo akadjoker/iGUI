@@ -3,6 +3,7 @@
 #include "TextInputWidgets.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -527,14 +528,7 @@ void ThumbnailGrid::paintBox(PaintContext& ctx, const Rect& b, float scroll)
     const float ax = b.x + boxAnchorX_, ay = b.y + boxAnchorY_ - scroll;
     const float x0 = fminf(ax, boxX_), x1 = fmaxf(ax, boxX_);
     const float y0 = fminf(ay, boxY_), y1 = fmaxf(ay, boxY_);
-    // (the colours of the Timeline's box)
-    ctx.fill.SetColor(255, 200, 60, 36);
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(255, 200, 60, 200);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -727,7 +721,7 @@ void ThumbnailGrid::paint(PaintContext& ctx)
         // Selection highlight
         if (item.selected && !card)
         {
-            ctx.fill.SetColor(255, 200, 60, 40);
+            ctx.fill.SetColor(selectedAccent(40));
             ctx.fillRect(x - 2, y - 2, thumbW_ + 4, thumbH_ + labelH + 4);
         }
 
@@ -782,7 +776,7 @@ void ThumbnailGrid::paint(PaintContext& ctx)
         }
         else
         {
-            Color brd = item.selected ? Color(255, 200, 60, 255) : ec.thumbEdge;
+            Color brd = item.selected ? selectedAccent() : ec.thumbEdge;
             ctx.fill.SetColor(brd.r, brd.g, brd.b, brd.a);
             ctx.fillRect(x, y, thumbW_, 1);
             ctx.fillRect(x, y + thumbH_ - 1, thumbW_, 1);

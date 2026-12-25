@@ -3,6 +3,7 @@
 #include "GridSteps.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1954,14 +1955,7 @@ void CurveEditor::paintSelectionBox(PaintContext& ctx, const Rect& b) const
     const float x0 = Math::max2(Math::min2(pressX_, boxX_), b.x), x1 = Math::min2(Math::max2(pressX_, boxX_), b.x + b.w);
     const float y0 = Math::max2(Math::min2(pressY_, boxY_), b.y), y1 = Math::min2(Math::max2(pressY_, boxY_), b.y + b.h);
     if (!(x1 > x0 && y1 > y0)) return;
-    const Color c = Theme::instance().selectionColor;
-    ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a / 2));
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(c.r, c.g, c.b, 230);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 void CurveEditor::onMouseScroll(MouseEvent& e)
@@ -2169,7 +2163,7 @@ void CurveEditor::paintKeys(PaintContext& ctx, const Rect& b)
             ctx.fillTriangle(kx, ky - ods, kx + ods, ky, kx, ky + ods);
             ctx.fillTriangle(kx, ky - ods, kx, ky + ods, kx - ods, ky);
 
-            Color kc = k.selected ? Color(255, 200, 60, 255) : c.color;
+            Color kc = k.selected ? selectedAccent() : c.color;
             ctx.fill.SetColor(kc.r, kc.g, kc.b, kc.a);
             ctx.fillTriangle(kx, ky - ds, kx + ds, ky, kx, ky + ds);
             ctx.fillTriangle(kx, ky - ds, kx, ky + ds, kx - ds, ky);

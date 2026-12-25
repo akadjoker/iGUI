@@ -120,4 +120,27 @@ inline int differing(const Shot& a, const Shot& b, int x0, int y0, int x1, int y
     return n;
 }
 
+// Whether the pixel of `now` is the one of `before` with this colour over it at this alpha (two steps of rounding allowed).
+inline bool isOver(uint32_t before, uint32_t now, int r, int g, int b, int alpha)
+{
+    const int want[3] = { r, g, b };
+    for (int k = 0; k < 3; ++k)
+    {
+        const int shift = 16 - 8 * k;
+        const int was = static_cast<int>((before >> shift) & 255), is = static_cast<int>((now >> shift) & 255);
+        const int d = is - (was * (255 - alpha) + want[k] * alpha) / 255;
+        if (d < -2 || d > 2) return false;
+    }
+    return true;
+}
+
+// The selection box with corners (x0, y0) and (x1, y1) in this accent: its inside and its left edge.
+inline bool boxInAccent(const Shot& before, const Shot& during, int x0, int y0, int x1, int y1, int r, int g, int b)
+{
+    const size_t inside = static_cast<size_t>((y0 + y1) / 2 + 3) * static_cast<size_t>(during.w) + static_cast<size_t>(x0 + 7);
+    const size_t edge = static_cast<size_t>((y0 + y1) / 2 + 3) * static_cast<size_t>(during.w) + static_cast<size_t>(x0);
+    // (the edge lies over the fill: 36 and then 200 of 255 is 208)
+    return isOver(before.px[inside], during.px[inside], r, g, b, 36) && isOver(before.px[edge], during.px[edge], r, g, b, 208);
+}
+
 } // namespace rh

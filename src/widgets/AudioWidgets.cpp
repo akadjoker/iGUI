@@ -2,6 +2,7 @@
 #include "GridSteps.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -2883,14 +2884,7 @@ void PianoRoll::paintSelectionBox(PaintContext& ctx, const Rect& ga) const
     const float y0 = Math::max2(Math::min2(pressY_, boxY_), ga.y),
                 y1 = Math::min2(Math::max2(pressY_, boxY_), ga.y + ga.h - laneHeight(ga));
     if (!(x1 > x0 && y1 > y0)) return;
-    const Color c = Theme::instance().selectionColor;
-    ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a / 2));
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(c.r, c.g, c.b, 230);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 void PianoRoll::onMouseScroll(MouseEvent& e)

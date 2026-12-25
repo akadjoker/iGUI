@@ -3,6 +3,7 @@
 #include "TextMatch.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
+#include "SelectionPaint.hpp"
 
 namespace
 {
@@ -545,14 +546,7 @@ void AssetBrowser::paintBox(PaintContext& ctx, const Rect& b)
     const float ax = b.x + boxAnchorX_, ay = b.y + boxAnchorY_ - scrollY_;
     const float x0 = fminf(ax, boxX_), x1 = fmaxf(ax, boxX_);
     const float y0 = fminf(ay, boxY_), y1 = fmaxf(ay, boxY_);
-    // (the colours of the Timeline's box)
-    ctx.fill.SetColor(255, 200, 60, 36);
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(255, 200, 60, 200);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 // ── Paint ─────────────────────────────────────────────────────────────────

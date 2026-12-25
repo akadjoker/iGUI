@@ -1,6 +1,7 @@
 #include "NodeEditor.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -805,7 +806,7 @@ void NodeEditor::paintGroups(PaintContext& ctx, const Rect& view)
         ctx.fillRect(x, y, w, h);
         ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a * 150 / 255));
         ctx.fillRect(x, y, w, bar);
-        const Color edge = g.selected ? Color(255, 200, 60, 255) : Color(c.r, c.g, c.b, c.a);
+        const Color edge = g.selected ? selectedAccent() : Color(c.r, c.g, c.b, c.a);
         const float t = g.selected ? 2.0f : 1.0f;
         ctx.fill.SetColor(edge.r, edge.g, edge.b, edge.a);
         ctx.fillRect(x, y, w, t);
@@ -904,7 +905,7 @@ void NodeEditor::paintMinimap(PaintContext& ctx)
     for (const auto& n: nodes_)
     {
         const Color c = !n.error.empty() ? Color(235, 60, 60, 255)
-                : n.selected             ? Color(255, 200, 60, 255)
+                : n.selected             ? selectedAccent()
                                          : n.headerColor;
         ctx.fill.SetColor(c.r, c.g, c.b, c.a);
         ctx.fillRect(m.x + n.x * m.scale, m.y + n.y * m.scale, fmaxf(1.0f, n.w * m.scale),
@@ -932,14 +933,7 @@ void NodeEditor::paintBox(PaintContext& ctx)
     const float ax = gx(boxAnchorX_), ay = gy(boxAnchorY_);
     const float x0 = fminf(ax, boxX_), x1 = fmaxf(ax, boxX_);
     const float y0 = fminf(ay, boxY_), y1 = fmaxf(ay, boxY_);
-    // (the colours of the Timeline's box)
-    ctx.fill.SetColor(255, 200, 60, 36);
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(255, 200, 60, 200);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 void NodeEditor::fitAll()
@@ -1833,7 +1827,7 @@ void NodeEditor::paintNodes(PaintContext& ctx, const Rect& view)
 
         // ── Border ───────────────────────────────────────────────────────
         const bool failed = !n.error.empty();
-        Color border = n.selected ? Color(255, 200, 60, 255) : ec.nodeEdge;
+        Color border = n.selected ? selectedAccent() : ec.nodeEdge;
         if (failed) border = Color(235, 60, 60, 255);
         const float edge = failed ? 2.0f : 1.0f;
         ctx.fill.SetColor(border.r, border.g, border.b, border.a);

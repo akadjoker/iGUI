@@ -146,6 +146,29 @@ void testBox()
     check(st.picked() == 7 && st.changes == 2 && st.r->notes().size() == 3 && st.added == 0, "under 3 pixels: no box, no note");
 }
 
+// The box is in the theme's accent, the same one in every editor.
+void testBoxColour()
+{
+    printf("-- box colour\n");
+    Color& accent = Theme::instance().editor.selectedAccent;
+    const Color was = accent;
+    check(was.r == 255 && was.g == 200 && was.b == 60 && was.a == 255, "yellow by default");
+    for (int round = 0; round < 2; ++round)
+    {
+        if (round == 1) accent = Color(20, 90, 250, 255);
+        Stage st;
+        st.three();
+        const Shot before = st.s.take();
+        st.drag(bx(5.0f), py(70), bx(1.5f), py(63), true, false, false);
+        const Shot during = st.s.take();
+        check(boxInAccent(before, during, static_cast<int>(bx(1.5f)), static_cast<int>(py(70)), static_cast<int>(bx(5.0f)), static_cast<int>(py(63)),
+                      accent.r, accent.g, accent.b),
+                round ? "a changed accent" : "the default accent");
+        st.s.h.up();
+    }
+    accent = was;
+}
+
 void testGroupDrag()
 {
     printf("-- group drag\n");
@@ -392,6 +415,7 @@ int main()
 {
     testClicks();
     testBox();
+    testBoxColour();
     testGroupDrag();
     testKeys();
     testEscapeAndRight();

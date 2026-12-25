@@ -184,6 +184,34 @@ void testBox()
     check(fabsf(st.c->viewMinT() - 1) < 0.02f, "the right button pans");
 }
 
+// The box and the selected keys are in the theme's accent, the same one in every editor.
+void testBoxColour()
+{
+    printf("-- box colour\n");
+    Color& accent = Theme::instance().editor.selectedAccent;
+    const Color was = accent;
+    for (int round = 0; round < 2; ++round)
+    {
+        if (round == 1) accent = Color(20, 90, 250, 255);
+        Stage st;
+        st.s.h.frames(2);
+        const Shot before = st.s.take();
+        st.drag(8, 9, 9.5f, 7, false, false, false);
+        st.s.h.frames(2);
+        const Shot during = st.s.take();
+        check(boxInAccent(before, during, static_cast<int>(tx(8)), static_cast<int>(vy(9)), static_cast<int>(tx(9.5f)), static_cast<int>(vy(7)),
+                      accent.r, accent.g, accent.b),
+                round ? "a changed accent" : "the default accent");
+        st.s.h.up();
+        st.select(bit(0, 1));
+        st.s.h.frames(2);
+        const Shot keys = st.s.take();
+        const uint32_t middle = keys.px[static_cast<size_t>(vy(4)) * static_cast<size_t>(keys.w) + static_cast<size_t>(tx(3))];
+        check(isOver(0, middle, accent.r, accent.g, accent.b, 255), "a selected key");
+    }
+    accent = was;
+}
+
 void testGroupDrag()
 {
     printf("-- group drag\n");
@@ -464,6 +492,7 @@ int main()
 {
     testClicks();
     testBox();
+    testBoxColour();
     testGroupDrag();
     testKeys();
     testEscapeAndRight();
