@@ -1978,6 +1978,7 @@ const DrawData& Context::endFrame()
     if (!wantsTextInput_ || focusedWidget_ != textInputWidget_) preEdit_.clear();
 
     clearStyleStacks();
+    nextCollapsed_ = -1;
 
     currentWindow_ = WindowHandle();
     drawData_ = frameDrawList_.data(frame_.displaySize, frame_.dpiScale);
@@ -2111,6 +2112,9 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, bool* ope
 bool Context::beginWindow(StringView title, const Rect& initialBounds, const WindowOptions& options,
         bool* open)
 {
+    const int8_t askedCollapsed = nextCollapsed_;
+    nextCollapsed_ = -1;
+    lastBegunCollapsed_ = false;
     if (!enabled_) return false;
     const WidgetId id = hashText(title);
     WindowState* window = getOrCreateWindow(id, title, initialBounds);
@@ -2135,6 +2139,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->navigation = options.navigation;
     window->focusOnAppearing = options.focusOnAppearing;
     window->backgroundAlpha = options.backgroundAlpha;
+    window->collapsible = options.collapsible;
     window->minimumSize = options.minimumSize;
     window->maximumSize = options.maximumSize;
     if (options.autoResize) window->allowResize = false;
@@ -2191,10 +2196,25 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
         focusedWindow_ = WindowHandle();
         window->focused = false;
     }
+    if (askedCollapsed >= 0 && window->showTitleBar)
+    {
+        const Condition condition = nextCollapsedCondition_;
+        if (condition == Condition::Always ||
+                (condition == Condition::Once && !window->conditionUsed) ||
+                (condition == Condition::FirstUseEver && !window->conditionUsed &&
+                        !window->loadedFromState) ||
+                (condition == Condition::Appearing && window->appeared))
+        {
+            window->minimized = askedCollapsed != 0;
+            window->conditionUsed = true;
+            invalidatePointerWindow();
+        }
+    }
     drawWindow(*window);
     if (open) *open = window->open;
     if (!window->open || window->minimized)
     {
+        lastBegunCollapsed_ = window->open;
         currentWindow_ = WindowHandle();
         idStack_.clear();
         layout_ = LayoutState();
@@ -2284,6 +2304,12 @@ bool Context::beginMainWindow(StringView title, bool* open)
     const bool opened = beginWindow(title, workArea(), open);
     forceWindowBounds_ = false;
     return opened;
+}
+
+void Context::setNextWindowCollapsed(bool collapsed, Condition condition)
+{
+    nextCollapsed_ = collapsed ? 1 : 0;
+    nextCollapsedCondition_ = condition;
 }
 
 void Context::endWindow()
@@ -2573,7 +2599,8 @@ void Context::endWindowContent(WindowState& window)
                               (window.showMaximizeButton ? 1.0f : 0.0f);
         const float title =
                 measureText(theme_.font, visibleLabel(window.title), theme_.fontSize).width +
-                theme_.windowPadding * 2.0f + theme_.titleBarHeight * buttons;
+                theme_.windowPadding * 2.0f +
+                theme_.titleBarHeight * (buttons + (window.collapsible ? 1.0f : 0.0f));
         width = larger(width, title);
     }
     // Whole pixels: text widths are fractions and the edge must not shimmer.
@@ -17278,6 +17305,7 @@ void Context::applyWindowGeometry(WindowState& window, const WindowGeometry& geo
     window.hasRestoreBounds = geometry.maximized;
     window.minimized = geometry.minimized;
     window.maximized = geometry.maximized;
+    window.loadedFromState = true;
 
     // The file was written on whatever screen the application had then: a window
     // it puts outside the one used now could never be grabbed again (there is no
@@ -17296,7 +17324,9 @@ void Context::clampWindowToViewport(WindowState& window)
     const float controls = window.showWindowControls ? controlWidth * controlsCount : 0.0f;
     const float grip = 40.0f;
     const float minimumX = grip + controls - window.bounds.width;
-    const float maximumX = frame_.displaySize.x - grip;
+    // The collapse arrow is not somewhere to drag from.
+    const float arrow = window.collapsible && window.showTitleBar ? theme_.titleBarHeight : 0.0f;
+    const float maximumX = frame_.displaySize.x - grip - arrow;
     const float maximumY = frame_.displaySize.y - titleHeight;
     if (window.bounds.x > maximumX) window.bounds.x = maximumX;
     if (window.bounds.x < minimumX) window.bounds.x = minimumX;
@@ -18372,8 +18402,22 @@ void Context::drawWindow(WindowState& window)
         else
             maximizeWindow(window.title);
     }
-    const Rect dragArea(window.bounds.x, window.bounds.y,
-            window.bounds.width > controlsWidth ? window.bounds.width - controlsWidth : 0.0f,
+    const bool showArrow = window.collapsible && window.showTitleBar;
+    const float arrowWidth = showArrow ? controlWidth : 0.0f;
+    const WidgetId arrowId = combineIds(window.id, 0x434f4c4c41505345ull);
+    const Rect arrowButton(window.bounds.x, window.bounds.y, arrowWidth, titleHeight);
+    const bool arrowHovered = showArrow && itemHovered(arrowButton, viewport, arrowId);
+    if (showArrow && itemClicked(arrowButton, viewport, arrowId, false))
+    {
+        window.minimized = !window.minimized;
+        // Or Enter would toggle it again.
+        focusedWidget_ = InvalidWidgetId;
+        invalidatePointerWindow();
+    }
+    const Rect dragArea(window.bounds.x + arrowWidth, window.bounds.y,
+            window.bounds.width > controlsWidth + arrowWidth
+                    ? window.bounds.width - controlsWidth - arrowWidth
+                    : 0.0f,
             titleHeight);
     const float resizeGripSize = 12.0f;
     const Rect resizeGrip(window.bounds.x + window.bounds.width - resizeGripSize,
@@ -18401,6 +18445,14 @@ void Context::drawWindow(WindowState& window)
         window.minimized = !window.minimized;
 
     const uint32_t left = buttonIndex(PointerButton::Left);
+    const bool toggledByDoubleClick = showArrow && doubleClicked_[left] &&
+                                      pointerPressedIn(intersect(dragArea, viewport), left) &&
+                                      activeWidget_ == InvalidWidgetId;
+    if (toggledByDoubleClick)
+    {
+        window.minimized = !window.minimized;
+        invalidatePointerWindow();
+    }
     const bool pressedResize = window.allowResize && !window.maximized && !window.minimized &&
                                pointerPressedIn(intersect(resizeGrip, viewport), left) &&
                                activeWidget_ == InvalidWidgetId;
@@ -18429,7 +18481,7 @@ void Context::drawWindow(WindowState& window)
             resizingWindow_ = WindowHandle();
         }
     }
-    const bool pressedTitle = window.allowMove && !window.maximized &&
+    const bool pressedTitle = !toggledByDoubleClick && window.allowMove && !window.maximized &&
                               pointerPressedIn(intersect(dragArea, viewport), left) &&
                               activeWidget_ == InvalidWidgetId;
     if (pressedTitle)
@@ -18493,9 +18545,17 @@ void Context::drawWindow(WindowState& window)
     {
         const StringView title = visibleLabel(window.title);
         const TextMetrics metrics = measureText(theme_.font, title, theme_.fontSize);
-        const Vec2 titlePosition(window.bounds.x + theme_.windowPadding,
+        const Vec2 titlePosition(window.bounds.x + arrowWidth + theme_.windowPadding,
                 window.bounds.y + (titleHeight - metrics.height) * 0.5f);
         drawText(window.drawList, theme_.font, title, titlePosition, theme_.fontSize,
+                theme_.labelText, viewport);
+    }
+    if (showArrow)
+    {
+        const Rect arrow(window.bounds.x, window.bounds.y, arrowWidth, titleHeight);
+        if (arrowHovered) window.drawList.addRectFilled(arrow, theme_.buttonHovered, viewport);
+        drawArrowGlyph(window.drawList, arrow,
+                window.minimized ? ArrowDirection::Right : ArrowDirection::Down,
                 theme_.labelText, viewport);
     }
     if (window.showWindowControls)

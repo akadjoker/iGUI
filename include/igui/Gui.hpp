@@ -27,6 +27,15 @@
 namespace ig
 {
 
+// When a setNextWindow*() request applies.
+enum class Condition : uint8_t
+{
+    Always,
+    Once,         // the first such request a window gets
+    FirstUseEver, // only a window with no saved state and no earlier request
+    Appearing     // each time the window shows up after being away
+};
+
 struct WindowState
 {
     WidgetId id;
@@ -90,6 +99,10 @@ struct WindowState
     // Submetida agora pela primeira vez, ou depois de ter estado fora (ver
     // isWindowAppearing).
     bool appeared = false;
+    bool collapsible = false;
+    // For Condition::Once and FirstUseEver.
+    bool conditionUsed = false;
+    bool loadedFromState = false;
     DrawList drawList;
     DrawList overlayDrawList;
 
@@ -710,7 +723,20 @@ public:
         bool focusOnAppearing = true;
         // No bars with scroll / scrollX: the wheel still scrolls.
         bool hideScrollbar = false;
+        // An arrow in the title bar and a double click on it collapse the window
+        // to the title bar. Same state as minimized.
+        bool collapsible = false;
     };
+
+    /// @brief Collapses or expands the window of the next beginWindow(). A window
+    ///        without a title bar ignores it.
+    void setNextWindowCollapsed(bool collapsed, Condition condition = Condition::Always);
+    /// @brief True when the last beginWindow() returned false because the window
+    ///        is collapsed (minimized).
+    bool isWindowCollapsed() const
+    {
+        return lastBegunCollapsed_;
+    }
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
     bool beginWindow(StringView title, const Rect& initialBounds, const WindowOptions& options,
@@ -3910,6 +3936,9 @@ private:
     DrawList modalPopupDrawList_;
     DrawList dialogScrimDrawList_;
     ct::Function<void(StringView)> openUrl_;
+    int8_t nextCollapsed_ = -1; // -1: nothing asked
+    Condition nextCollapsedCondition_ = Condition::Always;
+    bool lastBegunCollapsed_ = false;
     bool wantsKeyboard_;
     bool wantsTextInput_;
     Rect textInputRect_;

@@ -203,12 +203,110 @@ void testImageBackground()
     check(s.frame(build).vertices.size() == plain, "a clear background draws nothing");
 }
 
+void testCollapsedWindows()
+{
+    Scene s;
+    ig::Context::WindowOptions options;
+    bool submitted = false, collapsed = false;
+    int ask = -1;
+    ig::Condition condition = ig::Condition::Always;
+    bool show = true;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!show) return;
+        if (ask >= 0) c.setNextWindowCollapsed(ask != 0, condition);
+        submitted = c.beginWindow("w", kWindow, options);
+        collapsed = c.isWindowCollapsed();
+        if (!submitted) return;
+        c.label("inside");
+        c.endWindow();
+    };
+    const auto idle = [&]()
+    {
+        for (int i = 0; i < 60; ++i) s.frame(build);
+    };
+    const float barY = kWindow.y + 8.0f;
+    const float titleX = kWindow.x + 80.0f;
+
+    // Off: no arrow, and a double click on the title does nothing.
+    const float plainTitle = drawn(s.frame(build), "w")->position.x;
+    s.harness.click(titleX, barY, build);
+    s.harness.click(titleX, barY, build);
+    check(submitted && !collapsed, "double click is ignored by default");
+    idle();
+
+    options.collapsible = true;
+    const ig::DrawData& open = s.frame(build);
+    check(drawn(open, "w")->position.x > plainTitle + 8.0f, "the title makes room for the arrow");
+    s.harness.click(kWindow.x + 8.0f, barY, build);
+    s.frame(build);
+    check(!submitted && collapsed, "the arrow collapses");
+    check(!drawn(s.frame(build), "inside"), "no contents while collapsed");
+    check(near(s.context.windowBounds("w").height, kWindow.height), "the full size is kept");
+    s.key(ig::KeyCode::Enter, build);
+    check(collapsed, "Enter does not toggle it back");
+    idle();
+    s.harness.click(kWindow.x + 8.0f, barY, build);
+    s.frame(build);
+    check(submitted && !collapsed, "the arrow expands");
+
+    idle();
+    s.harness.click(titleX, barY, build);
+    s.harness.click(titleX, barY, build);
+    s.frame(build);
+    check(collapsed, "double click collapses");
+    idle();
+    s.harness.click(titleX, barY, build);
+    s.harness.click(titleX, barY, build);
+    s.frame(build);
+    check(!collapsed, "double click expands");
+    check(near(s.context.windowBounds("w").x, kWindow.x), "the double click does not move it");
+
+    ask = 1;
+    s.frame(build);
+    check(!submitted && collapsed, "asked to collapse");
+    ask = -1;
+    s.frame(build);
+    check(collapsed, "and it stays");
+    ask = 0;
+    condition = ig::Condition::Once;
+    s.frame(build);
+    check(collapsed, "Once was used by the earlier request");
+    condition = ig::Condition::FirstUseEver;
+    s.frame(build);
+    check(collapsed, "so was FirstUseEver");
+    condition = ig::Condition::Appearing;
+    s.frame(build);
+    check(collapsed, "not appearing");
+    show = false;
+    s.frame(build);
+    s.frame(build);
+    show = true;
+    s.frame(build);
+    check(!collapsed && submitted, "applies when it appears again");
+
+    // A request is for the next window only.
+    ask = -1;
+    s.context.setNextWindowCollapsed(true);
+    s.frame([&](ig::Context&) {});
+    s.frame(build);
+    check(!collapsed, "an unused request is dropped at the end of the frame");
+
+    options = ig::Context::WindowOptions();
+    options.titleBar = false;
+    ask = 1;
+    condition = ig::Condition::Always;
+    s.frame(build);
+    check(submitted && !collapsed, "no title bar, nothing to collapse to");
+}
+
 } // namespace
 
 int main()
 {
     testTextLink();
     testImageBackground();
+    testCollapsedWindows();
     if (gFailures == 0) printf("window/input gaps: ok\n");
     return gFailures == 0 ? 0 : 1;
 }
