@@ -10278,6 +10278,16 @@ void Context::image(TextureId texture, const Rect& bounds, const Vec2& uvMin, co
     drawList->addImage(texture, rect, uvMin, uvMax, tint, contentClip());
 }
 
+void Context::image(TextureId texture, const Rect& bounds, const Vec2& uvMin, const Vec2& uvMax,
+        const Color& tint, const Color& background)
+{
+    if (!currentWindow() || texture.value == 0u) return;
+    DrawList* drawList = currentDrawList();
+    if (drawList && background.a != 0u)
+        drawList->addRectFilled(contentRect(bounds), background, contentClip());
+    image(texture, bounds, uvMin, uvMax, tint);
+}
+
 bool Context::imageButton(StringView labelText, TextureId texture, const Rect& bounds,
         const Vec2& uvMin, const Vec2& uvMax, const Color& tint)
 {
@@ -12871,6 +12881,18 @@ void Context::image(TextureId texture, float width, float height, const Vec2& uv
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
             uvMin, uvMax, tint);
+    advanceLayout(bounds);
+}
+
+void Context::image(TextureId texture, float width, float height, const Vec2& uvMin,
+        const Vec2& uvMax, const Color& tint, const Color& background)
+{
+    if (width <= 0.0f || height <= 0.0f) return;
+    const Rect bounds(layout_.cursor.x, layout_.cursor.y, width, height);
+    image(texture,
+            Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
+                    bounds.height),
+            uvMin, uvMax, tint, background);
     advanceLayout(bounds);
 }
 

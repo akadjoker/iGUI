@@ -1523,6 +1523,9 @@ public:
     // Draw an already-owned backend texture. TextureId remains backend-neutral.
     void image(TextureId texture, const Rect& bounds, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    /// @brief The same over a background of the caller's colour (the ImageWithBg of ImGui).
+    void image(TextureId texture, const Rect& bounds, const Vec2& uvMin, const Vec2& uvMax,
+            const Color& tint, const Color& background);
     // The label is an identifier only; the texture is the button's visual.
     bool imageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
@@ -2138,6 +2141,8 @@ public:
             unsigned flags = ColorEditFlags::None);
     void image(TextureId texture, float width, float height, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    void image(TextureId texture, float width, float height, const Vec2& uvMin,
+            const Vec2& uvMax, const Color& tint, const Color& background);
     bool imageButton(StringView label, TextureId texture, float width, float height,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());

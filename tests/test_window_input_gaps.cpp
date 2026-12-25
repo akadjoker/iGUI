@@ -163,11 +163,52 @@ void testTextLink()
     check(opened == 3, "navigation reaches the next link");
 }
 
+void testImageBackground()
+{
+    Scene s;
+    const ig::TextureId texture(7u);
+    const ig::Color back(10, 200, 30, 255), tint(250, 20, 240, 255);
+    bool with = false;
+    ig::Color used = back;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        if (with) c.image(texture, 64.0f, 32.0f, ig::Vec2(0, 0), ig::Vec2(1, 1), tint, used);
+        else c.image(texture, 64.0f, 32.0f, ig::Vec2(0, 0), ig::Vec2(1, 1), tint);
+        c.label("after");
+        c.endWindow();
+    };
+
+    const size_t plain = s.frame(build).vertices.size();
+    ig::Rect box, image;
+    check(!colorBox(s.frame(build), back, box), "no background by default");
+    const float after = drawn(s.frame(build), "after")->position.y;
+
+    with = true;
+    const ig::DrawData& data = s.frame(build);
+    check(colorBox(data, back, box) && colorBox(data, tint, image), "background and tinted image");
+    check(near(box.x, image.x) && near(box.width, 64.0f) && near(box.height, 32.0f),
+            "the background is the image's rect");
+    check(data.vertices.size() > plain, "the background adds geometry");
+    check(near(drawn(data, "after")->position.y, after), "same layout");
+    size_t firstBack = data.vertices.size(), firstTint = data.vertices.size();
+    for (size_t i = data.vertices.size(); i-- > 0u;)
+    {
+        if (sameColor(data.vertices[i].color, back)) firstBack = i;
+        if (sameColor(data.vertices[i].color, tint)) firstTint = i;
+    }
+    check(firstBack < firstTint, "the background goes under the image");
+
+    used = ig::Color(10, 200, 30, 0);
+    check(s.frame(build).vertices.size() == plain, "a clear background draws nothing");
+}
+
 } // namespace
 
 int main()
 {
     testTextLink();
+    testImageBackground();
     if (gFailures == 0) printf("window/input gaps: ok\n");
     return gFailures == 0 ? 0 : 1;
 }
