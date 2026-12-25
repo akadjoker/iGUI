@@ -233,8 +233,10 @@ public:
     /// @brief Set vertical (reads upwards) or horizontal (reads left to right).
     void setOrientation(LayoutDir dir)
     {
+        if (orientation_ == dir) return;
         orientation_ = dir;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the orientation.
     LayoutDir orientation() const
@@ -394,8 +396,10 @@ public:
     /// @brief Set vertical or horizontal orientation.
     void setOrientation(bool vertical)
     {
+        if (vertical_ == vertical) return;
         vertical_ = vertical;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Set the fill color.
     void setFillColor(const Color& c)
@@ -599,8 +603,10 @@ public:
     /// @brief Set vertical or horizontal orientation.
     void setOrientation(Orientation o)
     {
+        if (orient_ == o) return;
         orient_ = o;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the current orientation.
     Orientation orientation() const
@@ -610,8 +616,10 @@ public:
     /// @brief Set whether to show the dB scale.
     void setShowScale(bool s)
     {
+        if (showScale_ == s) return;
         showScale_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Enable or disable peak hold indicators.
     void setPeakHold(bool p)
@@ -627,8 +635,10 @@ public:
     /// @brief Set the spacing between channel bars.
     void setBarSpacing(int s)
     {
+        if (barSpacing_ == s) return;
         barSpacing_ = s;
         markDirty();
+        invalidateLayout();
     }
 
     Vec2f sizeHint() const override;

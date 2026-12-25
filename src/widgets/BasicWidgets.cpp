@@ -616,7 +616,7 @@ Widget::Vec2f ImageButton::sizeHint() const
 {
     float w = rect_.w > 0 ? rect_.w : (srcRect_.width + iconPad_ * 2);
     float h = rect_.h > 0 ? rect_.h : (srcRect_.height + iconPad_ * 2);
-    return { w, h };
+    return hint_.note(Vec2f{ w, h });
 }
 
 void ImageButton::paint(PaintContext& ctx)
@@ -1069,17 +1069,7 @@ RadioButton::RadioButton(const String& text, RadioGroup* group)
 
     if (group_) group_->add(this);
 
-    clicked.connect(
-            [this]()
-            {
-                if (group_) group_->select(this);
-                else
-                {
-                    selected_ = true;
-                    markDirty();
-                    toggled.emit(true);
-                }
-            });
+    clicked.connect([this]() { setSelected(true); });
 }
 
 RadioButton::~RadioButton()
@@ -1090,6 +1080,21 @@ RadioButton::~RadioButton()
 void RadioButton::setSelected(bool s)
 {
     if (s && group_) group_->select(this);
+    else if (s && !selected_)
+    {
+        // no group: one of those with the same parent, like the buttons of a group
+        if (parent_)
+            for (Widget* w: parent_->children())
+            {
+                RadioButton* other = widget_cast<RadioButton>(w);
+                if (!other || other->group_ || !other->selected_) continue;
+                other->selected_ = false;
+                other->markDirty();
+            }
+        selected_ = true;
+        markDirty();
+        toggled.emit(true); // (last: a handler may take the button out of the tree)
+    }
     else if (!s && selected_)
     {
         selected_ = false;
@@ -1110,7 +1115,7 @@ Widget::Vec2f RadioButton::sizeHint() const
     const auto& t = Theme::instance();
     float circSize = t.fontSize;
     const float textW = hintedTextWidth(text_, overrideFont_, text_.size() * t.fontSize * 0.6f);
-    return { circSize + t.padding * 2 + textW, t.fontSize + t.padding * 2 };
+    return hint_.note(Vec2f{ circSize + t.padding * 2 + textW, t.fontSize + t.padding * 2 });
 }
 
 void RadioButton::paint(PaintContext& ctx)
@@ -1189,7 +1194,7 @@ Widget::Vec2f Switch::sizeHint() const
     float trackH = 18.0f;
     const float textW = hintedTextWidth(text_, overrideFont_, text_.size() * t.fontSize * 0.6f);
     float w = trackW + (text_.empty() ? 0 : t.padding + textW);
-    return { w + t.padding * 2, std::max(trackH, t.fontSize) + t.padding * 2 };
+    return hint_.note(Vec2f{ w + t.padding * 2, max2(trackH, t.fontSize) + t.padding * 2 });
 }
 
 void Switch::paint(PaintContext& ctx)

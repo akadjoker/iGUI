@@ -65,6 +65,7 @@ private:
     mutable ct::Vector<SegmentRect> segRects_;
 
     int hitTestSegment(float localX, float localY) const;
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -185,8 +186,10 @@ public:
     /// @brief Set the primary button text.
     void setText(const String& t)
     {
+        if (text_ == t) return;
         text_ = t;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the primary button text.
     const String& text() const
@@ -213,6 +216,7 @@ private:
     ElideMemo textMemo_; // what paint worked out for a text wider than the main button (cut to its room)
 
     float dropArrowW() const; // width of the arrow area
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

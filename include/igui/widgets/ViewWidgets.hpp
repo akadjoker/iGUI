@@ -131,8 +131,10 @@ public:
     /// @brief Set the title bar height.
     void setTitleBarHeight(float h)
     {
+        if (titleBarH_ == h) return;
         titleBarH_ = h;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the title bar height.
     float titleBarHeight() const

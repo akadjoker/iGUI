@@ -615,9 +615,12 @@ public:
     /// @brief The row height (24 by default).
     void setRowHeight(float h)
     {
-        rowHeight_ = h > 4.0f ? h : 4.0f;
+        h = h > 4.0f ? h : 4.0f;
+        if (rowHeight_ == h) return;
+        rowHeight_ = h;
         invalidateColumns();
         markDirty();
+        invalidateLayout();
     }
     float rowHeight() const
     {

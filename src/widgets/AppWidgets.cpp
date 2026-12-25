@@ -19,6 +19,7 @@ void Breadcrumbs::setPath(const ct::Vector<String>& segments)
     segments_ = segments;
     hoveredIndex_ = -1;
     markDirty();
+    invalidateLayoutIfHintChanged(hint_);
 }
 
 Widget::Vec2f Breadcrumbs::sizeHint() const
@@ -31,7 +32,7 @@ Widget::Vec2f Breadcrumbs::sizeHint() const
         if (i + 1 < segments_.size()) w += t.fontSize * 1.2f; // separator space
     }
     w += t.padding;
-    return { w, t.fontSize + t.padding * 2 };
+    return hint_.note(Vec2f{ w, t.fontSize + t.padding * 2 });
 }
 
 void Breadcrumbs::paint(PaintContext& ctx)
@@ -458,7 +459,7 @@ Widget::Vec2f SplitButton::sizeHint() const
         const float real = WidgetApp::instance().textWidth(text_.c_str()); // paint takes the theme font
         if (real > tw) tw = real;
     }
-    return { tw + t.padding * 4 + dropArrowW(), t.buttonHeight };
+    return hint_.note(Vec2f{ tw + t.padding * 4 + dropArrowW(), t.buttonHeight });
 }
 
 void SplitButton::paint(PaintContext& ctx)

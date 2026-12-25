@@ -626,8 +626,10 @@ public:
     /// @brief Set the description panel height.
     void setDescHeight(float h)
     {
+        if (descHeight_ == h) return;
         descHeight_ = h;
         markDirty();
+        invalidateLayout();
     }
 
 private:
@@ -801,8 +803,10 @@ public:
     /// @brief Let the picker edit the alpha too (off by default).
     void setShowAlpha(bool show)
     {
+        if (showAlpha_ == show) return;
         showAlpha_ = show;
         markDirty();
+        invalidateLayout();
     }
     bool showAlpha() const
     {

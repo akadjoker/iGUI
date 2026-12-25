@@ -106,8 +106,11 @@ Widget* BorderLayout::get(BorderRegion region) const
 
 void BorderLayout::setRegionSize(BorderRegion region, float size)
 {
-    regionSizes_[static_cast<int>(region)] = size;
+    float& now = regionSizes_[static_cast<int>(region)];
+    if (now == size) return;
+    now = size;
     markDirty();
+    invalidateLayout();
 }
 
 float BorderLayout::regionSize(BorderRegion region) const
@@ -1648,6 +1651,8 @@ void AnchorLayout::setAnchors(Widget* child, const AnchorRule& rule)
 {
     if (!child) return;
     child->setData(kAnchorKey, rule);
+    child->markDirty();
+    child->invalidateLayout();
 }
 
 AnchorRule AnchorLayout::anchors(const Widget* child)

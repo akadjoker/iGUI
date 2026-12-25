@@ -184,6 +184,7 @@ void ScrollView::setHorizontalScroll(bool on)
     horizontal_ = on;
     if (!on) scrollX_ = 0.0f;
     markDirty();
+    invalidateLayout();
 }
 
 void ScrollView::setScrollX(float v)

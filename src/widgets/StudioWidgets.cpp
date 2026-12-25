@@ -51,6 +51,7 @@ void StepSequencer::setSize(int rows, int steps)
 {
     rows = Math::clamp(rows, 1, 1024);
     steps = Math::clamp(steps, 1, 1024);
+    if (rows == rowCount() && steps == steps_) return;
     ct::Vector<float> to;
     to.resize(static_cast<size_t>(rows) * static_cast<size_t>(steps), 0.0f);
     for (int r = 0; r < Math::min2(rows, rowCount()); ++r)
@@ -64,6 +65,7 @@ void StepSequencer::setSize(int rows, int steps)
     if (playStep_ >= steps) playStep_ = -1;
     paintButton_ = -1;
     markDirty();
+    invalidateLayout();
 }
 
 void StepSequencer::setRowName(int row, const String& name)
@@ -131,8 +133,11 @@ void StepSequencer::setDefaultVelocity(float velocity)
 
 void StepSequencer::setNameWidth(float width)
 {
-    nameWidth_ = Math::sane(width, nameWidth_, 0.0f, 4096.0f);
+    width = Math::sane(width, nameWidth_, 0.0f, 4096.0f);
+    if (nameWidth_ == width) return;
+    nameWidth_ = width;
     markDirty();
+    invalidateLayout();
 }
 
 Widget::Vec2f StepSequencer::sizeHint() const
