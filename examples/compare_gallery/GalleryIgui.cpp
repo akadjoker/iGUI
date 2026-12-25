@@ -168,8 +168,7 @@ struct Panel
         // Tudo fechado, como o demo do ImGui abre por omissão: enquanto o
         // espelho abria o "Help" e o demo não, os dois painéis desenhavam textos
         // diferentes e a contagem de vértices comparava o "Help" (onze bullets)
-        // com nada. Quem quiser as duas versões com tudo aberto usa o --open-all
-        // (que só abre o lado do iGUI, e por isso deixa de ser comparável).
+        // com nada. Quem quiser as duas versões com tudo aberto usa o --open-all.
     }
 };
 

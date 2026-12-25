@@ -15,9 +15,11 @@ cmake --build build --target igui_compare_gallery
 ./build/examples/compare_gallery/igui_compare_gallery --hidden --frames=120 --open-all
 ```
 
-O `--hidden` corre sem janela visível; o `--open-all` abre todas as secções e
-sub-secções (sem ele só se vê o que estiver aberto, e as lacunas das secções
-fechadas não são registadas). O resumo no fim imprime as lacunas e a geometria dos
+O `--hidden` corre sem janela visível; o `--open-all` abre as mesmas secções nos dois
+lados (os nós de dentro de cada uma ficam fechados no demo do ImGui, e o espelho não
+os tem todos, por isso os tempos são uma indicação: a comparação com trabalho igual é
+a do `bench/`). Sem ele só se vê o que estiver aberto, e as lacunas das secções
+fechadas não são registadas. O resumo no fim imprime as lacunas e a geometria dos
 dois lados: na revisão atual são **37 lacunas** contra 319 itens submetidos pelo
 espelho. O número só conta as seccoes desenhadas no frame (com o `--open-all`),
 por isso uma lacuna que se fecha e uma lacuna nova que aparece no mesmo sítio
