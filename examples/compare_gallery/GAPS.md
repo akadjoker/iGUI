@@ -20,7 +20,7 @@ lados (os nós de dentro de cada uma ficam fechados no demo do ImGui, e o espelh
 os tem todos, por isso os tempos são uma indicação: a comparação com trabalho igual é
 a do `bench/`). Sem ele só se vê o que estiver aberto, e as lacunas das secções
 fechadas não são registadas. O resumo no fim imprime as lacunas e a geometria dos
-dois lados: na revisão atual são **37 lacunas** contra 319 itens submetidos pelo
+dois lados: na revisão atual são **13 lacunas** contra 305 itens submetidos pelo
 espelho. O número só conta as seccoes desenhadas no frame (com o `--open-all`),
 por isso uma lacuna que se fecha e uma lacuna nova que aparece no mesmo sítio
 trocam entre si; o que interessa é a tabela e a linha impressa no fim.
@@ -56,6 +56,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `TextDisabled` | `textDisabled` (usa `theme.textDisabled`) | existe |
 | `TextWrapped` / `PushTextWrapPos` | `textWrapped` (largura opcional), `pushTextWrapPos`/`popTextWrapPos` | existe no `textWrapped`; a largura dada na chamada ganha à pilha, e uma posição 0 ou negativa é a margem direita (não há "sem quebra") |
 | `Bullet` / `BulletText` | `bulletText` (com wrap, o segundo alinha sob o primeiro) e `TreeStyle::bullet` no `treeNode`/`collapsingHeader` | existe (o bullet de um nó de árvore é o ponto em vez da seta, e a linha abre e fecha na mesma) |
+| `TextLink` / `TextLinkOpenURL` | — | não existe: não há texto com ligação |
 | `SeparatorText` | `separatorText` | existe |
 | `SetTooltip` | `tooltip` | existe |
 

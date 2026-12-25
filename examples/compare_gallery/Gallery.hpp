@@ -240,6 +240,12 @@ struct State
     bool queryTreeOpen;
     int queryCombo;
     float queryFloat;
+    unsigned colorFlags = 0u;
+    unsigned comboFlags = 0u;
+    float angle = 0.0f;
+    int rangeInt[2] = { 100, 1000 };
+    bool treeFramedOpen = true;
+    bool treeFullOpen = false;
 
     State()
             : flag(),
@@ -302,7 +308,7 @@ struct State
         col4[0] = 0.30f;
         col4[1] = 0.60f;
         col4[2] = 0.90f;
-        col4[3] = 1.0f;
+        col4[3] = 0.78f;
         colHdr[0] = 0.20f;
         colHdr[1] = 0.40f;
         colHdr[2] = 0.60f;
