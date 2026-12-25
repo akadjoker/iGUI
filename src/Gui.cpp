@@ -15,6 +15,12 @@ namespace ig
 namespace
 {
 
+float larger(float a, float b)
+{
+    return a > b ? a : b;
+}
+
+
 const float GizmoPi = 3.14159265358979323846f;
 
 // A convenção do ImGui nos rótulos: "Gravar##ficheiro" desenha "Gravar" mas o id
@@ -1359,11 +1365,12 @@ Context::Context(Backend& backend, TextProvider* textProvider)
     toasts_.reserve(4);
     undoStack_.reserve(32);
     redoStack_.reserve(32);
-    for (uint32_t i = 0u; i < 32u; ++i)
+    for (uint32_t i = 0u; i < KeyCodeLimit; ++i)
     {
         keyPressed_[i] = false;
         keyControl_[i] = false;
         keyShift_[i] = false;
+        keyReleased_[i] = false;
     }
     textEvents_.reserve(4);
     // Every list of the frame writes its geometry into frameDrawList_'s arrays
@@ -1389,6 +1396,8 @@ void Context::setEnabled(bool enabled)
     if (enabled_) return;
     events_.clear();
     pointer_ = PointerState();
+    for (bool& down: keyDown_) down = false;
+    for (bool& captured: pressCaptured_) captured = false;
     activeWidget_ = InvalidWidgetId;
     hotWidget_ = InvalidWidgetId;
     focusedWidget_ = InvalidWidgetId;
@@ -1536,11 +1545,12 @@ void Context::beginFrame(const FrameInfo& frame)
     tabPressed_ = false;
     tabShiftPressed_ = false;
     tabConsumedByWidget_ = false;
-    for (uint32_t i = 0u; i < 32u; ++i)
+    for (uint32_t i = 0u; i < KeyCodeLimit; ++i)
     {
         keyPressed_[i] = false;
         keyControl_[i] = false;
         keyShift_[i] = false;
+        keyReleased_[i] = false;
     }
     textEvents_.clear();
     consumeEvents();
@@ -1548,7 +1558,15 @@ void Context::beginFrame(const FrameInfo& frame)
     focusWindows_.clear();
     focusSeen_.clear();
     textInputTakesTab_ = false;
-
+    navItems_.clear();
+    navKeysUsed_ = false;
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        if (!pointer_.pressed[i]) continue;
+        navVisible_ = false;
+        const Vec2& at = pointer_.pressedPosition[i];
+        pressCaptured_[i] = popupOwnerAt(at) || topWindowAt(at);
+    }
 
     if (!textFieldHadKeyboard_)
     {
@@ -1632,6 +1650,13 @@ bool Context::windowSubmittedRecently(const WindowState& window) const
 
 const DrawData& Context::endFrame()
 {
+    // Before the lists are gathered: the ring goes in the list of its item.
+    if (navEnabled_)
+    {
+        if (tabPressed_) navVisible_ = true;
+        navigate();
+        drawNavRing();
+    }
     // A barra de menu fica por cima das janelas, também para o ponteiro do frame seguinte.
     if (WindowState* bar = windows_.get(mainMenuBarWindow_)) bar->zOrder = nextZOrder_++;
     else
@@ -1680,6 +1705,7 @@ const DrawData& Context::endFrame()
         dragDrop_ = DragDropState();
     }
     advanceFocus();
+    focusNextItem_ = false;
     if (!wantsTextInput_ || focusedWidget_ != textInputWidget_) preEdit_.clear();
 
     clearStyleStacks();
@@ -1807,6 +1833,15 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->allowMove = options.move;
     window->allowResize = options.resize;
     window->saveSettings = options.saveSettings;
+    window->scroll = options.scroll;
+    window->autoResize = options.autoResize;
+    window->inputs = options.inputs;
+    window->raiseOnFocus = options.raiseOnFocus;
+    window->backgroundAlpha = options.backgroundAlpha;
+    window->minimumSize = options.minimumSize;
+    window->maximumSize = options.maximumSize;
+    if (options.autoResize) window->allowResize = false;
+    if (!options.raiseOnFocus) window->zOrder = 0u;
     if (options.fixedBounds) window->bounds = initialBounds;
     if (!options.saveSettings && window->lastFrame == 0u)
     {
@@ -1830,6 +1865,8 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
         window->clampToViewport = false;
     }
 
+    if (!forceWindowBounds_) sizeWindow(*window, initialBounds, options);
+
     invalidatePointerWindow();
 
     if (open) window->open = *open;
@@ -1848,7 +1885,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->appeared = window->lastFrame == 0u || window->lastFrame + 1u < frameNumber_;
     window->lastFrame = frameNumber_;
     const WindowState* focused = windows_.get(focusedWindow_);
-    if (!focused || !focused->open || !windowSubmittedRecently(*focused))
+    if (window->inputs && (!focused || !focused->open || !windowSubmittedRecently(*focused)))
         focusWindow(currentWindow_);
     drawWindow(*window);
     if (open) *open = window->open;
@@ -1860,6 +1897,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
         return false;
     }
     beginLayout(*window);
+    beginWindowScroll(*window);
     idStack_.clear();
     idStack_.push_back(id);
     return true;
@@ -1947,6 +1985,7 @@ bool Context::beginMainWindow(StringView title, bool* open)
 void Context::endWindow()
 {
     WindowState* window = currentWindow();
+    if (window && !window->minimized) endWindowContent(*window);
     if (window && !window->minimized && window->allowResize)
     {
         const float gripSize = 12.0f;
@@ -1983,6 +2022,239 @@ void Context::maximizeWindow(StringView title)
     w->minimized = false;
     w->bounds = workArea();
     invalidatePointerWindow();
+}
+
+void Context::minimizeWindow(StringView title)
+{
+    auto handle = windowsById_.find(hashText(title));
+    WindowState* w = handle ? windows_.get(*handle) : nullptr;
+    if (!w || !w->open || !w->showWindowControls) return;
+    w->minimized = true;
+    invalidatePointerWindow();
+}
+
+bool Context::setWindowPosition(StringView title, const Vec2& position)
+{
+    auto handle = windowsById_.find(hashText(title));
+    WindowState* w = handle ? windows_.get(*handle) : nullptr;
+    if (!w) return false;
+    if (w->maximized) restoreWindow(title);
+    w->bounds.x = position.x;
+    w->bounds.y = position.y;
+    if (frame_.displaySize.x > 0.0f && frame_.displaySize.y > 0.0f) clampWindowToViewport(*w);
+    invalidatePointerWindow();
+    return true;
+}
+
+bool Context::setWindowSize(StringView title, const Vec2& size)
+{
+    auto handle = windowsById_.find(hashText(title));
+    WindowState* w = handle ? windows_.get(*handle) : nullptr;
+    if (!w || !(size.x > 0.0f) || !(size.y > 0.0f)) return false;
+    if (w->maximized) restoreWindow(title);
+    w->bounds.width = size.x;
+    w->bounds.height = size.y;
+    limitWindowSize(*w);
+    invalidatePointerWindow();
+    return true;
+}
+
+void Context::limitWindowSize(WindowState& window) const
+{
+    const Vec2& high = window.maximumSize;
+    const Vec2& low = window.minimumSize;
+    if (high.x > 0.0f && window.bounds.width > high.x) window.bounds.width = high.x;
+    if (high.y > 0.0f && window.bounds.height > high.y) window.bounds.height = high.y;
+    if (window.bounds.width < low.x) window.bounds.width = low.x;
+    if (window.bounds.height < low.y) window.bounds.height = low.y;
+}
+
+void Context::sizeWindow(WindowState& window, const Rect& requested, const WindowOptions& options)
+{
+    if (!window.maximized)
+    {
+        if (window.autoResize && window.measured)
+        {
+            window.bounds.width = larger(window.contentSize.x, requested.width);
+            window.bounds.height = larger(window.contentSize.y, requested.height);
+            const Rect area = workArea();
+            if (window.bounds.width > area.width) window.bounds.width = area.width;
+            if (window.bounds.height > area.height) window.bounds.height = area.height;
+        }
+        limitWindowSize(window);
+    }
+    if (options.fixedBounds)
+    {
+        window.bounds.x = requested.x - window.bounds.width * options.pivot.x;
+        window.bounds.y = requested.y - window.bounds.height * options.pivot.y;
+    }
+}
+
+Rect Context::windowContentArea(const WindowState& window) const
+{
+    const float titleHeight = window.showTitleBar ? theme_.titleBarHeight : 0.0f;
+    const float padding = window.useClientArea ? 0.0f : theme_.windowPadding;
+    const float width = window.bounds.width - padding * 2.0f - window.scrollbarWidth;
+    const float height = window.bounds.height - titleHeight - padding * 2.0f;
+    return Rect(window.bounds.x + padding, window.bounds.y + titleHeight + padding,
+            width > 0.0f ? width : 0.0f, height > 0.0f ? height : 0.0f);
+}
+
+Rect Context::scrollbarThumb(const Rect& bar, float contentHeight, float offset) const
+{
+    const float requested = bar.height * bar.height / contentHeight;
+    const float height =
+            requested > theme_.scrollbarMinThumb ? requested : theme_.scrollbarMinThumb;
+    const float travel = bar.height - height;
+    const float maximum = contentHeight - bar.height;
+    const float y = travel > 0.0f && maximum > 0.0f ? bar.y + travel * offset / maximum : bar.y;
+    return Rect(bar.x, y, bar.width, height);
+}
+
+void Context::dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentHeight,
+        float& offset)
+{
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    if (pointerPressedIn(intersect(bar, clip), left) && activeWidget_ == InvalidWidgetId)
+        activeWidget_ = id;
+    if (activeWidget_ != id) return;
+    const Rect thumb = scrollbarThumb(bar, contentHeight, offset);
+    const float travel = bar.height - thumb.height;
+    if (pointer_.down[left] && travel > 0.0f)
+        offset = clamp((pointer_.position.y - bar.y - thumb.height * 0.5f) / travel, 0.0f, 1.0f) *
+                 (contentHeight - bar.height);
+    if (pointer_.released[left]) activeWidget_ = InvalidWidgetId;
+}
+
+void Context::drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip,
+        float contentHeight, float offset)
+{
+    drawList.addRectFilled(bar, theme_.inputBg, clip);
+    drawList.addRectFilled(scrollbarThumb(bar, contentHeight, offset), theme_.scrollbarThumb, clip);
+}
+
+void Context::beginWindowScroll(WindowState& window)
+{
+    window.scrollbarWidth = 0.0f;
+    if (!window.scroll)
+    {
+        window.scrollY = 0.0f;
+        return;
+    }
+    const Rect area = windowContentArea(window);
+    const float contentHeight = window.measured ? window.contentSize.y -
+                                        (window.bounds.height - area.height) : 0.0f;
+    const float maximum = contentHeight - area.height;
+    if (maximum <= 0.5f || area.height <= 0.0f)
+    {
+        window.scrollY = 0.0f;
+        return;
+    }
+    const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    const float barWidth = theme_.scrollbarWidth * 0.65f;
+    const Rect bar(area.x + area.width - barWidth, area.y, barWidth, area.height);
+    window.scrollY = clamp(window.scrollY, 0.0f, maximum);
+    dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4cull), contentHeight,
+            window.scrollY);
+    const Rect body(window.bounds.x, area.y - theme_.windowPadding, window.bounds.width,
+            area.height + theme_.windowPadding * 2.0f);
+    if (ownWheelArea(combineIds(window.id, 0x5748454c4cull), body, 0u, true) &&
+            pointer_.wheelY != 0.0f && pointerOver(intersect(body, viewport)))
+    {
+        window.scrollY = clamp(window.scrollY - pointer_.wheelY * theme_.widgetHeight, 0.0f,
+                maximum);
+        pointer_.wheelY = 0.0f;
+    }
+    drawScrollbar(window.drawList, bar, viewport, contentHeight, window.scrollY);
+    window.scrollbarWidth = barWidth + theme_.padding * 0.5f;
+    layout_.cursor.y -= window.scrollY;
+    layout_.lineTop = layout_.cursor.y;
+}
+
+void Context::endWindowContent(WindowState& window)
+{
+    if (!window.scroll && !window.autoResize) return;
+    // A child or a popup left open has swapped the layout: keep the last measure.
+    if (!childStack_.empty() || !layout_.hasExtent)
+    {
+        if (childStack_.empty()) window.contentSize = Vec2();
+        window.measured = childStack_.empty() || window.measured;
+        window.scrollRequest = -1.0f;
+        return;
+    }
+    const Rect area = windowContentArea(window);
+    const float frameHeight = window.bounds.height - area.height;
+    const float padding = window.useClientArea ? 0.0f : theme_.windowPadding;
+    const float contentHeight = layout_.contentExtent.y + window.scrollY - area.y;
+    float width = larger(layout_.fitRight - area.x, 0.0f) + padding * 2.0f + window.scrollbarWidth;
+    if (window.autoResize && window.showTitleBar)
+    {
+        const float buttons = (window.closable ? 1.0f : 0.0f) +
+                              (window.showMinimizeButton ? 1.0f : 0.0f) +
+                              (window.showMaximizeButton ? 1.0f : 0.0f);
+        const float title =
+                measureText(theme_.font, visibleLabel(window.title), theme_.fontSize).width +
+                theme_.windowPadding * 2.0f + theme_.titleBarHeight * buttons;
+        width = larger(width, title);
+    }
+    // Whole pixels: text widths are fractions and the edge must not shimmer.
+    window.contentSize = Vec2(ceilf(width), ceilf(contentHeight + frameHeight));
+    window.measured = true;
+    if (window.scrollRequest >= 0.0f) window.scrollY = window.scrollRequest;
+    window.scrollRequest = -1.0f;
+    window.scrollY = clamp(window.scrollY, 0.0f, larger(contentHeight - area.height, 0.0f));
+}
+
+bool Context::windowIsScrollTarget() const
+{
+    const WindowState* window = currentWindow();
+    return window && window->scroll && childStack_.empty() && dockPanelStack_.empty();
+}
+
+float Context::scrollY() const
+{
+    if (windowIsScrollTarget()) return currentWindow()->scrollY;
+    if (childStack_.empty()) return 0.0f;
+    const ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+    return scroll ? scroll->offset : 0.0f;
+}
+
+float Context::maximumScrollY() const
+{
+    float hidden = 0.0f;
+    if (windowIsScrollTarget())
+    {
+        const WindowState* window = currentWindow();
+        if (window->measured) hidden = window->contentSize.y - window->bounds.height;
+    }
+    else if (!childStack_.empty())
+    {
+        const ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+        if (scroll) hidden = scroll->contentHeight - childStack_.back().content.height;
+    }
+    return hidden > 0.5f ? hidden : 0.0f;
+}
+
+void Context::setScrollY(float offset)
+{
+    if (!(offset >= 0.0f)) offset = 0.0f;
+    if (windowIsScrollTarget()) currentWindow()->scrollRequest = offset;
+    else if (!childStack_.empty())
+    {
+        ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+        if (scroll) scroll->request = offset;
+    }
+}
+
+void Context::scrollToItem(float ratio)
+{
+    const bool ofWindow = windowIsScrollTarget();
+    if (!ofWindow && childStack_.empty()) return;
+    const Rect view = ofWindow ? windowContentArea(*currentWindow()) : childStack_.back().content;
+    const Rect item = layout_.hasLastItem ? layout_.lastItem
+                                          : Rect(layout_.cursor.x, layout_.cursor.y, 0.0f, 0.0f);
+    setScrollY(item.y - view.y + scrollY() -
+               (view.height - item.height) * clamp(ratio, 0.0f, 1.0f));
 }
 
 void Context::restoreWindow(StringView title)
@@ -2148,6 +2420,16 @@ bool Context::wantsPointer() const
            hotWidget_ != InvalidWidgetId;
 }
 
+bool Context::capturesPointer() const
+{
+    if (!enabled_) return false;
+    if (wantsPointer() || menuWasOpenAtFrameStart_ || comboWasOpenAtFrameStart_ || anyPopupOpen())
+        return true;
+    for (uint32_t i = 0u; i < 3u; ++i)
+        if (pointer_.down[i]) return pressCaptured_[i];
+    return static_cast<bool>(topWindowAt(pointer_.position));
+}
+
 bool Context::wantsKeyboard() const
 {
     return wantsKeyboard_;
@@ -2219,7 +2501,23 @@ bool Context::isKeyPressed(KeyCode key) const
             modalPopupWasOpenAtFrameStart_)
         return false; // a modal/open menu owns the keyboard this frame - see shortcut()
     const uint32_t index = static_cast<uint32_t>(key);
-    return index < 32u && keyPressed_[index];
+    return index < KeyCodeLimit && keyPressed_[index];
+}
+
+bool Context::isKeyDown(KeyCode key) const
+{
+    if (activeModal_ != InvalidWidgetId || menuWasOpenAtFrameStart_ || windowBlockedByModal() ||
+            modalPopupWasOpenAtFrameStart_)
+        return false;
+    const uint32_t index = static_cast<uint32_t>(key);
+    return index < KeyCodeLimit && keyDown_[index];
+}
+
+bool Context::isKeyReleased(KeyCode key) const
+{
+    // Not hidden by a modal: who saw the key go down has to see it come up.
+    const uint32_t index = static_cast<uint32_t>(key);
+    return index < KeyCodeLimit && keyReleased_[index];
 }
 
 bool Context::isPointerButtonDown(PointerButton button) const
@@ -2270,7 +2568,7 @@ bool Context::shortcut(KeyCode key, bool control, bool shift) const
     const bool insideModalPopup = popupContentIndex_ >= 0 && popups_[popupContentIndex_].modal;
     if (modalPopupWasOpenAtFrameStart_ && !insideModalPopup) return false;
     const uint32_t index = static_cast<uint32_t>(key);
-    return index < 32u && keyPressed_[index] && keyControl_[index] == control &&
+    return index < KeyCodeLimit && keyPressed_[index] && keyControl_[index] == control &&
            keyShift_[index] == shift;
 }
 
@@ -3303,13 +3601,16 @@ bool Context::tabBar(StringView labelText, int& currentItem, Span<const StringVi
     if (!drawList || rect.width <= 0.0f || rect.height <= 0.0f) return false;
 
     const float tabWidth = rect.width / static_cast<float>(items.size());
-    registerFocusable(id);
+    registerFocusable(id, rect);
     if (hasKeyboardFocus(id))
     {
         const int previous = currentItem;
-        if ((leftPressed_ || upPressed_) && currentItem > 0) --currentItem;
-        if ((rightPressed_ || downPressed_) && currentItem + 1 < static_cast<int>(items.size()))
+        const bool vertical = !navEnabled_;
+        if ((leftPressed_ || (vertical && upPressed_)) && currentItem > 0) --currentItem;
+        if ((rightPressed_ || (vertical && downPressed_)) &&
+                currentItem + 1 < static_cast<int>(items.size()))
             ++currentItem;
+        if (currentItem != previous) navKeysUsed_ = true;
         if (homePressed_) currentItem = 0;
         if (endPressed_) currentItem = static_cast<int>(items.size()) - 1;
         changed = currentItem != previous;
@@ -3365,7 +3666,7 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
 
     const int rowCount = static_cast<int>(rect.height / theme_.widgetHeight);
     const int visibleRows = rowCount > 0 ? rowCount : 1;
-    registerFocusable(id);
+    registerFocusable(id, rect);
     const int maximumScroll = static_cast<int>(items.size()) - visibleRows;
     int* scroll = listScrolls_.find(id);
     if (!scroll)
@@ -3413,6 +3714,7 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
         if (currentItem >= static_cast<int>(items.size()))
             currentItem = static_cast<int>(items.size()) - 1;
         changed = currentItem != previous;
+        if (changed) navKeysUsed_ = true;
         if (currentItem < *scroll) *scroll = currentItem;
         if (currentItem >= *scroll + visibleRows) *scroll = currentItem - visibleRows + 1;
     }
@@ -3529,8 +3831,11 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
     if (!drawList) return false;
 
     bool changed = false;
-    if (hasKeyboardFocus(id) && (upPressed_ || downPressed_ || homePressed_ || endPressed_))
+    // With navigation the arrows walk past a closed combo; Enter opens it.
+    if (hasKeyboardFocus(id) && (upPressed_ || downPressed_ || homePressed_ || endPressed_) &&
+            (!navEnabled_ || openCombo_ == id))
     {
+        navKeysUsed_ = true;
         const int previous = currentItem;
         if (!validItem)
             currentItem = (upPressed_ || endPressed_) ? static_cast<int>(items.size()) - 1 : 0;
@@ -5350,7 +5655,7 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
     // No modo de edição o drag abre um campo de texto por cima: o item continua
     // a ser o drag (ver keepItemStatus).
     const ItemStatus fieldStatus = item_;
-    registerFocusable(id);
+    registerFocusable(id, rect);
     if (edit->editing && (escapePressed_ || focusedWidget_ != id)) edit->editing = false;
     const bool logarithmic =
             sliderLogarithmic(static_cast<float>(minimum), static_cast<float>(maximum), flags);
@@ -5366,6 +5671,29 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                                              maximum, logarithmic),
                 0.0, 1.0);
         edit->moved = false;
+    }
+    if (!edit->editing && activeWidget_ == InvalidWidgetId && hasKeyboardFocus(id) &&
+            disabledDepth_ == 0u)
+    {
+        if (enterPressed_)
+        {
+            // The same field a click opens; this Enter must not close it again.
+            enterPressed_ = false;
+            edit->editing = true;
+            char buffer[64];
+            formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, integer,
+                    valueFormat, kind.bits, kind.isSigned);
+            edit->text = String(buffer);
+            textCursor_ = edit->text.size();
+            textInputWidget_ = id;
+        }
+        else if (navEnabled_ && (leftPressed_ || rightPressed_))
+        {
+            const double step = integer && speed < 1.0 ? 1.0 : speed;
+            changed = setScalarValue(value, value + (rightPressed_ ? step : -step), minimum,
+                    maximum, integer, true, singlePrecision);
+            navKeysUsed_ = true;
+        }
     }
     if (activeWidget_ == id && dragWidget_ == id)
     {
@@ -5554,7 +5882,7 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
     const auto previousHandle = handleAt(wasCollapsed && !state->tween.active ? edge : wasShown);
     const bool enabled = disabledDepth_ == 0u && !tooltipOpen_;
     const Rect visible = intersect(previousHandle.rect, clip);
-    if (enabled && visible.w > 0.0f && visible.h > 0.0f) registerFocusable(id);
+    if (enabled && visible.w > 0.0f && visible.h > 0.0f) registerFocusable(id, visible);
     const bool pressed = enabled && activeWidget_ == InvalidWidgetId &&
             itemPressedIn(visible, left);
     if (pressed)
@@ -5608,6 +5936,7 @@ bool Context::splitter(StringView idText, float& value, bool& collapsed, float m
         else
         {
             const int direction = int(pressedKey(increase)) - int(pressedKey(decrease));
+            if (direction != 0) navKeysUsed_ = true;
             if (direction && (!state->collapsed || first == (direction > 0)))
             {
                 state->collapsed = false;
@@ -6598,6 +6927,7 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
             changed = true;
         }
     }
+    if (leftPressed_ || rightPressed_ || multiline) navKeysUsed_ = true;
     if (homePressed_) cursor = multiline ? lineStart(value, cursor) : 0u;
     if (endPressed_) cursor = multiline ? lineEnd(value, cursor) : value.size();
     if (leftPressed_) cursor = previousCodePoint(value, cursor);
@@ -8317,6 +8647,22 @@ int Context::plotImpl(bool histogram, StringView labelText, const float* values,
         }
 
         const Color base = histogram ? theme_.plotHistogram : theme_.plotLines;
+        // Walks column * sampleCount / columns, plus the offset, without dividing.
+        const int sampleStep = sampleCount / columns;
+        const int sampleRest = sampleCount % columns;
+        int sample = offset;
+        int rest = 0;
+        const auto nextSample = [&]()
+        {
+            sample += sampleStep;
+            rest += sampleRest;
+            if (rest >= columns)
+            {
+                rest -= columns;
+                ++sample;
+            }
+            if (sample >= count) sample -= count;
+        };
         // Uma primitiva para a série inteira: pontos para a linha (uma fita por
         // cima de tudo, sem nós sobrepostos), rectângulos para o histograma. A
         // amostra sob o ponteiro é desenhada por cima, em vez de partir a série
@@ -8324,23 +8670,24 @@ int Context::plotImpl(bool histogram, StringView labelText, const float* values,
         if (histogram)
         {
             plotBars_.clear();
+            plotBars_.reserve(static_cast<size_t>(columns));
+            float left = inner.x;
             for (int column = 0; column < columns; ++column)
             {
-                const int first =
-                        static_cast<int>(static_cast<int64_t>(column) * sampleCount / columns);
-                const float value = values[(offset + first) % count];
+                const float value = values[sample];
+                nextSample();
                 const float y =
                         inner.bottom() - plotFraction(value, scaleMin, inverseScale) * inner.height;
-                const float left = inner.x + inner.width * static_cast<float>(column) /
+                const float edge = inner.x + inner.width * static_cast<float>(column + 1) /
                                                      static_cast<float>(columns);
-                float right = inner.x + inner.width * static_cast<float>(column + 1) /
-                                                static_cast<float>(columns);
+                float right = edge;
                 // Abaixo de dois pixeis o rect vira uma linha com alpha somado;
                 // recua-se o lado direito como faz o ImGui.
                 if (right >= left + 2.0f) right -= 1.0f;
                 const float top = y < zeroY ? y : zeroY;
                 const float bottom = y < zeroY ? zeroY : y;
                 plotBars_.push_back(Rect(left, top, right - left, bottom - top));
+                left = edge;
             }
             drawList->addRectFilledBatch(Span<const Rect>(plotBars_.data(), plotBars_.size()), base,
                     clip);
@@ -8354,9 +8701,8 @@ int Context::plotImpl(bool histogram, StringView labelText, const float* values,
             plotPoints_.reserve(static_cast<size_t>(columns) + 1u);
             for (int column = 0; column <= columns; ++column)
             {
-                const int index =
-                        static_cast<int>(static_cast<int64_t>(column) * sampleCount / columns);
-                const float value = values[(offset + index) % count];
+                const float value = values[sample];
+                nextSample();
                 const float y =
                         inner.bottom() - plotFraction(value, scaleMin, inverseScale) * inner.height;
                 const float x = inner.x + inner.width * static_cast<float>(column) /
@@ -9934,28 +10280,8 @@ bool Context::beginChild(StringView idText, float height, bool border, float wid
         const float barWidth = theme_.scrollbarWidth * 0.65f;
         const Rect bar(outer.x + outer.width - padding - barWidth, content.y, barWidth,
                 content.height);
-        const float requestedThumb = bar.height * content.height / scroll->contentHeight;
-        const float thumbHeight = requestedThumb > theme_.scrollbarMinThumb
-                                          ? requestedThumb
-                                          : theme_.scrollbarMinThumb;
-        const float travel = bar.height - thumbHeight;
-        const float thumbY =
-                travel > 0.0f ? bar.y + travel * scroll->offset / maximumScroll : bar.y;
-        const Rect thumb(bar.x, thumbY, bar.width, thumbHeight);
-        const WidgetId scrollbarId = combineIds(id, 0x5343524f4c4cull);
-        const uint32_t left = buttonIndex(PointerButton::Left);
-        if (pointerPressedIn(intersect(bar, parentClip), left) && activeWidget_ == InvalidWidgetId)
-            activeWidget_ = scrollbarId;
-        if (activeWidget_ == scrollbarId)
-        {
-            if (pointer_.down[left] && travel > 0.0f)
-            {
-                const float normalized = clamp(
-                        (pointer_.position.y - bar.y - thumb.height * 0.5f) / travel, 0.0f, 1.0f);
-                scroll->offset = normalized * maximumScroll;
-            }
-            if (pointer_.released[left]) activeWidget_ = InvalidWidgetId;
-        }
+        dragScrollbar(bar, parentClip, combineIds(id, 0x5343524f4c4cull), scroll->contentHeight,
+                scroll->offset);
     }
     const bool wheelMine = ownWheelArea(id, outer, static_cast<uint32_t>(childStack_.size()),
             maximumScroll > 0.0f);
@@ -10017,6 +10343,8 @@ void Context::endChild()
         scroll->contentHeight = contentHeight;
         const float maximumScroll =
                 contentHeight > state.content.height ? contentHeight - state.content.height : 0.0f;
+        if (scroll->request >= 0.0f) scroll->offset = scroll->request;
+        scroll->request = -1.0f;
         if (scroll->offset > maximumScroll) scroll->offset = maximumScroll;
         if (scroll->offset < 0.0f) scroll->offset = 0.0f;
         if (maximumScroll > 0.0f)
@@ -10027,16 +10355,7 @@ void Context::endChild()
                 const float barWidth = theme_.scrollbarWidth * 0.65f;
                 const Rect bar(state.outer.x + state.outer.width - theme_.padding - barWidth,
                         state.content.y, barWidth, state.content.height);
-                const float requestedThumb = bar.height * bar.height / contentHeight;
-                const float thumbHeight = requestedThumb > theme_.scrollbarMinThumb
-                                                  ? requestedThumb
-                                                  : theme_.scrollbarMinThumb;
-                const float travel = bar.height - thumbHeight;
-                const float thumbY =
-                        travel > 0.0f ? bar.y + travel * scroll->offset / maximumScroll : bar.y;
-                drawList->addRectFilled(bar, theme_.inputBg, state.parentClip);
-                drawList->addRectFilled(Rect(bar.x, thumbY, bar.width, thumbHeight),
-                        theme_.scrollbarThumb, state.parentClip);
+                drawScrollbar(*drawList, bar, state.parentClip, contentHeight, scroll->offset);
             }
         }
     }
@@ -12265,6 +12584,17 @@ void Context::popItemWidth()
 
 float Context::calcItemWidth() const
 {
+    if (layout_.nextItemWidth <= 0.0f && layout_.itemWidthDepth == 0 && layoutNesting() == 0u &&
+            tabContentDepth_ == 0 && dockPanelStack_.empty())
+    {
+        // Filling a window that takes the size of its content has no answer.
+        const WindowState* window = currentWindow();
+        if (window && window->autoResize)
+        {
+            fillEdgeSet_ = false;
+            return larger(theme_.fontSize * 16.0f, window->minimumSize.x - theme_.windowPadding * 2.0f);
+        }
+    }
     if (layout_.nextItemWidth > 0.0f) return layout_.nextItemWidth;
     if (layout_.itemWidthDepth > 0 && layout_.itemWidthStack[layout_.itemWidthDepth - 1] > 0.0f)
         return layout_.itemWidthStack[layout_.itemWidthDepth - 1];
@@ -12381,7 +12711,7 @@ float Context::availableWidth() const
     else
     {
         const float padding = window->useClientArea ? 0.0f : theme_.windowPadding;
-        right = window->bounds.x + window->bounds.width - padding;
+        right = window->bounds.x + window->bounds.width - padding - window->scrollbarWidth;
         const bool childInside =
                 !childStack_.empty() && childStack_.back().dockDepth >= dockPanelStack_.size();
         if (!dockPanelStack_.empty() && !childInside)
@@ -12497,9 +12827,10 @@ void Context::consumeEvents()
             case EventType::KeyDown:
             {
                 const uint32_t keyIndex = static_cast<uint32_t>(event.key);
-                if (keyIndex < 32u)
+                if (keyIndex < KeyCodeLimit)
                 {
                     keyPressed_[keyIndex] = true;
+                    keyDown_[keyIndex] = true;
                     keyControl_[keyIndex] = event.control;
                     keyShift_[keyIndex] = event.shift;
                 }
@@ -12551,6 +12882,16 @@ void Context::consumeEvents()
                     redoRequested_ = true;
                 break;
             }
+            case EventType::KeyUp:
+            {
+                const uint32_t keyIndex = static_cast<uint32_t>(event.key);
+                if (keyIndex < KeyCodeLimit)
+                {
+                    keyReleased_[keyIndex] = true;
+                    keyDown_[keyIndex] = false;
+                }
+                break;
+            }
             case EventType::TextInput:
                 if (event.textLength != 0u)
                 {
@@ -12574,6 +12915,7 @@ void Context::consumeEvents()
                 }
                 break;
             case EventType::FocusLost:
+                for (bool& down: keyDown_) down = false;
                 pointer_.down[0] = false;
                 pointer_.down[1] = false;
                 pointer_.down[2] = false;
@@ -12772,6 +13114,7 @@ void Context::beginLayout(const WindowState& window)
     multiSelect_.selected = Span<bool>();
     layout_.lineTop = origin.y;
     layout_.lineHeight = 0.0f;
+    if (window.autoResize) layout_.fitRight = origin.x;
 }
 
 void Context::advanceLayout(const Rect& item)
@@ -13133,14 +13476,7 @@ Rect Context::tableFrameClip() const
         clip = viewport;
     else
     {
-        const float titleHeight = window->showTitleBar ? theme_.titleBarHeight : 0.0f;
-        const float padding = window->useClientArea ? 0.0f : theme_.windowPadding;
-        const float contentWidth = window->bounds.width - padding * 2.0f;
-        const float contentHeight = window->bounds.height - titleHeight - padding * 2.0f;
-        const Rect content(window->bounds.x + padding, window->bounds.y + titleHeight + padding,
-                contentWidth > 0.0f ? contentWidth : 0.0f,
-                contentHeight > 0.0f ? contentHeight : 0.0f);
-        clip = intersect(content, viewport);
+        clip = intersect(windowContentArea(*window), viewport);
         if (activeDockSpace_ != InvalidWidgetId)
         {
             const DockSpaceState* dockSpace = dockSpaces_.find(activeDockSpace_);
@@ -13281,7 +13617,7 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     // Antes do registerFocusable: uma widget desativada também não entra na ordem
     // do foco.
     if (disabledDepth_ > 0u || tooltipOpen_) return false;
-    if (focusable) registerFocusable(id);
+    if (focusable) registerFocusable(id, rect);
     if (activeWidget_ != InvalidWidgetId && activeWidget_ != id) return false;
     if (inputBlockedByModal()) return false;
     if (windowBlockedByModal()) return false;
@@ -13356,7 +13692,7 @@ void Context::setItemHoverRect(const Rect& bounds)
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
 }
 
-void Context::registerFocusable(WidgetId id)
+void Context::registerFocusable(WidgetId id, const Rect& rect)
 {
     if (id == InvalidWidgetId || inputBlockedByModal() || outsideModalPopup() ||
             focusSeen_.contains(id))
@@ -13364,6 +13700,118 @@ void Context::registerFocusable(WidgetId id)
     focusSeen_.insert(id);
     focusOrder_.push_back(id);
     focusWindows_.push_back(currentWindow_);
+    if (focusNextItem_ && disabledDepth_ == 0u)
+    {
+        focusNextItem_ = false;
+        focusedWidget_ = id;
+        textInputWidget_ = InvalidWidgetId;
+        navVisible_ = navEnabled_;
+    }
+    if (!navEnabled_ || disabledDepth_ > 0u) return;
+    NavItem item;
+    item.id = id;
+    item.window = currentWindow_;
+    item.rect = rect;
+    item.clip = contentClip();
+    item.drawList = currentDrawList();
+    item.child = childStack_.empty() ? InvalidWidgetId : childStack_.back().id;
+    const WindowState* window = currentWindow();
+    item.view = !childStack_.empty() ? childStack_.back().content
+                                     : (window ? windowContentArea(*window) : Rect());
+    item.layer = comboContentOpen_ ? 1000 : popupContentIndex_ + 1;
+    navItems_.push_back(item);
+}
+
+void Context::setKeyboardNavigation(bool enabled)
+{
+    navEnabled_ = enabled;
+    if (!enabled) navVisible_ = false;
+}
+
+void Context::navScrollTo(const NavItem& item)
+{
+    float delta = 0.0f;
+    if (item.rect.y < item.view.y) delta = item.rect.y - item.view.y;
+    else if (item.rect.bottom() > item.view.bottom())
+        delta = item.rect.bottom() - item.view.bottom();
+    if (delta == 0.0f) return;
+    // Out of range is fine: the next begin clamps it.
+    if (item.child != InvalidWidgetId)
+    {
+        ChildScrollState* scroll = childScrolls_.find(item.child);
+        if (scroll) scroll->offset += delta;
+    }
+    else if (WindowState* window = windows_.get(item.window))
+        window->scrollY += delta;
+}
+
+void Context::navigate()
+{
+    const int x = int(rightPressed_) - int(leftPressed_);
+    const int y = int(downPressed_) - int(upPressed_);
+    if ((x == 0 && y == 0) || navKeysUsed_ || menuWasOpenAtFrameStart_ ||
+            activeWidget_ != InvalidWidgetId || tabConsumedByWidget_)
+        return;
+    const NavItem* from = nullptr;
+    int layer = 0;
+    for (const NavItem& item: navItems_)
+    {
+        if (item.id == focusedWidget_) from = &item;
+        if (item.window == focusedWindow_ && item.layer > layer) layer = item.layer;
+    }
+    if (from && (from->window != focusedWindow_ || from->layer != layer)) from = nullptr;
+
+    const NavItem* best = nullptr;
+    float bestScore = 0.0f;
+    for (const NavItem& item: navItems_)
+    {
+        if (item.window != focusedWindow_ || item.layer != layer || &item == from) continue;
+        if (!from)
+        {
+            best = &item;
+            break;
+        }
+        const Rect& a = from->rect;
+        const Rect& b = item.rect;
+        // Distance along the arrow, and how far off its line (0 when they overlap).
+        const float slack = 2.0f;
+        const float along = y > 0 ? b.y - a.bottom()
+                          : y < 0 ? a.y - b.bottom()
+                          : x > 0 ? b.x - a.right()
+                                  : a.x - b.right();
+        if (along < -slack) continue;
+        const float off = y != 0 ? larger(larger(b.x - a.right(), a.x - b.right()), 0.0f)
+                                 : larger(larger(b.y - a.bottom(), a.y - b.bottom()), 0.0f);
+        // Left and right stay on their row: another row is what up and down are for.
+        if (y == 0 && off > 0.0f) continue;
+        const float centre = y != 0 ? fabsf(b.x - a.x) : fabsf(b.y - a.y);
+        const float score = larger(along, 0.0f) + off * 2.0f + centre * 0.01f;
+        if (!best || score < bestScore)
+        {
+            best = &item;
+            bestScore = score;
+        }
+    }
+    navVisible_ = true;
+    if (!best) return;
+    focusedWidget_ = best->id;
+    textInputWidget_ = InvalidWidgetId;
+    navScrollTo(*best);
+}
+
+void Context::drawNavRing()
+{
+    if (!navVisible_ || focusedWidget_ == InvalidWidgetId) return;
+    for (const NavItem& item: navItems_)
+    {
+        if (item.id != focusedWidget_) continue;
+        wantsKeyboard_ = true;
+        if (item.drawList)
+            item.drawList->addRect(Rect(item.rect.x - 1.0f, item.rect.y - 1.0f,
+                                           item.rect.width + 2.0f, item.rect.height + 2.0f),
+                    theme_.focusColor, item.clip, 2.0f);
+        return;
+    }
 }
 
 void Context::advanceFocus()
@@ -13425,7 +13873,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
     item_.activated = item_.active && activeWidgetAtFrameStart_ != id;
     item_.deactivated = !item_.active && activeWidgetAtFrameStart_ == id;
     item_.deactivatedAfterEdit = item_.deactivated && activeWidgetEdited_;
-    registerFocusable(id);
+    registerFocusable(id, rect);
     if (disabledDepth_ > 0u || tooltipOpen_) return false;
     if (activeWidget_ != InvalidWidgetId && activeWidget_ != id) return false;
 
@@ -13464,6 +13912,30 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
             nextValue = roundedToFloat(nextValue);
         changed = nextValue != value;
         value = nextValue;
+    }
+    else if (navEnabled_ && hasKeyboardFocus(id) && minimum != maximum &&
+             (vertical ? upPressed_ || downPressed_ : leftPressed_ || rightPressed_))
+    {
+        const double direction = (vertical ? upPressed_ : rightPressed_) ? 1.0 : -1.0;
+        const double low = minimum < maximum ? minimum : maximum;
+        const double high = minimum < maximum ? maximum : minimum;
+        const bool logarithmic =
+                sliderLogarithmic(static_cast<float>(minimum), static_cast<float>(maximum), flags);
+        const double held = clampDouble(value, low, high);
+        const double norm = clampDouble(sliderNormDouble(held, minimum, maximum, logarithmic) +
+                                                direction * 0.01, 0.0, 1.0);
+        double nextValue = sliderValueFromNormDouble(norm, minimum, maximum, logarithmic);
+        if (integer)
+        {
+            const double sign = minimum < maximum ? direction : -direction;
+            nextValue = floor(nextValue + 0.5);
+            if (nextValue == held) nextValue = clampDouble(held + sign, low, high);
+        }
+        else if (singlePrecision)
+            nextValue = roundedToFloat(nextValue);
+        changed = nextValue != value;
+        value = nextValue;
+        navKeysUsed_ = true;
     }
     if (pointer_.released[left] && activeWidget_ == id)
     {
@@ -13527,7 +13999,7 @@ bool Context::fader(StringView idText, float& value, float minimum, float maximu
     if (!drawList || rect.width <= 0.0f || rect.height <= 0.0f) return false;
 
     const WidgetId id = combineIds(makeWidgetId(idText), 0x4641444552000001ull);
-    registerFocusable(id);
+    registerFocusable(id, rect);
 
     const bool vertical = orientation == FaderOrientation::Vertical;
     const float span = maximum - minimum;
@@ -13725,6 +14197,7 @@ void Context::drawWindow(WindowState& window)
             const float height = pointer_.position.y - window.bounds.y;
             window.bounds.width = width > minimumWidth ? width : minimumWidth;
             window.bounds.height = height > minimumHeight ? height : minimumHeight;
+            limitWindowSize(window);
             invalidatePointerWindow();
         }
         if (pointer_.released[left])
@@ -13762,8 +14235,13 @@ void Context::drawWindow(WindowState& window)
     }
 
     const Rect resolvedTitleBar(window.bounds.x, window.bounds.y, window.bounds.width, titleHeight);
-    if (!window.minimized)
-        window.drawList.addRectFilled(window.bounds, theme_.windowBackground, viewport);
+    if (!window.minimized && window.backgroundAlpha > 0.0f)
+    {
+        Color background = theme_.windowBackground;
+        if (window.backgroundAlpha < 1.0f)
+            background.a = static_cast<uint8_t>(background.a * window.backgroundAlpha + 0.5f);
+        window.drawList.addRectFilled(window.bounds, background, viewport);
+    }
     if (window.showTitleBar)
         window.drawList.addRectFilled(resolvedTitleBar, theme_.titleBarBackground, viewport);
     const Rect resolvedCloseButton(window.bounds.x + window.bounds.width - controlWidth,
@@ -13839,7 +14317,7 @@ WindowHandle Context::topWindowAt(const Vec2& position) const
                 window ? window->bounds.width : 0.0f,
                 window && window->minimized ? theme_.titleBarHeight
                                             : (window ? window->bounds.height : 0.0f));
-        if (window && window->open && windowSubmittedRecently(*window) &&
+        if (window && window->open && window->inputs && windowSubmittedRecently(*window) &&
                 contains(hitBounds, position) && window->zOrder >= highestZ)
         {
             highestZ = window->zOrder;
@@ -13866,7 +14344,7 @@ void Context::focusWindow(WindowHandle handle)
     WindowState* window = windows_.get(handle);
     if (!window) return;
     window->focused = true;
-    window->zOrder = nextZOrder_++;
+    if (window->raiseOnFocus) window->zOrder = nextZOrder_++;
     focusedWindow_ = handle;
     invalidatePointerWindow();
 }

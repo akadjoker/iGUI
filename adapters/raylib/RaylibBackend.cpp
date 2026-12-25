@@ -110,6 +110,153 @@ bool keyCode(int nativeKey, KeyCode& key)
         case KEY_F5:
             key = KeyCode::F5;
             return true;
+        case KEY_B:
+            key = KeyCode::B;
+            return true;
+        case KEY_E:
+            key = KeyCode::E;
+            return true;
+        case KEY_G:
+            key = KeyCode::G;
+            return true;
+        case KEY_I:
+            key = KeyCode::I;
+            return true;
+        case KEY_J:
+            key = KeyCode::J;
+            return true;
+        case KEY_K:
+            key = KeyCode::K;
+            return true;
+        case KEY_L:
+            key = KeyCode::L;
+            return true;
+        case KEY_M:
+            key = KeyCode::M;
+            return true;
+        case KEY_P:
+            key = KeyCode::P;
+            return true;
+        case KEY_Q:
+            key = KeyCode::Q;
+            return true;
+        case KEY_R:
+            key = KeyCode::R;
+            return true;
+        case KEY_T:
+            key = KeyCode::T;
+            return true;
+        case KEY_U:
+            key = KeyCode::U;
+            return true;
+        case KEY_W:
+            key = KeyCode::W;
+            return true;
+        case KEY_ZERO:
+            key = KeyCode::Digit0;
+            return true;
+        case KEY_ONE:
+            key = KeyCode::Digit1;
+            return true;
+        case KEY_TWO:
+            key = KeyCode::Digit2;
+            return true;
+        case KEY_THREE:
+            key = KeyCode::Digit3;
+            return true;
+        case KEY_FOUR:
+            key = KeyCode::Digit4;
+            return true;
+        case KEY_FIVE:
+            key = KeyCode::Digit5;
+            return true;
+        case KEY_SIX:
+            key = KeyCode::Digit6;
+            return true;
+        case KEY_SEVEN:
+            key = KeyCode::Digit7;
+            return true;
+        case KEY_EIGHT:
+            key = KeyCode::Digit8;
+            return true;
+        case KEY_NINE:
+            key = KeyCode::Digit9;
+            return true;
+        case KEY_F1:
+            key = KeyCode::F1;
+            return true;
+        case KEY_F2:
+            key = KeyCode::F2;
+            return true;
+        case KEY_F3:
+            key = KeyCode::F3;
+            return true;
+        case KEY_F6:
+            key = KeyCode::F6;
+            return true;
+        case KEY_F7:
+            key = KeyCode::F7;
+            return true;
+        case KEY_F8:
+            key = KeyCode::F8;
+            return true;
+        case KEY_F9:
+            key = KeyCode::F9;
+            return true;
+        case KEY_F10:
+            key = KeyCode::F10;
+            return true;
+        case KEY_F11:
+            key = KeyCode::F11;
+            return true;
+        case KEY_F12:
+            key = KeyCode::F12;
+            return true;
+        case KEY_INSERT:
+            key = KeyCode::Insert;
+            return true;
+        case KEY_MINUS:
+            key = KeyCode::Minus;
+            return true;
+        case KEY_EQUAL:
+            key = KeyCode::Equal;
+            return true;
+        case KEY_COMMA:
+            key = KeyCode::Comma;
+            return true;
+        case KEY_PERIOD:
+            key = KeyCode::Period;
+            return true;
+        case KEY_SLASH:
+            key = KeyCode::Slash;
+            return true;
+        case KEY_GRAVE:
+            key = KeyCode::Grave;
+            return true;
+        case KEY_LEFT_SHIFT:
+            key = KeyCode::Shift;
+            return true;
+        case KEY_RIGHT_SHIFT:
+            key = KeyCode::Shift;
+            return true;
+        case KEY_LEFT_CONTROL:
+            key = KeyCode::Control;
+            return true;
+        case KEY_RIGHT_CONTROL:
+            key = KeyCode::Control;
+            return true;
+        case KEY_LEFT_ALT:
+            key = KeyCode::Alt;
+            return true;
+        case KEY_RIGHT_ALT:
+            key = KeyCode::Alt;
+            return true;
+        case KEY_LEFT_SUPER:
+            key = KeyCode::Super;
+            return true;
+        case KEY_RIGHT_SUPER:
+            key = KeyCode::Super;
+            return true;
         default:
             return false;
     }
@@ -198,13 +345,27 @@ void processInput(Context& context)
 
     const int keys[] = { KEY_BACKSPACE, KEY_ENTER, KEY_DELETE, KEY_TAB, KEY_LEFT, KEY_RIGHT, KEY_UP,
         KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_ESCAPE, KEY_A, KEY_C, KEY_D,
-        KEY_F, KEY_H, KEY_S, KEY_V, KEY_X, KEY_Y, KEY_Z, KEY_N, KEY_O, KEY_F4, KEY_F5, KEY_SPACE };
+        KEY_F, KEY_H, KEY_S, KEY_V, KEY_X, KEY_Y, KEY_Z, KEY_N, KEY_O, KEY_F4, KEY_F5, KEY_SPACE,
+        KEY_B, KEY_E, KEY_G, KEY_I, KEY_J, KEY_K,
+        KEY_L, KEY_M, KEY_P, KEY_Q, KEY_R, KEY_T,
+        KEY_U, KEY_W, KEY_ZERO, KEY_ONE, KEY_TWO, KEY_THREE,
+        KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE,
+        KEY_F1, KEY_F2, KEY_F3, KEY_F6, KEY_F7, KEY_F8,
+        KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_INSERT, KEY_MINUS,
+        KEY_EQUAL, KEY_COMMA, KEY_PERIOD, KEY_SLASH, KEY_GRAVE, KEY_LEFT_SHIFT,
+        KEY_RIGHT_SHIFT, KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL, KEY_LEFT_ALT, KEY_RIGHT_ALT, KEY_LEFT_SUPER,
+        KEY_RIGHT_SUPER };
     for (uint32_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i)
     {
         if (::IsKeyPressed(keys[i]) || ::IsKeyPressedRepeat(keys[i]))
         {
             KeyCode key;
             if (keyCode(keys[i], key)) context.pushEvent(Event::keyDown(key, control, shift));
+        }
+        else if (::IsKeyReleased(keys[i]))
+        {
+            KeyCode key;
+            if (keyCode(keys[i], key)) context.pushEvent(Event::keyUp(key, control, shift));
         }
     }
 

@@ -77,6 +77,7 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
             return true;
         }
         case SDL_KEYDOWN:
+        case SDL_KEYUP:
         {
             KeyCode key = KeyCode::None;
             switch (nativeEvent.key.keysym.sym)
@@ -166,12 +167,153 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
                 case SDLK_z:
                     key = KeyCode::Z;
                     break;
+                case SDLK_b:
+                    key = KeyCode::B;
+                    break;
+                case SDLK_e:
+                    key = KeyCode::E;
+                    break;
+                case SDLK_g:
+                    key = KeyCode::G;
+                    break;
+                case SDLK_i:
+                    key = KeyCode::I;
+                    break;
+                case SDLK_j:
+                    key = KeyCode::J;
+                    break;
+                case SDLK_k:
+                    key = KeyCode::K;
+                    break;
+                case SDLK_l:
+                    key = KeyCode::L;
+                    break;
+                case SDLK_m:
+                    key = KeyCode::M;
+                    break;
+                case SDLK_p:
+                    key = KeyCode::P;
+                    break;
+                case SDLK_q:
+                    key = KeyCode::Q;
+                    break;
+                case SDLK_r:
+                    key = KeyCode::R;
+                    break;
+                case SDLK_t:
+                    key = KeyCode::T;
+                    break;
+                case SDLK_u:
+                    key = KeyCode::U;
+                    break;
+                case SDLK_w:
+                    key = KeyCode::W;
+                    break;
+                case SDLK_0:
+                    key = KeyCode::Digit0;
+                    break;
+                case SDLK_1:
+                    key = KeyCode::Digit1;
+                    break;
+                case SDLK_2:
+                    key = KeyCode::Digit2;
+                    break;
+                case SDLK_3:
+                    key = KeyCode::Digit3;
+                    break;
+                case SDLK_4:
+                    key = KeyCode::Digit4;
+                    break;
+                case SDLK_5:
+                    key = KeyCode::Digit5;
+                    break;
+                case SDLK_6:
+                    key = KeyCode::Digit6;
+                    break;
+                case SDLK_7:
+                    key = KeyCode::Digit7;
+                    break;
+                case SDLK_8:
+                    key = KeyCode::Digit8;
+                    break;
+                case SDLK_9:
+                    key = KeyCode::Digit9;
+                    break;
+                case SDLK_F1:
+                    key = KeyCode::F1;
+                    break;
+                case SDLK_F2:
+                    key = KeyCode::F2;
+                    break;
+                case SDLK_F3:
+                    key = KeyCode::F3;
+                    break;
+                case SDLK_F6:
+                    key = KeyCode::F6;
+                    break;
+                case SDLK_F7:
+                    key = KeyCode::F7;
+                    break;
+                case SDLK_F8:
+                    key = KeyCode::F8;
+                    break;
+                case SDLK_F9:
+                    key = KeyCode::F9;
+                    break;
+                case SDLK_F10:
+                    key = KeyCode::F10;
+                    break;
+                case SDLK_F11:
+                    key = KeyCode::F11;
+                    break;
+                case SDLK_F12:
+                    key = KeyCode::F12;
+                    break;
+                case SDLK_INSERT:
+                    key = KeyCode::Insert;
+                    break;
+                case SDLK_MINUS:
+                    key = KeyCode::Minus;
+                    break;
+                case SDLK_EQUALS:
+                    key = KeyCode::Equal;
+                    break;
+                case SDLK_COMMA:
+                    key = KeyCode::Comma;
+                    break;
+                case SDLK_PERIOD:
+                    key = KeyCode::Period;
+                    break;
+                case SDLK_SLASH:
+                    key = KeyCode::Slash;
+                    break;
+                case SDLK_BACKQUOTE:
+                    key = KeyCode::Grave;
+                    break;
+                case SDLK_LSHIFT:
+                case SDLK_RSHIFT:
+                    key = KeyCode::Shift;
+                    break;
+                case SDLK_LCTRL:
+                case SDLK_RCTRL:
+                    key = KeyCode::Control;
+                    break;
+                case SDLK_LALT:
+                case SDLK_RALT:
+                    key = KeyCode::Alt;
+                    break;
+                case SDLK_LGUI:
+                case SDLK_RGUI:
+                    key = KeyCode::Super;
+                    break;
                 default:
                     return false;
             }
             const SDL_Keymod modifiers = static_cast<SDL_Keymod>(nativeEvent.key.keysym.mod);
-            event = Event::keyDown(key, (modifiers & KMOD_CTRL) != 0,
-                    (modifiers & KMOD_SHIFT) != 0);
+            const bool control = (modifiers & KMOD_CTRL) != 0;
+            const bool shift = (modifiers & KMOD_SHIFT) != 0;
+            event = nativeEvent.type == SDL_KEYUP ? Event::keyUp(key, control, shift)
+                                                  : Event::keyDown(key, control, shift);
             return true;
         }
         case SDL_TEXTINPUT:

@@ -19,6 +19,50 @@ extern const uint32_t DefaultFontDataSize;
 
 namespace
 {
+// truncf without the call: a float past 2^23 has no fraction left to drop.
+inline float wholePixel(float value)
+{
+    return value > -8388608.0f && value < 8388608.0f
+                   ? static_cast<float>(static_cast<int32_t>(value))
+                   : value;
+}
+
+inline DrawVertex* writeQuad(DrawVertex* out, float x0, float y0, float x1, float y1, float u0,
+        float v0, float u1, float v1, Color color)
+{
+    out[0].position.x = x0;
+    out[0].position.y = y0;
+    out[0].uv.x = u0;
+    out[0].uv.y = v0;
+    out[0].color = color;
+    out[1].position.x = x1;
+    out[1].position.y = y0;
+    out[1].uv.x = u1;
+    out[1].uv.y = v0;
+    out[1].color = color;
+    out[2].position.x = x1;
+    out[2].position.y = y1;
+    out[2].uv.x = u1;
+    out[2].uv.y = v1;
+    out[2].color = color;
+    out[3].position.x = x0;
+    out[3].position.y = y1;
+    out[3].uv.x = u0;
+    out[3].uv.y = v1;
+    out[3].color = color;
+    return out + 4;
+}
+
+// The few glyphs that touch the edge of the clip.
+DrawVertex* writeTrimmed(DrawVertex* out, const Rect& clip, float x0, float y0, float x1, float y1,
+        const FontGlyph& glyph, Color color)
+{
+    DrawList::Quad quad = { x0, y0, x1, y1, glyph.u0, glyph.v0, glyph.u1, glyph.v1 };
+    if (!DrawList::trimQuad(quad, clip)) return out;
+    return writeQuad(out, quad.x0, quad.y0, quad.x1, quad.y1, quad.u0, quad.v0, quad.u1, quad.v1,
+            color);
+}
+
 static const uint32_t ReplacementCodepoint = 63u;
 static const uint16_t NoGlyph = 0xFFFFu;
 static const uint32_t FirstArrowCodepoint = 0x2190u;
@@ -296,6 +340,7 @@ bool FontAtlas::packFace(Face& face, stbtt_pack_context& pack)
 {
     face.glyphs.clear();
     face.lookup.clear();
+    face.advances.clear();
     face.lookupLimit = 0u;
     // Os ranges desta face (os do atlas se ela não tiver nenhuns).
     const Span<const FontRange> requestedRanges =
@@ -417,6 +462,10 @@ bool FontAtlas::packFace(Face& face, stbtt_pack_context& pack)
         for (ct::Vector<FontGlyph>::size_type i = 0u; i < face.glyphs.size(); ++i)
             if (face.glyphs[i].codepoint < face.lookupLimit)
                 face.lookup[face.glyphs[i].codepoint] = static_cast<uint16_t>(i);
+        face.advances.resize(face.lookupLimit);
+        for (uint32_t i = 0u; i < face.lookupLimit; ++i)
+            face.advances[i] =
+                    face.lookup[i] != NoGlyph ? face.glyphs[face.lookup[i]].advance : 0.0f;
     }
     return !face.glyphs.empty();
 }
@@ -522,7 +571,7 @@ TextMetrics FontAtlas::measureText(FontId font, StringView text, float logicalSi
     if (!valid_ || logicalSize <= 0.0f || faceIndexValue == 0xFFFFFFFFu) return result;
     const Face& face = faces_[faceIndexValue];
     const float scale = logicalSize / face.bakedSize;
-    const bool known = true;
+    const float* const advances = face.advances.data();
     float lineWidth = 0.0f;
     uint32_t lines = 1u;
     const char* const data = text.data();
@@ -542,7 +591,11 @@ TextMetrics FontAtlas::measureText(FontId font, StringView text, float logicalSi
             ++lines;
             continue;
         }
-        if (!known) continue;
+        if (codepoint < face.lookupLimit)
+        {
+            lineWidth += advances[codepoint] * scale;
+            continue;
+        }
         const FontGlyph* glyphInfo = lookupGlyph(face, codepoint);
         if (glyphInfo) lineWidth += glyphInfo->advance * scale;
     }
@@ -554,8 +607,13 @@ TextMetrics FontAtlas::measureText(FontId font, StringView text, float logicalSi
 }
 
 bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
-        float logicalSize, const Color& color, const Rect& clip) const
+        float logicalSize, const Color& color, const Rect& bounds) const
 {
+    const Rect clip = bounds; // a copy: the vertices written below cannot change it
+    const float clipLeft = clip.x;
+    const float clipUpper = clip.y;
+    const float edgeRight = clip.x + clip.width;
+    const float edgeBottom = clip.y + clip.height;
     const uint32_t faceIndexValue = faceIndex(font);
     if (!valid_ || texture_.value == 0u || logicalSize <= 0.0f) return false;
     // An unknown font has no glyphs here; the text is consumed, not drawn.
@@ -569,16 +627,22 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
     // single run: the whole text becomes one geometry command, and the vertices
     // go straight into the list instead of through one call per glyph.
     DrawList::QuadBatch quads(drawList, texture_, clip);
-    // Worst case is one quad per byte; a run this long is not a UI label, and
-    // the cap keeps the reservation from overflowing.
+    // Worst case is one quad per byte. A longer run closes the batch and goes on.
     const StringView::size_type runLength = text.size();
-    quads.reserve(runLength > 1048576u ? 1048576u : static_cast<uint32_t>(runLength));
+    uint32_t room = runLength > 1048576u ? 1048576u : static_cast<uint32_t>(runLength);
+    const Color shade = quads.shade(color);
+    if (shade.a == 0u) return true;
+    DrawVertex* out = quads.open(room);
+    const DrawVertex* full = out + room * 4u;
     // Lines wholly outside the clip are skipped without decoding their glyphs
     // (DrawList would cull every quad anyway, but a long multi-line text is
     // thousands of glyph lookups per frame for nothing). A line's box is
     // padded by half a line above and below: accents and descenders reach
     // past ascent/lineHeight, and a false "visible" only costs the lookups.
     const float line = face.lineHeight * scale;
+    const uint16_t* const lookup = face.lookup.data();
+    const FontGlyph* const glyphs = face.glyphs.data();
+    const uint32_t lookupLimit = face.lookupLimit;
     const float clipRight = clip.x + clip.width + 2.0f;
     const float clipBottom = clip.y + clip.height + 2.0f;
     const float clipTop = clip.y - 2.0f;
@@ -604,7 +668,15 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
             uint32_t codepoint = static_cast<uint8_t>(data[offset]);
             if (codepoint < 0x80u) ++offset;
             else
-                decodeUtf8(text, offset, codepoint);
+            {
+                // Copies: a variable handed out by reference lives in memory for
+                // the whole loop.
+                StringView::size_type next = offset;
+                uint32_t decoded = 0u;
+                decodeUtf8(text, next, decoded);
+                offset = next;
+                codepoint = decoded;
+            }
             if (codepoint == static_cast<uint32_t>('\n'))
             {
                 penX = position.x;
@@ -612,7 +684,14 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                 newline = true;
                 break;
             }
-            const FontGlyph* glyphInfo = lookupGlyph(face, codepoint);
+            const FontGlyph* glyphInfo;
+            if (codepoint < lookupLimit)
+            {
+                const uint16_t index = lookup[codepoint];
+                glyphInfo = index != NoGlyph ? glyphs + index : nullptr;
+            }
+            else
+                glyphInfo = lookupGlyph(face, codepoint);
             if (!glyphInfo) continue;
             if (glyphInfo->width != 0u && glyphInfo->height != 0u)
             {
@@ -621,12 +700,21 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                 // interpola entre texels vizinhos, e o texto sai desfocado e mais
                 // baço do que a cor pedida. O avanço continua fracionário, por
                 // isso o espaçamento entre letras é que absorve o arredondamento.
-                quads.add(Rect(truncf(penX + glyphInfo->offsetX * scale),
-                                  truncf(penY + glyphInfo->offsetY * scale),
-                                  static_cast<float>(glyphInfo->width) * scale,
-                                  static_cast<float>(glyphInfo->height) * scale),
-                        Vec2(glyphInfo->u0, glyphInfo->v0), Vec2(glyphInfo->u1, glyphInfo->v1),
-                        color);
+                if (out == full)
+                {
+                    quads.close(out);
+                    out = quads.open(room);
+                    full = out + room * 4u;
+                }
+                const float x0 = wholePixel(penX + glyphInfo->offsetX * scale);
+                const float y0 = wholePixel(penY + glyphInfo->offsetY * scale);
+                const float x1 = x0 + static_cast<float>(glyphInfo->width) * scale;
+                const float y1 = y0 + static_cast<float>(glyphInfo->height) * scale;
+                if (x0 >= clipLeft && y0 >= clipUpper && x1 <= edgeRight && y1 <= edgeBottom)
+                    out = writeQuad(out, x0, y0, x1, y1, glyphInfo->u0, glyphInfo->v0,
+                            glyphInfo->u1, glyphInfo->v1, shade);
+                else
+                    out = writeTrimmed(out, clip, x0, y0, x1, y1, *glyphInfo, shade);
             }
             else if (glyphInfo->codepoint >= FirstArrowCodepoint &&
                      glyphInfo->codepoint <= LastArrowCodepoint && glyphInfo->width == 0u &&
@@ -648,7 +736,7 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                             pointsLeft ? left + logicalSize * 0.28f : right - logicalSize * 0.28f;
                     // The lines belong to this run's position in the list, so what
                     // was batched so far is written before them.
-                    quads.flush();
+                    quads.close(out);
                     drawList.addLine(Vec2(tip, centerY), Vec2(tail, centerY), color, clip,
                             thickness);
                     drawList.addLine(Vec2(tip, centerY), Vec2(head, top), color, clip, thickness);
@@ -662,17 +750,19 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                     const float tail = pointsUp ? bottom : top;
                     const float head =
                             pointsUp ? top + logicalSize * 0.28f : bottom - logicalSize * 0.28f;
-                    quads.flush();
+                    quads.close(out);
                     drawList.addLine(Vec2(centerX, tip), Vec2(centerX, tail), color, clip,
                             thickness);
                     drawList.addLine(Vec2(centerX, tip), Vec2(left, head), color, clip, thickness);
                     drawList.addLine(Vec2(centerX, tip), Vec2(right, head), color, clip, thickness);
                 }
+                out = quads.open(room);
+                full = out + room * 4u;
             }
             penX += glyphInfo->advance * scale;
         }
     }
-    quads.flush();
+    quads.close(out);
     return true;
 }
 

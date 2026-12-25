@@ -96,12 +96,16 @@ the library built `-O3`. Ratios below 5% are noise.
 
 | Scene | Widgets | iGUI | ImGui | Ratio (min) | iGUI geometry | ImGui geometry |
 | --- | --- | --- | --- | --- | --- | --- |
-| `basic` (1 window) | 13 | 6.2 µs | 6.2 µs | 0.99x | 576 vtx, 1 cmd | 530 vtx, 2 cmds |
-| `gallery`, clipped to 800px | 130 | 26.5 µs | 18.7 µs | 1.42x | 1060 vtx, 1 cmd | 1476 vtx, 2 cmds |
-| `gallery`, all visible | 130 | 42.6 µs | 33.6 µs | 1.27x | 4160 vtx, 3 cmds | 4796 vtx, 2 cmds |
-| `text` (100 labels) | 100 | 32.5 µs | 26.9 µs | 1.21x | 2928 vtx, 1 cmd | 3836 vtx, 2 cmds |
-| `windows` (8 windows) | 32 | 26.7 µs | 19.8 µs | 1.35x | 2328 vtx, 1 cmd | 1568 vtx, 16 cmds |
-| `plots` (10 lines + 10 histograms) | 20 | 31.6 µs | 25.1 µs | 1.26x | 2932 vtx, 3 cmds | 2928 vtx, 2 cmds |
+| `basic` (1 window) | 13 | 10.1 µs | 11.8 µs | 0.86x | 572 vtx, 1 cmd | 530 vtx, 2 cmds |
+| `gallery`, clipped to 800px | 130 | 29.6 µs | 20.7 µs | 1.43x | 1056 vtx, 1 cmd | 1476 vtx, 2 cmds |
+| `gallery`, all visible | 130 | 42.0 µs | 36.8 µs | 1.14x | 4156 vtx, 3 cmds | 4796 vtx, 2 cmds |
+| `text` (100 labels) | 100 | 43.0 µs | 42.6 µs | 1.01x | 2924 vtx, 1 cmd | 3836 vtx, 2 cmds |
+| `windows` (8 windows) | 32 | 32.8 µs | 32.2 µs | 1.02x | 2296 vtx, 1 cmd | 1568 vtx, 16 cmds |
+| `plots` (10 lines + 10 histograms) | 20 | 30.2 µs | 32.0 µs | 0.94x | 2928 vtx, 3 cmds | 2928 vtx, 2 cmds |
+
+These were taken with other builds running on the machine, best of eight runs: the
+ratios between two rows of the same scene hold to about 10%, the microseconds do
+not compare with the older tables below.
 
 The ratio column uses the **min** of 600 frames (best of 3 runs), not the mean:
 this machine is shared, and a frame that loses the CPU for a moment moves the
@@ -168,6 +172,12 @@ bars and 89 line segments per graph, iGUI as two calls.
 
 All in the core, found with the numbers above and `--dump`:
 
+* **Runs write into open room.** Shapes, plots and glyphs reserve their vertices
+  and indices once, uninitialised, and write them in place; both rings of a rounded
+  corner or a circle come out of one pass, the number of segments is read from a
+  table of radii instead of `acosf`, and a triangle no longer goes through the
+  general polygon cutter. `text` went from 1.44x of ImGui to 1.01x, `windows` from
+  1.34x to 1.02x and `plots` from 1.29x to 0.94x.
 * **A tighter clip that cuts nothing is no clip.** `DrawList::emitGeometry`
   merges a command into the previous one when its clip rect lies inside the
   previous clip and the geometry lies inside its own clip (every primitive hands

@@ -1846,7 +1846,9 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
     // nothing drawn later this same frame (the outline panel beside it,
     // say) also sees a nonzero wheel delta and reacts to it. Mirrors
     // beginChild's own "clear after consuming" (Gui.cpp).
-    if (pointerOver(intersect(rect, clip)) && pointer_.wheelY != 0.0f)
+    const bool wheelMine = ownWheelArea(id, intersect(rect, clip),
+            static_cast<uint32_t>(childStack_.size()) + 1u, true);
+    if (wheelMine && pointerOver(intersect(rect, clip)) && pointer_.wheelY != 0.0f)
     {
         if (pointer_.wheelControl)
         {
@@ -2035,6 +2037,7 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
             state.completion.visible = false;
         }
         const bool completionOpen = state.completion.visible;
+        navKeysUsed_ = true;
 
         if (completionOpen && (upPressed_ || downPressed_))
         {

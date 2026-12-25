@@ -246,12 +246,14 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `AlignTextToFramePadding` | `alignTextToFramePadding` | existe: desloca o próximo texto (o `label`, o `textDisabled` e o `textColored`), não o cursor - o widget da mesma linha fica onde estava |
 | `SetCursorPos`/`GetCursorPos`/`GetContentRegionAvail` | `setCursor`/`cursor`/`availableWidth`/`availableHeight` | existe |
 | Scroll horizontal, scrollbar customizada | parcial | |
-| `GetWindowPos/Size/Width/Height`, `SetNextWindowSizeConstraints` | `windowBounds` | parcial |
+| `GetWindowPos/Size/Width/Height`, `SetWindowPos/Size`, `SetNextWindowSizeConstraints` | `windowBounds`, `setWindowPosition`/`setWindowSize`, `WindowOptions::minimumSize`/`maximumSize` | existe |
 | `ImGuiWindowFlags_NoTitleBar` | `WindowOptions::titleBar = false` | existe |
 | `ImGuiWindowFlags_NoMove` / `NoResize` | `WindowOptions::move` / `resize` | existe |
 | `ImGuiWindowFlags_NoSavedSettings` | `WindowOptions::saveSettings` | existe |
 | Geometria fixa por frame (`SetNextWindowSize(..., Always)`) | `WindowOptions::fixedBounds` | existe |
-| `ImGuiWindowFlags_NoScrollbar/NoScrollWithMouse`, `AlwaysAutoResize`, `NoBackground`, `NoBringToFrontOnFocus`, `NoInputs`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoCollapse`, `NoNav*`, `NoDocking` | — | **não existe**: a janela é redimensionável e movível por omissão, e o resto dos flags não tem interruptor |
+| `AlwaysAutoResize`, `NoBackground`/`SetNextWindowBgAlpha`, `NoInputs`, `NoBringToFrontOnFocus`, `SetNextWindowPos` com pivot | `WindowOptions::autoResize`, `backgroundAlpha`, `inputs`, `raiseOnFocus`, `pivot` | existe |
+| Scroll da própria janela, `SetScrollY`, `SetScrollHereY`, `GetScrollMaxY` | `WindowOptions::scroll`, `setScrollY`, `scrollToItem`, `maximumScrollY` (também no `beginChild`) | existe na vertical, e a janela só rola quando o pede (no ImGui rola por omissão) |
+| `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | — | **não existe** |
 
 ## Fontes
 
@@ -296,10 +298,10 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
-| `IsKeyPressed/IsKeyDown/IsKeyReleased/IsKeyChordPressed`, `GetKeyPressedAmount` | `isKeyPressed(key)`/`shortcut(key, ctrl, shift)` | parcial: por `KeyCode` (poucas teclas) |
+| `IsKeyPressed/IsKeyDown/IsKeyReleased/IsKeyChordPressed`, `GetKeyPressedAmount` | `isKeyPressed`/`isKeyDown`/`isKeyReleased`/`shortcut` | existe para letras, algarismos, F1 a F12, modificadores e a pontuação comum; falta o `GetKeyPressedAmount` |
 | `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `pointerPosition`, `pointerPressedPosition` | parcial |
-| `NavEnableKeyboard/Gamepad`, tab order explícita, `SetKeyboardFocusHere` (pôr o foco de teclado num item por pedido) | — | **não existe**: o iGUI sabe *ler* o foco (`isItemFocused`, `setItemDefaultFocus` na abertura de um popup) e o `advanceFocus` interno anda com o Tab, mas não há API para o pôr num item, nem navegação por setas/gamepad, nem uma ordem de tab escolhida |
-| `WantCaptureMouse/Keyboard` | `wantsPointer`/`wantsKeyboard`/`wantsTextInput` | existe |
+| `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Falta navegar nos menus e trocar de janela |
+| `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
 | `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | — | **não existe** |
 | `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `Theme` + `FrameInfo` + `setWindowStatePath` | **não existe** objeto de configuração global |
 

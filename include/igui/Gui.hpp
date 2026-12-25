@@ -50,6 +50,22 @@ struct WindowState
     // false keeps this window's geometry out of the state file (see
     // setWindowStatePath).
     bool saveSettings;
+    // See Context::WindowOptions.
+    bool scroll = false;
+    bool autoResize = false;
+    bool inputs = true;
+    bool raiseOnFocus = true;
+    float backgroundAlpha = 1.0f;
+    Vec2 minimumSize = Vec2();
+    Vec2 maximumSize = Vec2();
+    // Measured by the endWindow() of the last frame.
+    Vec2 contentSize = Vec2();
+    bool measured = false;
+    float scrollY = 0.0f;
+    // Asked by setScrollY()/scrollToItem(), applied once the content is measured.
+    float scrollRequest = -1.0f;
+    // Width the scrollbar takes from the content this frame.
+    float scrollbarWidth = 0.0f;
     // Geometry came from the state file before the viewport was known: it is
     // fitted to it on the first frame the window is submitted.
     bool clampToViewport = false;
@@ -524,6 +540,24 @@ public:
         // only when the window is created, so a drag or a state file cannot move
         // it. What an overlay strip or a splash window wants.
         bool fixedBounds = false;
+        // The window takes the size of what the last frame put in it, never less
+        // than the size in initialBounds (0 is fine) nor more than the screen.
+        // Items without a width of their own get a constant one, not the rest.
+        bool autoResize = false;
+        // With fixedBounds: which point of the window sits at initialBounds.x/y.
+        // (1, 0) with x at the right edge of the screen is a top right corner.
+        Vec2 pivot = Vec2(0.0f, 0.0f);
+        // Content taller than the window scrolls, with the wheel and a bar.
+        bool scroll = false;
+        // false: the pointer goes through the window to whatever is below it.
+        bool inputs = true;
+        // false: stays behind the other windows when clicked.
+        bool raiseOnFocus = true;
+        // Opacity of the background over the theme's; 0 draws none.
+        float backgroundAlpha = 1.0f;
+        // Limits for autoResize and for the resize grip; 0 is no limit.
+        Vec2 minimumSize = Vec2(0.0f, 0.0f);
+        Vec2 maximumSize = Vec2(0.0f, 0.0f);
     };
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
@@ -590,6 +624,11 @@ public:
     void clearWidgetState();
     // Operate on existing floating windows identified by their title.
     void maximizeWindow(StringView title);
+    void minimizeWindow(StringView title);
+    /// @brief Moves or resizes a window that was already submitted once; returns
+    ///        false when there is no such window. A maximized one is restored.
+    bool setWindowPosition(StringView title, const Vec2& position);
+    bool setWindowSize(StringView title, const Vec2& size);
     void restoreWindow(StringView title);
     // Hides the minimize/maximize title-bar buttons of the window with this
     // title (the close button stays) - for popups that shouldn't be
@@ -677,8 +716,24 @@ public:
     void setEnabled(bool enabled);
     bool enabled() const;
     bool wantsPointer() const;
+    /// @brief Whether the pointer belongs to the interface: over any window or
+    ///        popup, or held down since a press on one. A press that began outside
+    ///        stays outside until released, so a game can keep dragging its camera
+    ///        across a panel. wantsPointer() only answers for widgets.
+    bool capturesPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    bool isAnyItemHovered() const { return hotWidget_ != InvalidWidgetId; }
+    bool isAnyItemActive() const { return activeWidget_ != InvalidWidgetId; }
+    bool isAnyItemFocused() const { return focusedWidget_ != InvalidWidgetId; }
+    /// @brief The next focusable widget submitted this frame takes the keyboard.
+    void setKeyboardFocusHere() { focusNextItem_ = true; }
+    /// @brief Arrow keys move the focus between the widgets of the focused
+    ///        window, Enter uses the focused one and Left/Right change a slider or
+    ///        a drag. Off by default. For a gamepad, push the d-pad as arrows, the
+    ///        accept button as Enter and the back button as Escape.
+    void setKeyboardNavigation(bool enabled);
+    bool keyboardNavigation() const { return navEnabled_; }
     Rect textInputRect() const { return textInputRect_; }
     // True while a menu bar dropdown or context menu (beginMenu/
     // beginContextMenu) is open, from the frame it opens through the frame
@@ -1400,6 +1455,9 @@ public:
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
     bool isKeyPressed(KeyCode key) const;
+    // These two need the application to push Event::keyUp() as well.
+    bool isKeyDown(KeyCode key) const;
+    bool isKeyReleased(KeyCode key) const;
     bool shortcut(KeyCode key, bool control = true, bool shift = false) const;
     // True for every frame the given button is held down, from the press
     // through the frame it's released (inclusive) - not just the one frame
@@ -1775,6 +1833,15 @@ public:
     // content drawn with the draw* primitives still reports its extent to the
     // enclosing beginChild()/window (which measure from the last laid-out item).
     void dummy(float width, float height);
+    // Scroll of the innermost beginChild(), or of the window when it has
+    // WindowOptions::scroll. A new position shows on the next frame.
+    float scrollY() const;
+    float maximumScrollY() const;
+    void setScrollY(float offset);
+    // Brings the last item into view: 0 puts it at the top, 0.5 in the middle and
+    // 1 at the bottom. A log that follows its end:
+    //   if (gui.scrollY() >= gui.maximumScrollY()) gui.scrollToItem(1.0f);
+    void scrollToItem(float ratio = 0.5f);
     void setCursor(const Vec2& localPosition);
     Vec2 cursor() const;
     // Remaining horizontal content space at the current layout cursor.
@@ -1942,6 +2009,7 @@ private:
     {
         float offset;
         float contentHeight;
+        float request = -1.0f; // see WindowState::scrollRequest
 
         ChildScrollState()
                 : offset(0.0f),
@@ -3081,9 +3149,35 @@ private:
     // True while an undo callback is pushing history of its own: undo()/redo()
     // then must not also push the entry the callback just superseded.
     bool historyTouched_ = false;
-    bool keyPressed_[32];
-    bool keyControl_[32];
-    bool keyShift_[32];
+    bool keyPressed_[KeyCodeLimit];
+    bool keyControl_[KeyCodeLimit];
+    bool keyShift_[KeyCodeLimit];
+    bool keyDown_[KeyCodeLimit] = {};
+    bool keyReleased_[KeyCodeLimit] = {};
+    // Where a press began, per button (see capturesPointer).
+    bool pressCaptured_[3] = {};
+    bool focusNextItem_ = false;
+
+    // Keyboard navigation: where each focusable item of this frame is. Only filled
+    // while it is on.
+    struct NavItem
+    {
+        WidgetId id;
+        WindowHandle window;
+        Rect rect;
+        Rect clip;
+        DrawList* drawList;
+        WidgetId child; // the scroll area it is in, or InvalidWidgetId
+        Rect view; // what that area (or the window) shows
+        int layer; // popups are above the window they belong to
+    };
+    ct::Vector<NavItem> navItems_;
+    bool navEnabled_ = false;
+    bool navVisible_ = false; // the focus came from the keyboard: draw the ring
+    bool navKeysUsed_ = false; // the focused widget took the arrows itself
+    void navigate();
+    void navScrollTo(const NavItem& item);
+    void drawNavRing();
 
     static WidgetId hashText(StringView text);
     static WidgetId combineIds(WidgetId a, WidgetId b);
@@ -3135,6 +3229,18 @@ private:
     // so a file written on a bigger screen cannot open a window nothing of which
     // is reachable.
     void clampWindowToViewport(WindowState& window);
+    void sizeWindow(WindowState& window, const Rect& requested, const WindowOptions& options);
+    void limitWindowSize(WindowState& window) const;
+    void beginWindowScroll(WindowState& window);
+    void endWindowContent(WindowState& window);
+    Rect windowContentArea(const WindowState& window) const;
+    bool windowIsScrollTarget() const;
+    // One vertical bar, shared by the windows and the child areas.
+    void dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentHeight,
+            float& offset);
+    void drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentHeight,
+            float offset);
+    Rect scrollbarThumb(const Rect& bar, float contentHeight, float offset) const;
     // Whether the wheel over a scroll area belongs to this area (the innermost
     // one under the pointer last frame); an area that cannot scroll leaves it to
     // the one around it.
@@ -3179,7 +3285,7 @@ private:
     // guardado logo a seguir ao sub-item principal; `bounds` é o rect do widget
     // inteiro.
     void keepItemStatus(const ItemStatus& primary, const Rect& bounds);
-    void registerFocusable(WidgetId id);
+    void registerFocusable(WidgetId id, const Rect& rect);
     void advanceFocus();
     // O teste do ponteiro de um slider, numa vertical ou numa horizontal: é o
     // que o vSlider e o slider (e o fader, por dentro) têm em comum.
