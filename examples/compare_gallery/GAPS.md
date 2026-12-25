@@ -567,11 +567,15 @@ Continua em falta neste nível:
       origem, o Ctrl+A escolhe tudo e o Escape limpa.
       *Onde:* `src/Gui.cpp` (`beginMultiSelect`/`applyMultiSelectClick`),
       `tests/test_item_status.cpp`.
-- [ ] **O resto do modelo de seleção**: o `ImGuiMultiSelectIO` (pedidos) para quem
-      tem a seleção em ids e não em índices, o box select (arrastar uma caixa), o
-      auto-select na navegação por teclado, o `SetNextItemSelectionUserData`, o
-      `listBox` de seleção múltipla e o `beginVirtualList` como clipper.
-      *Onde:* `src/Gui.cpp` (`applyMultiSelectClick`), `src/Gui.cpp` (`listBox`).
+- [x] **O resto do modelo de seleção**: `beginMultiSelect(id, count, flags)` não
+      escreve nada e deixa os pedidos em `multiSelectRequests()` (alcances de índices,
+      por ordem), para quem tem a seleção em ids; dentro de um `beginVirtualList` os
+      itens contam-se a partir da primeira linha à vista (ou com o
+      `setNextSelectionIndex`). As setas escolhem o item onde chegam (Shift estende,
+      Ctrl só anda, Espaço/Enter escolhem; `NoAutoSelect` desliga), a caixa
+      (`BoxSelect`) funciona nos dois modos, e o `listBox` aceita um `Span<bool>`.
+      *Onde:* `src/Gui.cpp` (`applyMultiSelectClick`, `listBoxImpl`),
+      `tests/test_immediate_fields.cpp`.
 - [x] **Colunas escondidas** (`beginTable(id, weights, columnVisible)` +
       `tableVisibleColumnCount()` + `tableHoveredColumn()`): a coluna escondida não
       ocupa largura (as seguintes fecham o espaço dela, e o peso total já não conta

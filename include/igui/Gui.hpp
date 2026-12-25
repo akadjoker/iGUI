@@ -897,6 +897,10 @@ public:
     // A scrollable list. The label is an identifier; render a separate label when needed.
     bool listBox(StringView label, int& currentItem, Span<const StringView> items,
             const Rect& bounds);
+    /// @brief A list where several items can be selected, one bool per item: Control,
+    ///        Shift, Control+A, and the arrows with Shift or Control. True when it changed.
+    bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
+            const Rect& bounds);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
             const Rect& bounds);
     // ── Escolha múltipla ─────────────────────────────────────────────────────
@@ -924,13 +928,32 @@ public:
             /// A drag that starts outside the items draws a box and selects what it
             /// touches; with Control or Shift it adds to the selection. A click there
             /// selects nothing. The area is the window's or the child's.
-            BoxSelect = 1u << 4
+            BoxSelect = 1u << 4,
+            /// The arrows only move the focus; Enter or Space selects.
+            NoAutoSelect = 1u << 5
         };
+    };
+    /// @brief One change a list asks of a selection the application keeps itself.
+    ///        `first` and `last` are both included.
+    struct SelectionRequest
+    {
+        int first = 0;
+        int last = 0;
+        bool selected = false;
     };
     // Devolve true enquanto o bloco está aberto (para um bloco dentro do outro
     // fechar o de fora, como no ImGui). O span tem de viver até ao endMultiSelect.
     bool beginMultiSelect(Span<bool> selected, unsigned flags = MultiSelectFlags::None);
+    /// @brief For a selection kept by id, or a list of which only a part is submitted:
+    ///        nothing is written, each selectable says whether it is selected, and after
+    ///        endMultiSelect() the changes wait in multiSelectRequests(), to be applied in order.
+    ///        Inside a virtual list the items are counted from its first visible row.
+    bool beginMultiSelect(StringView id, int itemCount, unsigned flags = MultiSelectFlags::None);
     void endMultiSelect();
+    /// @brief The changes the last block asked for; valid until the next beginMultiSelect().
+    Span<const SelectionRequest> multiSelectRequests() const;
+    /// @brief The index of the next item of the block, for lists that skip items.
+    void setNextSelectionIndex(int index);
     /// @brief O último item submetido no bloco está escolhido?
     bool isItemSelected() const;
     /// @brief A escolha do último item submetido no bloco mudou neste frame?
@@ -1682,6 +1705,8 @@ public:
     bool tabBar(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f);
     bool listBox(StringView label, int& currentItem, Span<const StringView> items,
+            float width = 0.0f, int visibleItems = 4);
+    bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
             float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f);
@@ -2471,6 +2496,7 @@ private:
         int itemCount;
         float itemHeight;
         float scrollOffset;
+        int first = 0;
 
         VirtualListState()
                 : childId(InvalidWidgetId),
@@ -3021,7 +3047,7 @@ private:
         // O item do último clique sem Shift, e de que lista ele é: o alcance do
         // Shift não pode atravessar duas listas.
         int anchor;
-        const bool* anchorOwner;
+        WidgetId anchorOwner;
         bool lastSelected;
         bool lastToggled;
 
@@ -3031,7 +3057,7 @@ private:
                   selected(),
                   nextIndex(0),
                   anchor(-1),
-                  anchorOwner(nullptr),
+                  anchorOwner(InvalidWidgetId),
                   lastSelected(false),
                   lastToggled(false)
         {
@@ -3041,10 +3067,19 @@ private:
         // over which list, and the selection it adds to.
         bool box = false;
         bool boxPending = false;
-        const bool* boxOwner = nullptr;
+        bool boxAdds = false;
+        WidgetId boxOwner = InvalidWidgetId;
         Vec2 boxStart;
         Rect boxRect;
         ct::Vector<uint8_t> boxBase;
+        WidgetId owner = InvalidWidgetId;
+        int count = 0;
+        bool byRequest = false;
+        bool anchorSelected = true;
+        uint64_t anchorFrame = 0u; // when the list of the anchor was last submitted
+        ct::Vector<SelectionRequest> requests;
+        // The requests that are not the box's, which come first
+        ct::Vector<SelectionRequest>::size_type plainRequests = 0u;
     };
     MultiSelectState multiSelect_;
     // ── Os popups de conteúdo livre abertos (ver openPopup/beginPopup) ────────
@@ -3361,6 +3396,9 @@ private:
     bool navEnabled_ = false;
     bool navVisible_ = false; // the focus came from the keyboard: draw the ring
     bool navKeysUsed_ = false; // the focused widget took the arrows itself
+    WidgetId navMovedTo_ = InvalidWidgetId; // where the arrows went at the end of the last frame
+    bool navMovedControl_ = false;
+    bool navMovedShift_ = false;
     void navigate();
     void navScrollTo(const NavItem& item);
     void drawNavRing();
@@ -3659,7 +3697,12 @@ private:
     void syncMenuLayoutItem(const Rect& item);
     // O item de um bloco de escolha múltipla: aplica o que o clique pediu à seleção
     // da aplicação e devolve se o item fica escolhido (ver selectable).
-    bool applyMultiSelectClick(bool clicked);
+    bool applyMultiSelectClick(WidgetId id, bool selected, bool clicked);
+    bool beginMultiSelectImpl(WidgetId owner, int count, unsigned flags);
+    void requestSelection(int first, int last, bool selected, bool fromBox = false);
+    void navigationModifiers(bool& control, bool& shift) const;
+    bool listBoxImpl(StringView label, int& currentItem, Span<bool> selected, bool multiple,
+            Span<const StringView> items, const Rect& bounds);
     void drawComboHeader(DrawList& drawList, const Rect& rect, StringView preview, bool highlighted,
             const Rect& clip);
     // Um triângulo virado para onde o direction pede, centrado em `area` e com o

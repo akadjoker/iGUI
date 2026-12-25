@@ -2870,7 +2870,7 @@ bool Context::selectable(StringView labelText, bool selected, const Rect& bounds
     const bool clicked = itemClicked(rect, reach, id);
     // Dentro de um bloco de escolha múltipla quem manda no realce é a seleção (que
     // o clique acabou de mudar): o destaque sai já com o valor novo.
-    const bool highlighted = multiSelect_.active ? applyMultiSelectClick(clicked) : selected;
+    const bool highlighted = multiSelect_.active ? applyMultiSelectClick(id, selected, clicked) : selected;
     const Color background =
             highlighted ? theme_.selectableSelected
                         : (hovered ? theme_.selectableHovered : theme_.selectableBackground);
@@ -3741,11 +3741,87 @@ bool Context::tabBar(StringView labelText, int& currentItem, Span<const StringVi
     return changed;
 }
 
+namespace
+{
+
+// What a click (or an arrow) on an item does to a selection.
+struct SelectAction
+{
+    bool clear;
+    int first;
+    int last;
+    bool value;
+};
+
+SelectAction selectAction(int index, int count, int& anchor, bool anchorSelected, bool selected,
+        bool control, bool shift, bool single)
+{
+    if (!single && shift && anchor >= 0 && anchor < count)
+    {
+        // With Control the range copies the state of the anchor and the rest stays.
+        return SelectAction{!control, anchor < index ? anchor : index,
+                anchor < index ? index : anchor, control ? anchorSelected : true};
+    }
+    anchor = index;
+    if (control && !single) return SelectAction{false, index, index, !selected};
+    return SelectAction{true, index, index, true};
+}
+
+void fillSelection(Span<bool>& selected, int first, int last, bool value)
+{
+    for (int i = first; i <= last; ++i) selected[static_cast<Span<bool>::size_type>(i)] = value;
+}
+
+} // namespace
+
 bool Context::listBox(StringView labelText, int& currentItem, Span<const StringView> items,
         const Rect& bounds)
 {
+    return listBoxImpl(labelText, currentItem, Span<bool>(), false, items, bounds);
+}
+
+bool Context::listBox(StringView labelText, Span<bool> selected, Span<const StringView> items,
+        const Rect& bounds)
+{
+    int cursor = -1;
+    if (selected.size() < items.size())
+        items = Span<const StringView>(items.data(), selected.size());
+    return listBoxImpl(labelText, cursor, selected, true, items, bounds);
+}
+
+bool Context::listBoxImpl(StringView labelText, int& currentItem, Span<bool> selected,
+        bool multiple, Span<const StringView> items, const Rect& bounds)
+{
     WindowState* window = currentWindow();
     if (!window || items.empty()) return false;
+    const int itemCount = static_cast<int>(items.size());
+    // Several selected: the item of the keyboard and the one a range starts at.
+    const WidgetId cursorId = combineIds(makeWidgetId(labelText), 0x435552534f52ull);
+    const WidgetId anchorId = combineIds(makeWidgetId(labelText), 0x414e43484f52ull);
+    int anchor = -1;
+    if (multiple)
+    {
+        if (const int* kept = listScrolls_.find(cursorId)) currentItem = *kept;
+        if (const int* kept = listScrolls_.find(anchorId)) anchor = *kept;
+    }
+    const int cursorBefore = currentItem;
+    const int anchorBefore = anchor;
+    const auto select = [&](int index, bool control, bool shift)
+    {
+        const bool anchorSelected =
+                anchor >= 0 && anchor < itemCount && selected[static_cast<Span<bool>::size_type>(anchor)];
+        const SelectAction action = selectAction(index, itemCount, anchor, anchorSelected,
+                selected[static_cast<Span<bool>::size_type>(index)], control, shift, false);
+        bool any = false;
+        for (int i = action.clear ? 0 : action.first; i <= (action.clear ? itemCount - 1 : action.last); ++i)
+        {
+            const bool value = i >= action.first && i <= action.last ? action.value : false;
+            bool& item = selected[static_cast<Span<bool>::size_type>(i)];
+            any = any || item != value;
+            item = value;
+        }
+        return any;
+    };
 
     const bool validItem = currentItem >= 0 && static_cast<Span<const StringView>::size_type>(
                                                        currentItem) < items.size();
@@ -3809,8 +3885,30 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
             currentItem = static_cast<int>(items.size()) - 1;
         changed = currentItem != previous;
         if (changed) navKeysUsed_ = true;
+        if (multiple && changed)
+        {
+            bool control = false;
+            bool shift = false;
+            navigationModifiers(control, shift);
+            changed = (!control || shift) && select(currentItem, control, shift);
+        }
         if (currentItem < *scroll) *scroll = currentItem;
         if (currentItem >= *scroll + visibleRows) *scroll = currentItem - visibleRows + 1;
+    }
+    if (multiple && hasKeyboardFocus(id))
+    {
+        const uint32_t space = static_cast<uint32_t>(KeyCode::Space);
+        if (shortcut(KeyCode::A, true, false))
+        {
+            for (int i = 0; i < itemCount; ++i)
+            {
+                bool& item = selected[static_cast<Span<bool>::size_type>(i)];
+                changed = changed || !item;
+                item = true;
+            }
+        }
+        else if (keyPressed_[space] && currentItem >= 0 && currentItem < itemCount)
+            changed = select(currentItem, keyControl_[space], keyShift_[space]) || changed;
     }
 
     float scrollbarWidth = 0.0f;
@@ -3860,7 +3958,6 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
     }
 
     drawList->addRectFilled(rect, theme_.selectableBackground, visible);
-    const int itemCount = static_cast<int>(items.size());
     bool rowClicked = false;
     bool rowActive = activeWidget_ == scrollbarId && scrollbarId != InvalidWidgetId;
     for (int row = 0; row < visibleRows; ++row)
@@ -3874,7 +3971,14 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
         if (itemClicked(item, visible, itemId, false))
         {
             rowClicked = true;
-            if (currentItem != itemIndex)
+            if (multiple)
+            {
+                const uint32_t left = buttonIndex(PointerButton::Left);
+                changed = select(itemIndex, pointer_.pressedControl[left],
+                                  pointer_.pressedShift[left]) || changed;
+                currentItem = itemIndex;
+            }
+            else if (currentItem != itemIndex)
             {
                 currentItem = itemIndex;
                 changed = true;
@@ -3882,10 +3986,13 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
             focusedWidget_ = id;
         }
         if (activeWidget_ == itemId) rowActive = true;
-        if (itemIndex == currentItem || itemHoveredValue)
+        const bool chosen = multiple ? selected[static_cast<Span<bool>::size_type>(itemIndex)]
+                                     : itemIndex == currentItem;
+        if (chosen || itemHoveredValue)
             drawList->addRectFilled(item,
-                    itemIndex == currentItem ? theme_.selectableSelected : theme_.selectableHovered,
-                    visible);
+                    chosen ? theme_.selectableSelected : theme_.selectableHovered, visible);
+        if (multiple && itemIndex == currentItem && focusedWidget_ == id)
+            drawList->addRect(item, theme_.focusColor, visible);
         const TextMetrics metrics = measureText(theme_.font,
                 items[static_cast<Span<const StringView>::size_type>(itemIndex)], theme_.fontSize);
         drawText(*drawList, theme_.font,
@@ -3900,6 +4007,8 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
         drawList->addRectFilled(scrollbar, theme_.inputBg, visible);
         drawList->addRectFilled(thumb, theme_.scrollbarThumb, visible);
     }
+    if (multiple && currentItem != cursorBefore) listScrolls_.put(cursorId, currentItem);
+    if (multiple && anchor != anchorBefore) listScrolls_.put(anchorId, anchor);
     item_ = listStatus;
     lastItemId_ = id;
     item_.clicked = rowClicked;
@@ -4108,88 +4217,141 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
 
 bool Context::beginMultiSelect(Span<bool> selected, unsigned flags)
 {
-    WindowState* window = currentWindow();
-    if (!window || multiSelect_.active) return false;
-    multiSelect_.active = true;
-    multiSelect_.flags = flags;
+    if (!currentWindow() || multiSelect_.active) return false;
+    multiSelect_.byRequest = false;
     multiSelect_.selected = selected;
-    multiSelect_.nextIndex = 0;
-    multiSelect_.lastSelected = false;
-    multiSelect_.lastToggled = false;
-    if (multiSelect_.anchorOwner != selected.data())
-    {
-        multiSelect_.anchor = -1;
-        multiSelect_.anchorOwner = selected.data();
-    }
-    if (multiSelect_.boxOwner == selected.data())
+    return beginMultiSelectImpl(combineIds(static_cast<WidgetId>(
+                                                   reinterpret_cast<uintptr_t>(selected.data())),
+                                        0x53454c454354ull),
+            static_cast<int>(selected.size()), flags);
+}
+
+bool Context::beginMultiSelect(StringView idText, int itemCount, unsigned flags)
+{
+    if (!currentWindow() || multiSelect_.active) return false;
+    multiSelect_.byRequest = true;
+    multiSelect_.selected = Span<bool>();
+    return beginMultiSelectImpl(makeWidgetId(idText), itemCount > 0 ? itemCount : 0, flags);
+}
+
+bool Context::beginMultiSelectImpl(WidgetId owner, int count, unsigned flags)
+{
+    MultiSelectState& state = multiSelect_;
+    state.active = true;
+    state.flags = flags;
+    state.owner = owner;
+    state.count = count;
+    state.nextIndex = 0;
+    state.lastSelected = false;
+    state.lastToggled = false;
+    state.requests.clear();
+    state.plainRequests = 0u;
+    if (!virtualListStack_.empty() && !childStack_.empty() &&
+            virtualListStack_.back().childId == childStack_.back().id)
+        state.nextIndex = virtualListStack_.back().first;
+    if (state.boxOwner == owner)
     {
         // A press nobody took, not even an item submitted after the block.
-        if (multiSelect_.boxPending && activeWidget_ == InvalidWidgetId)
+        if (state.boxPending && activeWidget_ == InvalidWidgetId)
         {
-            multiSelect_.box = true;
+            state.box = true;
             activeWidget_ = combineIds(makeWidgetId("##box"), 0x424f5853454cull);
+            if (state.byRequest && !state.boxAdds && count > 0) requestSelection(0, count - 1, false);
         }
-        multiSelect_.boxPending = false;
-        if (multiSelect_.box)
+        state.boxPending = false;
+        if (state.box)
         {
-            const Vec2 from(multiSelect_.boxStart.x + layout_.origin.x,
-                    multiSelect_.boxStart.y + layout_.origin.y);
+            const Vec2 from(state.boxStart.x + layout_.origin.x,
+                    state.boxStart.y + layout_.origin.y - scrollY());
             const Vec2 to = pointer_.position;
-            multiSelect_.boxRect = Rect(from.x < to.x ? from.x : to.x, from.y < to.y ? from.y : to.y,
+            state.boxRect = Rect(from.x < to.x ? from.x : to.x, from.y < to.y ? from.y : to.y,
                     fabsf(to.x - from.x), fabsf(to.y - from.y));
         }
     }
-    if (selected.size() == 0u) return true;
+    if (count == 0) return true;
 
-    const bool single = (flags & MultiSelectFlags::SingleSelect) != 0u;
-    const bool focused = currentWindow_ == focusedWindow_;
+    // With several lists in a window the keys are for the one used last.
+    if (state.anchorOwner == owner) state.anchorFrame = frameNumber_;
+    const bool mine = state.anchorOwner == owner || state.anchorOwner == InvalidWidgetId ||
+                      state.anchorFrame + 1u < frameNumber_;
+    if (!mine || currentWindow_ != focusedWindow_) return true;
     const bool typing = textFieldHadKeyboard_ || wantsTextInput_;
-    if (!single && focused && !typing && (flags & MultiSelectFlags::NoSelectAll) == 0u &&
+    if (!typing && (flags & (MultiSelectFlags::NoSelectAll | MultiSelectFlags::SingleSelect)) == 0u &&
             shortcut(KeyCode::A, true, false))
+        requestSelection(0, count - 1, true);
+    else if ((flags & MultiSelectFlags::ClearOnEscape) != 0u && escapePressed_)
     {
-        for (Span<bool>::size_type i = 0u; i < selected.size(); ++i) selected[i] = true;
-    }
-    else if (focused && (flags & MultiSelectFlags::ClearOnEscape) != 0u && escapePressed_)
-    {
-        for (Span<bool>::size_type i = 0u; i < selected.size(); ++i) selected[i] = false;
-        multiSelect_.anchor = -1;
+        requestSelection(0, count - 1, false);
+        state.anchor = -1;
     }
     return true;
 }
 
+// Written at once when the block has the selection, otherwise left for the application.
+void Context::requestSelection(int first, int last, bool selected, bool fromBox)
+{
+    MultiSelectState& state = multiSelect_;
+    if (!state.byRequest)
+    {
+        fillSelection(state.selected, first, last, selected);
+        return;
+    }
+    if (fromBox && state.requests.size() > state.plainRequests)
+    {
+        SelectionRequest& previous = state.requests.back();
+        if (previous.selected == selected && previous.last + 1 == first)
+        {
+            previous.last = last;
+            return;
+        }
+    }
+    SelectionRequest request;
+    request.first = first;
+    request.last = last;
+    request.selected = selected;
+    state.requests.push_back(request);
+    if (!fromBox) ++state.plainRequests;
+}
+
 void Context::endMultiSelect()
 {
-    if (multiSelect_.active && (multiSelect_.flags & MultiSelectFlags::BoxSelect) != 0u)
+    MultiSelectState& state = multiSelect_;
+    if (state.active && (state.flags & MultiSelectFlags::BoxSelect) != 0u)
     {
         const uint32_t left = buttonIndex(PointerButton::Left);
         const Rect clip = contentClip();
         const WidgetId boxId = combineIds(makeWidgetId("##box"), 0x424f5853454cull);
-        if (!multiSelect_.box && activeWidget_ == InvalidWidgetId && itemPressedIn(clip, left) &&
+        if (!state.box && activeWidget_ == InvalidWidgetId && itemPressedIn(clip, left) &&
                 currentWindowReceivesPointer())
         {
-            multiSelect_.boxPending = true;
-            multiSelect_.boxOwner = multiSelect_.selected.data();
-            multiSelect_.boxStart = Vec2(pointer_.pressedPosition[left].x - layout_.origin.x,
-                    pointer_.pressedPosition[left].y - layout_.origin.y);
-            multiSelect_.boxBase.clear();
-            const bool adds = pointer_.pressedControl[left] || pointer_.pressedShift[left];
-            for (Span<bool>::size_type i = 0u; i < multiSelect_.selected.size(); ++i)
-                multiSelect_.boxBase.push_back(adds && multiSelect_.selected[i] ? 1u : 0u);
+            state.boxPending = true;
+            // In the content, so the corner moves along when it scrolls.
+            state.boxOwner = state.owner;
+            state.boxStart = Vec2(pointer_.pressedPosition[left].x - layout_.origin.x,
+                    pointer_.pressedPosition[left].y - layout_.origin.y + scrollY());
+            state.boxAdds = pointer_.pressedControl[left] || pointer_.pressedShift[left];
+            // By request: the items the box itself has selected, none so far.
+            state.boxBase.clear();
+            state.boxBase.resize(static_cast<ct::Vector<uint8_t>::size_type>(state.count), 0u);
+            if (!state.byRequest && state.boxAdds)
+                for (int i = 0; i < state.count; ++i)
+                    if (state.selected[static_cast<Span<bool>::size_type>(i)])
+                        state.boxBase[static_cast<ct::Vector<uint8_t>::size_type>(i)] = 1u;
         }
-        if (multiSelect_.box && multiSelect_.boxOwner == multiSelect_.selected.data())
+        if (state.box && state.boxOwner == state.owner)
         {
             const Vec2 to = pointer_.position;
             if (pointer_.released[left] || !pointer_.down[left] || activeWidget_ != boxId)
             {
-                multiSelect_.box = false;
+                state.box = false;
                 if (activeWidget_ == boxId) activeWidget_ = InvalidWidgetId;
             }
             else if (DrawList* drawList = currentDrawList())
             {
                 Color fill = theme_.focusColor;
                 fill.a = 40u;
-                drawList->addRectFilled(multiSelect_.boxRect, fill, clip);
-                drawList->addRect(multiSelect_.boxRect, theme_.focusColor, clip);
+                drawList->addRectFilled(state.boxRect, fill, clip);
+                drawList->addRect(state.boxRect, theme_.focusColor, clip);
                 // Past the edge the content follows the pointer.
                 const float beyond = to.y > clip.bottom() ? to.y - clip.bottom()
                                      : to.y < clip.y      ? to.y - clip.y
@@ -4199,8 +4361,18 @@ void Context::endMultiSelect()
             }
         }
     }
-    multiSelect_.active = false;
-    multiSelect_.selected = Span<bool>();
+    state.active = false;
+    state.selected = Span<bool>();
+}
+
+Span<const Context::SelectionRequest> Context::multiSelectRequests() const
+{
+    return Span<const SelectionRequest>(multiSelect_.requests.data(), multiSelect_.requests.size());
+}
+
+void Context::setNextSelectionIndex(int index)
+{
+    if (multiSelect_.active) multiSelect_.nextIndex = index;
 }
 
 bool Context::isItemSelected() const
@@ -4213,79 +4385,109 @@ bool Context::isItemToggledSelection() const
     return multiSelect_.lastToggled;
 }
 
-// O item de um bloco: o índice dele é a ordem em que foi submetido, e o clique
-// escolhe-o conforme as teclas que o acompanharam.
-bool Context::applyMultiSelectClick(bool clicked)
+// The modifiers of the arrow (or Home, End, Page) pressed in this frame.
+void Context::navigationModifiers(bool& control, bool& shift) const
 {
-    const Span<bool>& selected = multiSelect_.selected;
-    const int index = multiSelect_.nextIndex;
-    if (index < 0 || static_cast<Span<bool>::size_type>(index) >= selected.size())
+    static const KeyCode keys[] = { KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right,
+        KeyCode::Home, KeyCode::End, KeyCode::PageUp, KeyCode::PageDown };
+    control = false;
+    shift = false;
+    for (KeyCode key: keys)
     {
-        multiSelect_.lastSelected = false;
-        multiSelect_.lastToggled = false;
-        return false;
+        const uint32_t index = static_cast<uint32_t>(key);
+        if (!keyPressed_[index]) continue;
+        control = control || keyControl_[index];
+        shift = shift || keyShift_[index];
     }
-    ++multiSelect_.nextIndex;
-    const bool before = selected[index];
+}
+
+// An item of the block: selects it as the pointer, the arrows, Enter or Space ask, and
+// tells whether it is selected now.
+bool Context::applyMultiSelectClick(WidgetId id, bool selected, bool clicked)
+{
+    MultiSelectState& state = multiSelect_;
+    const int index = state.nextIndex;
+    state.lastSelected = false;
+    state.lastToggled = false;
+    if (index < 0 || index >= state.count) return false;
+    ++state.nextIndex;
+    const ct::Vector<uint8_t>::size_type at = static_cast<ct::Vector<uint8_t>::size_type>(index);
+
+    bool before = selected;
+    if (!state.byRequest) before = state.selected[static_cast<Span<bool>::size_type>(index)];
+    else
+    {
+        // What was asked earlier in this frame already shows.
+        for (ct::Vector<SelectionRequest>::size_type i = 0u; i < state.plainRequests; ++i)
+            if (index >= state.requests[i].first && index <= state.requests[i].last)
+                before = state.requests[i].selected;
+    }
     bool value = before;
-    multiSelect_.lastToggled = false;
-    if (clicked)
+
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    const uint32_t space = static_cast<uint32_t>(KeyCode::Space);
+    const uint32_t enter = static_cast<uint32_t>(KeyCode::Enter);
+    bool control = pointer_.pressedControl[left];
+    bool shift = pointer_.pressedShift[left];
+    bool act = clicked;
+    if (clicked && !pointer_.released[left])
     {
-        const uint32_t left = buttonIndex(PointerButton::Left);
-        const bool control = pointer_.pressedControl[left];
-        const bool shift = pointer_.pressedShift[left];
-        const bool single = (multiSelect_.flags & MultiSelectFlags::SingleSelect) != 0u;
-        // As três acções do rato, as do ImGui (MultiSelectItemFooter): um clique
-        // limpa e escolhe este, o Ctrl troca só este, e o Shift escolhe o alcance
-        // desde o item do último clique - com Ctrl o alcance copia o estado desse
-        // item em vez de escolher, que é o que deixa desfazer um alcance.
-        const bool range =
-                !single && shift && (multiSelect_.flags & MultiSelectFlags::NoRangeSelect) == 0u &&
-                multiSelect_.anchor >= 0 &&
-                static_cast<Span<bool>::size_type>(multiSelect_.anchor) < selected.size();
-        if (range)
-        {
-            const bool rangeValue =
-                    control ? selected[static_cast<Span<bool>::size_type>(multiSelect_.anchor)]
-                            : true;
-            if (!control)
-            {
-                for (Span<bool>::size_type i = 0u; i < selected.size(); ++i) selected[i] = false;
-            }
-            const int first = multiSelect_.anchor < index ? multiSelect_.anchor : index;
-            const int last = multiSelect_.anchor < index ? index : multiSelect_.anchor;
-            for (int i = first; i <= last; ++i)
-                selected[static_cast<Span<bool>::size_type>(i)] = rangeValue;
-            value = rangeValue;
-        }
-        else if (control && !single)
-        {
-            value = !before;
-            selected[static_cast<Span<bool>::size_type>(index)] = value;
-            multiSelect_.anchor = index;
-        }
-        else
-        {
-            for (Span<bool>::size_type i = 0u; i < selected.size(); ++i) selected[i] = false;
-            selected[static_cast<Span<bool>::size_type>(index)] = true;
-            value = true;
-            multiSelect_.anchor = index;
-        }
-        multiSelect_.lastToggled = value != before;
+        control = keyPressed_[enter] && keyControl_[enter];
+        shift = keyPressed_[enter] && keyShift_[enter];
     }
-    else if (multiSelect_.box && multiSelect_.boxOwner == selected.data() &&
-             static_cast<ct::Vector<uint8_t>::size_type>(index) < multiSelect_.boxBase.size())
+    else if (!clicked && focusedWidget_ == id && keyPressed_[space] && !item_.disabled)
+    {
+        act = true;
+        control = keyControl_[space];
+        shift = keyShift_[space];
+    }
+    else if (!clicked && navMovedTo_ == id && (state.flags & MultiSelectFlags::NoAutoSelect) == 0u)
+    {
+        act = !navMovedControl_ || navMovedShift_;
+        control = navMovedControl_;
+        shift = navMovedShift_;
+    }
+
+    if (act)
+    {
+        const bool own = state.anchorOwner == state.owner;
+        int anchor = own ? state.anchor : -1;
+        const bool anchorSelected =
+                state.byRequest || anchor < 0 || anchor >= state.count
+                        ? state.anchorSelected
+                        : state.selected[static_cast<Span<bool>::size_type>(anchor)];
+        const SelectAction action = selectAction(index, state.count, anchor, anchorSelected, before,
+                control, shift && (state.flags & MultiSelectFlags::NoRangeSelect) == 0u,
+                (state.flags & MultiSelectFlags::SingleSelect) != 0u);
+        if (!own || anchor != state.anchor || anchor == index) state.anchorSelected = action.value;
+        state.anchor = anchor;
+        state.anchorOwner = state.owner;
+        state.anchorFrame = frameNumber_;
+        if (action.clear) requestSelection(0, state.count - 1, false);
+        requestSelection(action.first, action.last, action.value);
+        value = action.value;
+    }
+    else if (state.box && state.boxOwner == state.owner && at < state.boxBase.size())
     {
         const Rect& row = item_.bounds;
-        const Rect& area = multiSelect_.boxRect;
+        const Rect& area = state.boxRect;
         const bool touched = row.x < area.right() && area.x < row.right() && row.y < area.bottom() &&
                              area.y < row.bottom();
-        value = touched ||
-                multiSelect_.boxBase[static_cast<ct::Vector<uint8_t>::size_type>(index)] != 0u;
-        selected[index] = value;
-        multiSelect_.lastToggled = value != before;
+        if (!state.byRequest) value = touched || state.boxBase[at] != 0u;
+        else if (touched && !before)
+        {
+            state.boxBase[at] = 1u;
+            value = true;
+        }
+        else if (!touched && state.boxBase[at] != 0u)
+        {
+            state.boxBase[at] = 0u;
+            value = false;
+        }
+        if (value != before) requestSelection(index, index, value, true);
     }
-    multiSelect_.lastSelected = value;
+    state.lastToggled = value != before;
+    state.lastSelected = value;
     return value;
 }
 
@@ -10164,6 +10366,21 @@ bool Context::listBox(StringView labelText, int& currentItem, Span<const StringV
     return changed;
 }
 
+bool Context::listBox(StringView labelText, Span<bool> selected, Span<const StringView> items,
+        float width, int visibleItems)
+{
+    const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
+    const int resolvedRows = visibleItems > 0 ? visibleItems : 1;
+    const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth,
+            theme_.widgetHeight * static_cast<float>(resolvedRows));
+    const bool changed = listBox(labelText, selected, items,
+            Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
+                    bounds.height));
+    advanceLayout(bounds);
+    if (changed) item_.edited = true;
+    return changed;
+}
+
 bool Context::comboBox(StringView labelText, int& currentItem, Span<const StringView> items,
         float width)
 {
@@ -11987,8 +12204,10 @@ bool Context::beginVirtualList(StringView idText, int itemCount, float itemHeigh
         layout_.cursor.y = child.content.y - scroll->offset;
     }
 
-    const int first = static_cast<int>(scroll->offset / itemHeight);
+    int first = static_cast<int>(scroll->offset / itemHeight);
     int last = static_cast<int>((scroll->offset + child.content.height) / itemHeight) + 1;
+    // The arrows need a row to go to above the first whole one.
+    if (navEnabled_ && first > 0 && static_cast<float>(first) * itemHeight >= scroll->offset) --first;
     firstVisible = first < itemCount ? first : itemCount;
     lastVisible = last < itemCount ? last : itemCount;
 
@@ -11998,6 +12217,7 @@ bool Context::beginVirtualList(StringView idText, int itemCount, float itemHeigh
     state.itemCount = itemCount;
     state.itemHeight = itemHeight;
     state.scrollOffset = scroll->offset;
+    state.first = firstVisible;
     virtualListStack_.push_back(state);
     return true;
 }
@@ -14715,6 +14935,7 @@ void Context::navScrollTo(const NavItem& item)
 
 void Context::navigate()
 {
+    navMovedTo_ = InvalidWidgetId;
     const int x = int(rightPressed_) - int(leftPressed_);
     const int y = int(downPressed_) - int(upPressed_);
     if ((x == 0 && y == 0) || navKeysUsed_ || menuWasOpenAtFrameStart_ ||
@@ -14763,6 +14984,8 @@ void Context::navigate()
     navVisible_ = true;
     if (!best) return;
     focusedWidget_ = best->id;
+    navMovedTo_ = best->id;
+    navigationModifiers(navMovedControl_, navMovedShift_);
     textInputWidget_ = InvalidWidgetId;
     navScrollTo(*best);
 }

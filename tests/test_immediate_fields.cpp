@@ -533,6 +533,277 @@ void test_box_select()
             "a click on nothing selects nothing");
 }
 
+// A long virtual list whose selection the application keeps: only requests come out.
+void test_selection_requests()
+{
+    using Select = ig::Context::MultiSelectFlags;
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    context.setKeyboardNavigation(true);
+    static bool picked[1000];
+    memset(picked, 0, sizeof(picked));
+    ig::Rect rows[1000];
+    int firstShown = 0;
+    int requests = 0;
+    unsigned flags = Select::BoxSelect;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 500.0f, 400.0f)))
+        {
+            int first = 0;
+            int last = 0;
+            if (c.beginVirtualList("rows", 1000, 20.0f, 200.0f, first, last))
+            {
+                firstShown = first;
+                c.beginMultiSelect("sel", 1000, flags);
+                for (int i = first; i < last; ++i)
+                {
+                    c.pushId(static_cast<uint64_t>(i));
+                    ig::Rect at = c.virtualListItemRect(i);
+                    at.width = 80.0f;
+                    c.selectable("row", picked[i], at);
+                    rows[i] = c.itemRect();
+                    c.popId();
+                }
+                c.endMultiSelect();
+                const ig::Span<const ig::Context::SelectionRequest> asked = c.multiSelectRequests();
+                requests = static_cast<int>(asked.size());
+                for (int r = 0; r < requests; ++r)
+                    for (int i = asked[r].first; i <= asked[r].last; ++i) picked[i] = asked[r].selected;
+                c.endVirtualList();
+            }
+        }
+        c.endWindow();
+    };
+    const auto count = [&]()
+    {
+        int n = 0;
+        for (int i = 0; i < 1000; ++i) n += picked[i] ? 1 : 0;
+        return n;
+    };
+    const auto click = [&](int row, bool control, bool shift)
+    {
+        const float x = rows[row].x + 5.0f;
+        const float y = rows[row].y + 10.0f;
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y, control, shift));
+        harness.frame(build);
+        context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x, y, control, shift));
+        harness.frame(build);
+    };
+    const auto key = [&](KeyCode code, bool control, bool shift)
+    {
+        context.pushEvent(ig::Event::keyDown(code, control, shift));
+        harness.frame(build);
+        context.pushEvent(ig::Event::keyUp(code));
+        harness.frame(build);
+        harness.frame(build);
+    };
+    harness.frame(build);
+    harness.frame(build);
+    click(2, false, false);
+    check(count() == 1 && picked[2] && requests == 2, "a click asks to clear and to select one");
+    harness.frame(build);
+    check(requests == 0, "nothing is asked when nothing happens");
+    click(5, false, true);
+    check(count() == 4 && picked[2] && picked[5], "shift asks for the range");
+    click(3, true, false);
+    check(count() == 3 && !picked[3], "control asks for one off");
+    click(5, true, true);
+    check(count() == 1 && picked[2], "control and shift copy the state of the first");
+
+    click(2, false, false);
+    key(KeyCode::Down, false, false);
+    check(count() == 1 && picked[3], "an arrow selects where it goes");
+    key(KeyCode::Down, false, true);
+    key(KeyCode::Down, false, true);
+    check(count() == 3 && picked[3] && picked[5], "with shift it extends");
+    key(KeyCode::Up, false, true);
+    check(count() == 2 && picked[4] && !picked[5], "and takes back");
+    key(KeyCode::Down, true, false);
+    check(count() == 2 && !picked[5], "with control it only moves");
+    key(KeyCode::Space, true, false);
+    check(count() == 3 && picked[5], "control and space toggle it");
+    key(KeyCode::Enter, false, false);
+    check(count() == 1 && picked[5], "enter selects it alone");
+    for (int i = 0; i < 30; ++i) key(KeyCode::Down, false, false);
+    check(count() == 1 && picked[35] && firstShown > 20, "the list follows the arrows down");
+    for (int i = 0; i < 33; ++i) key(KeyCode::Up, false, false);
+    check(count() == 1 && picked[2] && firstShown <= 2, "and up, past the first row shown");
+    flags = Select::BoxSelect | Select::NoAutoSelect;
+    key(KeyCode::Down, false, false);
+    check(count() == 1 && picked[2], "NoAutoSelect leaves the selection");
+    flags = Select::BoxSelect;
+    for (int i = 0; i < 5; ++i) key(KeyCode::Up, false, false);
+    check(count() == 1 && picked[0] && firstShown == 0, "back at the top");
+    key(KeyCode::A, true, false);
+    check(count() == 1000, "control A asks for all");
+
+    // The box, over empty space at the right of the rows
+    click(0, false, false);
+    const float top = rows[1].y + 5.0f;
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, 300.0f, top));
+    harness.frame(build);
+    context.pushEvent(ig::Event::pointerMove(30.0f, rows[3].y + 5.0f));
+    harness.frame(build);
+    harness.frame(build);
+    check(count() == 3 && picked[1] && picked[3], "the box asks for what it touches");
+    context.pushEvent(ig::Event::pointerMove(30.0f, rows[2].y + 5.0f));
+    harness.frame(build);
+    check(count() == 2 && !picked[3], "and gives back what it leaves");
+    context.pushEvent(ig::Event::pointerMove(30.0f, rows[0].y + 260.0f));
+    for (int i = 0; i < 20; ++i) harness.frame(build);
+    const int bottom = firstShown;
+    check(bottom > 3 && picked[1] && !picked[0] && count() > 12, "dragged past the edge it goes on");
+    bool whole = true;
+    for (int i = 1; i <= bottom; ++i) whole = whole && picked[i];
+    check(whole, "with no row left out");
+    context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, 30.0f, 300.0f));
+    harness.frame(build);
+    const int kept = count();
+    harness.frame(build);
+    check(count() == kept && requests == 0, "and stays when released");
+}
+
+// Two lists side by side: each keeps where its ranges start, and the keys are for one.
+void test_two_selections()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    bool a[4] = {};
+    bool b[4] = {};
+    ig::Rect rows[2][4];
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 500.0f, 400.0f)))
+            for (int list = 0; list < 2; ++list)
+            {
+                c.beginMultiSelect(ig::Span<bool>(list == 0 ? a : b));
+                for (int i = 0; i < 4; ++i)
+                {
+                    c.pushId(static_cast<uint64_t>(list * 10 + i));
+                    c.selectable("row", false, 80.0f);
+                    rows[list][i] = c.itemRect();
+                    c.popId();
+                }
+                c.endMultiSelect();
+            }
+        c.endWindow();
+    };
+    const auto click = [&](const ig::Rect& row, bool shift)
+    {
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, row.x + 5.0f, row.y + 5.0f, false, shift));
+        harness.frame(build);
+        context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, row.x + 5.0f, row.y + 5.0f, false, shift));
+        harness.frame(build);
+    };
+    harness.frame(build);
+    click(rows[0][0], false);
+    click(rows[0][2], true);
+    check(a[0] && a[1] && a[2] && !a[3], "a range works with another list in the window");
+    context.pushEvent(ig::Event::keyDown(KeyCode::A, true));
+    harness.frame(build);
+    check(a[3] && !b[0], "control A is for the list used last");
+}
+
+// The corner of the box stays on the content of a window that scrolls.
+void test_box_scrolls_with_window()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    static bool selected[60];
+    memset(selected, 0, sizeof(selected));
+    ig::Rect rows[60];
+    const auto build = [&](ig::Context& c)
+    {
+        ig::Context::WindowOptions options;
+        options.scroll = true;
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 400.0f, 200.0f), options))
+        {
+            c.beginMultiSelect(ig::Span<bool>(selected), ig::Context::MultiSelectFlags::BoxSelect);
+            for (int i = 0; i < 60; ++i)
+            {
+                c.pushId(static_cast<uint64_t>(i));
+                c.selectable("row", false, 80.0f);
+                rows[i] = c.itemRect();
+                c.popId();
+            }
+            c.endMultiSelect();
+        }
+        c.endWindow();
+    };
+    harness.frame(build);
+    harness.frame(build);
+    const float start = rows[1].y;
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, 200.0f, rows[1].y + 5.0f));
+    harness.frame(build);
+    context.pushEvent(ig::Event::pointerMove(30.0f, 300.0f));
+    for (int i = 0; i < 12; ++i) harness.frame(build);
+    check(rows[1].y < start - 100.0f, "the window scrolled under the box");
+    check(!selected[0] && selected[1] && selected[2] && selected[5], "and its first corner went along");
+}
+
+void test_multi_list_box()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    const ig::StringView names[] = { "a", "b", "c", "d", "e", "f", "g", "h" };
+    bool selected[8] = {};
+    ig::Rect box;
+    int changes = 0;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 500.0f, 400.0f)))
+        {
+            if (c.listBox("list", ig::Span<bool>(selected), ig::Span<const ig::StringView>(names), 120.0f, 4))
+                ++changes;
+            box = c.itemRect();
+        }
+        c.endWindow();
+    };
+    const auto count = [&]()
+    {
+        int n = 0;
+        for (bool value: selected) n += value ? 1 : 0;
+        return n;
+    };
+    const auto click = [&](int row, bool control, bool shift)
+    {
+        const float y = box.y + box.height * (static_cast<float>(row) + 0.5f) / 4.0f;
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, box.x + 5.0f, y, control, shift));
+        harness.frame(build);
+        context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, box.x + 5.0f, y, control, shift));
+        harness.frame(build);
+    };
+    const auto key = [&](KeyCode code, bool control, bool shift)
+    {
+        context.pushEvent(ig::Event::keyDown(code, control, shift));
+        harness.frame(build);
+    };
+    harness.frame(build);
+    click(1, false, false);
+    check(count() == 1 && selected[1] && changes == 1, "a click in the list box selects one");
+    click(1, false, false);
+    check(changes == 1, "the same click again changes nothing");
+    click(3, true, false);
+    check(count() == 2 && selected[1] && selected[3], "control adds");
+    click(1, false, true);
+    check(count() == 3 && selected[2], "shift selects the range");
+    key(KeyCode::Down, false, false);
+    check(count() == 1 && selected[2], "an arrow moves the selection");
+    key(KeyCode::End, false, true);
+    check(count() == 6 && selected[7], "shift and End reach the last");
+    key(KeyCode::Up, true, false);
+    check(count() == 6, "control and an arrow only move");
+    key(KeyCode::Space, true, false);
+    check(count() == 5 && !selected[6], "control and space take one out");
+    key(KeyCode::A, true, false);
+    check(count() == 8, "control A selects all");
+}
+
 void test_row_wide_selectable()
 {
     using Select = ig::Context::SelectableFlags;
@@ -626,6 +897,10 @@ int main()
     test_button_repeat();
     test_colour_row();
     test_box_select();
+    test_selection_requests();
+    test_two_selections();
+    test_box_scrolls_with_window();
+    test_multi_list_box();
     test_row_wide_selectable();
     test_statistics_and_draw_list();
     if (gFailures != 0)
