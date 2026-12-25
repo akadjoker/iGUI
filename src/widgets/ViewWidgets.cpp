@@ -49,7 +49,8 @@ Rect FloatWindow::titleBarRect() const
 
 Rect FloatWindow::contentRect() const
 {
-    return { floatX_, floatY_ + titleBarH_, floatW_, floatH_ - titleBarH_ };
+    const float top = titleBarHeight();
+    return { floatX_, floatY_ + top, floatW_, floatH_ - top };
 }
 
 Rect FloatWindow::closeButtonRect() const
@@ -78,6 +79,17 @@ Widget::Vec2f FloatWindow::sizeHint() const
 
 // ── Layout ───────────────────────────────────────────────────────────────────
 
+void FloatWindow::setDocked(bool docked)
+{
+    if (docked_ == docked) return;
+    docked_ = docked;
+    dragging_ = resizing_ = false;
+    hoveredBtn_ = 0;
+    if (docked) setMinimized(false);
+    layout();
+    markDirty();
+}
+
 void FloatWindow::layout()
 {
     float fh = minimized_ ? titleBarH_ : floatH_;
@@ -87,7 +99,7 @@ void FloatWindow::layout()
     {
         const float pad = 2.0f;
         content_->setRect(
-                { pad, titleBarH_ + pad, floatW_ - pad * 2.0f, floatH_ - titleBarH_ - pad * 2.0f });
+                { pad, titleBarHeight() + pad, floatW_ - pad * 2.0f, floatH_ - titleBarHeight() - pad * 2.0f });
         content_->layout();
     }
 }
@@ -99,6 +111,18 @@ void FloatWindow::paint(PaintContext& ctx)
     if (!visible_) return;
 
     const auto& t = Theme::instance();
+    if (docked_)
+    {
+        ctx.fill.SetColor(t.floatBg.r, t.floatBg.g, t.floatBg.b, t.floatBg.a);
+        ctx.fillRect(floatX_, floatY_, floatW_, floatH_);
+        if (content_)
+        {
+            ctx.pushClip(contentRect());
+            content_->paint(ctx);
+            ctx.popClip();
+        }
+        return;
+    }
     float fh = minimized_ ? titleBarH_ : floatH_;
 
     // ── Window background + rounded border ──────────────────────────────
@@ -198,6 +222,11 @@ void FloatWindow::paint(PaintContext& ctx)
 
 void FloatWindow::onMousePress(MouseEvent& e)
 {
+    if (docked_)
+    {
+        if (content_) content_->onMousePress(e);
+        return;
+    }
     if (e.button != 0) return;
 
     // Close button
@@ -280,6 +309,12 @@ void FloatWindow::onMouseMove(MouseEvent& e)
         layout();
         markDirty();
         e.consumed = true;
+        return;
+    }
+
+    if (docked_)
+    {
+        if (content_) content_->onMouseMove(e);
         return;
     }
 
