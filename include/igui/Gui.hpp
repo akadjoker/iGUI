@@ -1252,9 +1252,12 @@ public:
     // Slider vertical, o VSliderFloat/VSliderInt do ImGui: o valor cresce para
     // cima numa faixa estreita, ao contrário do fader, que é um controle de
     // mistura.
+    // There is no value field, so NoInput and AllowOutOfRange change nothing. The
+    // format writes the value at the top of the strip.
     bool vSliderFloat(StringView label, float& value, float minimum, float maximum,
-            const Rect& bounds);
-    bool vSliderInt(StringView label, int& value, int minimum, int maximum, const Rect& bounds);
+            const Rect& bounds, unsigned flags = SliderFlags::None, const char* format = nullptr);
+    bool vSliderInt(StringView label, int& value, int minimum, int maximum, const Rect& bounds,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     // Draggable divider. value is the local x/y coordinate inside bounds.
     bool splitter(StringView id, float& value, float minimum, float maximum, SplitterAxis axis,
             const Rect& bounds, float thickness = 5.0f);
@@ -1878,22 +1881,31 @@ public:
     // mantém tudo o que o de um componente já faz (arrasto, edição por teclado,
     // clamps, foco).
     bool sliderFloat2(StringView label, float& x, float& y, float minimum, float maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderFloat3(StringView label, float& x, float& y, float& z, float minimum, float maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderFloat4(StringView label, float& x, float& y, float& z, float& w, float minimum,
-            float maximum, float width = 0.0f);
-    bool sliderInt2(StringView label, int& x, int& y, int minimum, int maximum, float width = 0.0f);
+            float maximum, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
+    bool sliderInt2(StringView label, int& x, int& y, int minimum, int maximum, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt3(StringView label, int& x, int& y, int& z, int minimum, int maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt4(StringView label, int& x, int& y, int& z, int& w, int minimum, int maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt2(StringView label, int& x, int& y, int minimum, int maximum, int speed = 1,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt3(StringView label, int& x, int& y, int& z, int minimum, int maximum, int speed = 1,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt4(StringView label, int& x, int& y, int& z, int& w, int minimum, int maximum,
-            int speed = 1, float width = 0.0f);
+            int speed = 1, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool inputInt2(StringView label, int& x, int& y, float width = 0.0f,
             const char* format = nullptr);
     bool inputInt3(StringView label, int& x, int& y, int& z, float width = 0.0f,
@@ -1917,11 +1929,14 @@ public:
             int maximumRange, int speed = 1, float width = 0.0f, const char* format = nullptr,
             const char* formatMaximum = nullptr, unsigned flags = SliderFlags::None);
     bool dragFloat2(StringView label, float& x, float& y, float minimum, float maximum,
-            float speed = 0.01f, float width = 0.0f);
+            float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragFloat3(StringView label, float& x, float& y, float& z, float minimum, float maximum,
-            float speed = 0.01f, float width = 0.0f);
+            float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragFloat4(StringView label, float& x, float& y, float& z, float& w, float minimum,
-            float maximum, float speed = 0.01f, float width = 0.0f);
+            float maximum, float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool stepperInt(StringView label, int& value, int minimum, int maximum, float width = 0.0f);
     bool inputText(StringView label, String& value, float width = 0.0f,
             unsigned flags = InputTextFlags::None);
@@ -3840,7 +3855,7 @@ private:
             bool clampToRange = true, bool singlePrecision = false);
     // O trabalho dos dois vSlider: precision < 0 escreve o valor como inteiro.
     bool vSliderImpl(StringView label, float& value, float minimum, float maximum,
-            const Rect& bounds, int precision);
+            const Rect& bounds, int precision, unsigned flags, const char* format);
     WindowHandle topWindowAt(const Vec2& position) const;
     // O topWindowAt() do ponteiro, respondido uma vez por frame: por widget era
     // uma passagem por todas as janelas (o currentWindowReceivesPointer pergunta

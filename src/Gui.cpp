@@ -6370,7 +6370,7 @@ bool Context::sliderAngle(StringView labelText, float& radians, float degreesMin
 // fader é outra coisa (um controle de mistura com cap rígido); este é o slider
 // de sempre, só que de pé.
 bool Context::vSliderImpl(StringView labelText, float& value, float minimum, float maximum,
-        const Rect& bounds, int precision)
+        const Rect& bounds, int precision, unsigned flags, const char* format)
 {
     WindowState* window = currentWindow();
     if (!window) return false;
@@ -6385,15 +6385,26 @@ bool Context::vSliderImpl(StringView labelText, float& value, float minimum, flo
     const bool hovered = itemHovered(rect, clip, id);
     double dragged = static_cast<double>(value);
     const bool changed = sliderValue(rect, clip, id, dragged, static_cast<double>(minimum),
-            static_cast<double>(maximum), true, SliderFlags::None, false, true);
+            static_cast<double>(maximum), true, flags, false, true);
     value = static_cast<float>(dragged);
     // O item é a faixa: o texto do valor e o rótulo são desenho, não sub-itens.
     const ItemStatus trackStatus = item_;
-    const float normalized =
+    float normalized =
             minimum == maximum ? 0.0f : clamp((value - minimum) / (maximum - minimum), 0.0f, 1.0f);
+    if (sliderLogarithmic(minimum, maximum, flags))
+        normalized = clamp(static_cast<float>(sliderNormDouble(clamp(value, minimum, maximum),
+                                   minimum, maximum, true)),
+                0.0f, 1.0f);
 
-    char number[48];
-    if (precision < 0) snprintf(number, sizeof(number), "%.0f", static_cast<double>(value));
+    char number[64];
+    if (format)
+    {
+        const bool integer = precision < 0;
+        const double shown = static_cast<double>(value);
+        formatNumericValue(number, static_cast<int>(sizeof(number)),
+                integer ? floor(shown + 0.5) : shown, integer, format, integer ? 32 : 0, true);
+    }
+    else if (precision < 0) snprintf(number, sizeof(number), "%.0f", static_cast<double>(value));
     else
         snprintf(number, sizeof(number), "%.*f", precision, static_cast<double>(value));
     const StringView numberText(number);
@@ -6429,18 +6440,18 @@ bool Context::vSliderImpl(StringView labelText, float& value, float minimum, flo
 }
 
 bool Context::vSliderFloat(StringView labelText, float& value, float minimum, float maximum,
-        const Rect& bounds)
+        const Rect& bounds, unsigned flags, const char* format)
 {
-    return vSliderImpl(labelText, value, minimum, maximum, bounds, 3);
+    return vSliderImpl(labelText, value, minimum, maximum, bounds, 3, flags, format);
 }
 
 bool Context::vSliderInt(StringView labelText, int& value, int minimum, int maximum,
-        const Rect& bounds)
+        const Rect& bounds, unsigned flags, const char* format)
 {
     if (maximum <= minimum) return false;
     float temporary = static_cast<float>(value);
     const bool dragged = vSliderImpl(labelText, temporary, static_cast<float>(minimum),
-            static_cast<float>(maximum), bounds, -1);
+            static_cast<float>(maximum), bounds, -1, flags, format);
     if (!dragged) return false;
     const int rounded = temporary >= 0.0f ? static_cast<int>(temporary + 0.5f)
                                           : static_cast<int>(temporary - 0.5f);
@@ -10871,153 +10882,153 @@ float componentWidth(float total, float spacing, int components)
 } // namespace
 
 bool Context::sliderFloat2(StringView labelText, float& x, float& y, float minimum, float maximum,
-        float width)
+        float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 2);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderFloat("x", x, minimum, maximum, cell);
+    bool changed = sliderFloat("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderFloat("y", y, minimum, maximum, cell) || changed;
+    changed = sliderFloat("y", y, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::sliderFloat3(StringView labelText, float& x, float& y, float& z, float minimum,
-        float maximum, float width)
+        float maximum, float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 3);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderFloat("x", x, minimum, maximum, cell);
+    bool changed = sliderFloat("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderFloat("y", y, minimum, maximum, cell) || changed;
+    changed = sliderFloat("y", y, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderFloat("z", z, minimum, maximum, cell) || changed;
+    changed = sliderFloat("z", z, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::sliderFloat4(StringView labelText, float& x, float& y, float& z, float& w,
-        float minimum, float maximum, float width)
+        float minimum, float maximum, float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 4);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderFloat("x", x, minimum, maximum, cell);
+    bool changed = sliderFloat("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderFloat("y", y, minimum, maximum, cell) || changed;
+    changed = sliderFloat("y", y, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderFloat("z", z, minimum, maximum, cell) || changed;
+    changed = sliderFloat("z", z, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderFloat("w", w, minimum, maximum, cell) || changed;
+    changed = sliderFloat("w", w, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::sliderInt2(StringView labelText, int& x, int& y, int minimum, int maximum,
-        float width)
+        float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 2);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderInt("x", x, minimum, maximum, cell);
+    bool changed = sliderInt("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderInt("y", y, minimum, maximum, cell) || changed;
+    changed = sliderInt("y", y, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::sliderInt3(StringView labelText, int& x, int& y, int& z, int minimum, int maximum,
-        float width)
+        float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 3);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderInt("x", x, minimum, maximum, cell);
+    bool changed = sliderInt("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderInt("y", y, minimum, maximum, cell) || changed;
+    changed = sliderInt("y", y, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderInt("z", z, minimum, maximum, cell) || changed;
+    changed = sliderInt("z", z, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::sliderInt4(StringView labelText, int& x, int& y, int& z, int& w, int minimum,
-        int maximum, float width)
+        int maximum, float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 4);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = sliderInt("x", x, minimum, maximum, cell);
+    bool changed = sliderInt("x", x, minimum, maximum, cell, flags, format);
     sameLine();
-    changed = sliderInt("y", y, minimum, maximum, cell) || changed;
+    changed = sliderInt("y", y, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderInt("z", z, minimum, maximum, cell) || changed;
+    changed = sliderInt("z", z, minimum, maximum, cell, flags, format) || changed;
     sameLine();
-    changed = sliderInt("w", w, minimum, maximum, cell) || changed;
+    changed = sliderInt("w", w, minimum, maximum, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::dragInt2(StringView labelText, int& x, int& y, int minimum, int maximum, int speed,
-        float width)
+        float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 2);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragInt("x", x, minimum, maximum, speed, cell);
+    bool changed = dragInt("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragInt("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::dragInt3(StringView labelText, int& x, int& y, int& z, int minimum, int maximum,
-        int speed, float width)
+        int speed, float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 3);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragInt("x", x, minimum, maximum, speed, cell);
+    bool changed = dragInt("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragInt("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragInt("z", z, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("z", z, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::dragInt4(StringView labelText, int& x, int& y, int& z, int& w, int minimum,
-        int maximum, int speed, float width)
+        int maximum, int speed, float width, unsigned flags, const char* format)
 {
     const float cell =
             componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, 4);
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragInt("x", x, minimum, maximum, speed, cell);
+    bool changed = dragInt("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragInt("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragInt("z", z, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("z", z, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragInt("w", w, minimum, maximum, speed, cell) || changed;
+    changed = dragInt("w", w, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
@@ -11226,51 +11237,51 @@ bool Context::inputFloat4(StringView labelText, float& x, float& y, float& z, fl
 }
 
 bool Context::dragFloat2(StringView labelText, float& x, float& y, float minimum, float maximum,
-        float speed, float width)
+        float speed, float width, unsigned flags, const char* format)
 {
     const float total = width > 0.0f ? width : calcItemWidth();
     const float cell = (total - theme_.itemSpacing) * 0.5f;
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragFloat("x", x, minimum, maximum, speed, cell);
+    bool changed = dragFloat("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragFloat("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::dragFloat3(StringView labelText, float& x, float& y, float& z, float minimum,
-        float maximum, float speed, float width)
+        float maximum, float speed, float width, unsigned flags, const char* format)
 {
     const float total = width > 0.0f ? width : calcItemWidth();
     const float cell = (total - theme_.itemSpacing * 2.0f) / 3.0f;
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragFloat("x", x, minimum, maximum, speed, cell);
+    bool changed = dragFloat("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragFloat("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragFloat("z", z, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("z", z, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::dragFloat4(StringView labelText, float& x, float& y, float& z, float& w,
-        float minimum, float maximum, float speed, float width)
+        float minimum, float maximum, float speed, float width, unsigned flags, const char* format)
 {
     const float total = width > 0.0f ? width : calcItemWidth();
     const float cell = (total - theme_.itemSpacing * 3.0f) * 0.25f;
     if (cell <= 0.0f) return false;
     pushId(labelText);
-    bool changed = dragFloat("x", x, minimum, maximum, speed, cell);
+    bool changed = dragFloat("x", x, minimum, maximum, speed, cell, flags, format);
     sameLine();
-    changed = dragFloat("y", y, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("y", y, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragFloat("z", z, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("z", z, minimum, maximum, speed, cell, flags, format) || changed;
     sameLine();
-    changed = dragFloat("w", w, minimum, maximum, speed, cell) || changed;
+    changed = dragFloat("w", w, minimum, maximum, speed, cell, flags, format) || changed;
     popId();
     if (changed) item_.edited = true;
     return changed;
