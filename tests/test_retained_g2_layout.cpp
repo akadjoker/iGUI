@@ -154,6 +154,29 @@ void oddIds()
     check(dock->setPanelId("B", "other") && dock->panelId("B") == "other", "an id can be changed");
 }
 
+// A tab dragged along its own bar changes place and stays the current one
+void dockReorders()
+{
+    Harness h(800, 400);
+    DockPanel* dock = h.root()->createChild<DockPanel>();
+    for (const char* n: { "A", "A much wider tab", "C", "D" }) dock->addPanel<Label>(n, n);
+    h.relayout();
+    h.frames(2);
+    const Rect r = dock->absoluteRect();
+    h.moveTo(r.x + 12.0f, r.y + 12.0f);
+    h.down();
+    for (float x = 12.0f; x < 700.0f; x += 5.0f) h.moveTo(r.x + x, r.y + 12.0f);
+    h.moveTo(r.x + 215.0f, r.y + 12.0f);
+    const String held = dock->saveLayout();
+    h.frames(5);
+    h.moveTo(r.x + 215.0f, r.y + 13.0f);
+    check(dock->saveLayout() == held, "a tab held still stays where it is");
+    h.up();
+    check(held == "{A much wider tab,C,D,A/3}", "a tab is dragged to the end of its bar");
+    h.moveTo(r.x + 500.0f, r.y + 12.0f);
+    check(dock->saveLayout() == held, "and nothing moves after it is dropped");
+}
+
 // More tabs than the bar has room for: all of them are reached
 void dockManyTabs()
 {
@@ -273,6 +296,7 @@ int main()
     idsOutliveNames();
     oldLayoutsLoad();
     oddIds();
+    dockReorders();
     dockManyTabs();
     shutdown();
     printf("g2 layout: %d failures\n", failures());

@@ -91,6 +91,7 @@ struct DockNode
 //
 //  At runtime the user can:
 //     Click a tab to bring that panel to the front
+//     Drag a tab along its bar to change its place
 //     Drag a tab and drop it on another panel to merge or split
 //     Drag the splitter handles to resize panels
 // ─────────────────────────────────────────────────────────────────────────────
@@ -324,6 +325,7 @@ private:
     void measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx);
     void openTabList(DockNode* leaf);
     void showTabTip(const String& tip);
+    void reorderTab(int to, float x);
     int hitTabClose(DockNode* leaf, float ox, float oy, float sx, float sy) const;
     DockNode* hitSplitter(float sx, float sy) const;
     DockNode* hitSplitterImpl(DockNode* n, float ox, float oy, float sx, float sy) const;

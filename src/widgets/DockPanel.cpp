@@ -1580,6 +1580,7 @@ void DockPanel::onMouseMove(MouseEvent& e)
             {
                 dropValid_ = false;
                 dropNode_ = nullptr;
+                reorderTab(hitTab(target, abs.x, abs.y, e.x, e.y), e.x);
             }
             else
             {
@@ -1589,6 +1590,26 @@ void DockPanel::onMouseMove(MouseEvent& e)
         }
         markDirty();
     }
+}
+
+// The tab being dragged takes the place of tab `to` of its own bar, once the pointer is past the middle of it.
+void DockPanel::reorderTab(int to, float x)
+{
+    DockNode* leaf = drag_.srcNode;
+    const int from = drag_.srcIdx;
+    if (to < 0 || to == from || from < 0 || from >= static_cast<int>(leaf->tabs.size())) return;
+    float middle = tabsLeft(leaf, absoluteRect().x) + leaf->tabs[to].cachedWidth * 0.5f;
+    for (int i = 0; i < to; ++i) middle += leaf->tabs[i].cachedWidth + kTabGap;
+    if (to > from ? x < middle : x > middle) return;
+    const Widget* current = leaf->currentTab >= 0 && leaf->currentTab < static_cast<int>(leaf->tabs.size()) ? leaf->tabs[leaf->currentTab].content : nullptr;
+    const DockNode::Tab moved = leaf->tabs[from];
+    for (int i = from; i < to; ++i) leaf->tabs[i] = leaf->tabs[i + 1];
+    for (int i = from; i > to; --i) leaf->tabs[i] = leaf->tabs[i - 1];
+    leaf->tabs[to] = moved;
+    drag_.srcIdx = to;
+    for (int i = 0; i < static_cast<int>(leaf->tabs.size()); ++i)
+        if (leaf->tabs[i].content == current) leaf->currentTab = i;
+    markDirty();
 }
 
 void DockPanel::onMouseLeave()
