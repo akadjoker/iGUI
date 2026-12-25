@@ -1957,6 +1957,9 @@ public:
             float width = 0.0f);
     bool beginTable(StringView id, Span<float> columnWeights, const TableStyle& style,
             float width = 0.0f);
+    /// @brief How many tables can be open at once, each inside a cell of the one before; a
+    ///        deeper beginTable returns false.
+    static const int kMaxTableDepth = 4;
     bool tableNextColumn();
     // Header cell without sorting: the label on the panel color with a border.
     // It resizes with the grip like the sortable one when the table owns
@@ -2622,13 +2625,16 @@ private:
         // onde a barra de baixo cai quando a tabela não tem altura própria).
         float offsetX;
         float rowsHeight;
+        // Frame in which a table inside this one took the horizontal wheel.
+        uint64_t innerWheelFrame;
 
         TableScrollState()
                 : offsetY(0.0f),
                   contentHeight(0.0f),
                   frozenHeight(0.0f),
                   offsetX(0.0f),
-                  rowsHeight(0.0f)
+                  rowsHeight(0.0f),
+                  innerWheelFrame(0)
         {
         }
     };
@@ -2651,6 +2657,17 @@ private:
         // Indent carried between the cells of the IndentEnable columns.
         float indent;
         bool cellShown;
+        // What a table inside a cell takes from the one around it: the clip and the bottom of
+        // the scrolled rows, both only while the same popup or window is being filled.
+        Rect outerClip;
+        float outerBottom;
+        uint32_t container;
+        bool nested;
+        bool hasOuterBottom;
+        bool fillsCell;
+        // Set by a table inside one of the cells: the row has one, the pointer is over one.
+        bool rowHasTable;
+        bool innerHovered;
         // A coluna do cabeçalho sob o ponteiro (ver tableHoveredColumn).
         int headerHoveredColumn;
         // Rolagem da tabela (TableStyle::scrollY): contentY é onde a linha atual
@@ -2697,6 +2714,14 @@ private:
                   columnFlags(),
                   indent(0.0f),
                   cellShown(false),
+                  outerClip(),
+                  outerBottom(0.0f),
+                  container(0u),
+                  nested(false),
+                  hasOuterBottom(false),
+                  fillsCell(false),
+                  rowHasTable(false),
+                  innerHovered(false),
                   headerHoveredColumn(-1),
                   contentY(0.0f),
                   frozenHeight(0.0f),
@@ -2817,6 +2842,10 @@ private:
     void applyColumnVisibility(Span<const bool> visible, Span<const unsigned> flags);
     float tablePadding(float padding) const;
     int tableBodyColumn() const;
+    uint32_t tableContainer() const;
+    void drawTableColumnLines(float top, float bottom, const Rect& clip);
+    void drawTableRowRest(float rowHeight);
+    Rect tableRowStyleClip() const;
     // Onde está a lista de cada combo de conteúdo livre, em pixels do conteúdo. É
     // por id, como as listas: um combo fechado esquece onde estava (ver beginCombo).
     ct::HashMap<WidgetId, float> comboScrolls_;
@@ -3328,7 +3357,10 @@ private:
     float menuBarCursorX_;
     bool menuBarActive_;
     bool forceWindowBounds_;
-    TableState table_;
+    // table_ is the innermost open table, tables_[tableDepth_]; the ones around it wait below.
+    TableState tables_[kMaxTableDepth];
+    TableState* table_;
+    int tableDepth_;
     TableResizeState tableResize_;
     PropertyRowState propertyRow_;
     bool tableActive_;

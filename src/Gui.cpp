@@ -1284,7 +1284,9 @@ Context::Context(Backend& backend, TextProvider* textProvider)
           menuBarCursorX_(0.0f),
           menuBarActive_(false),
           forceWindowBounds_(false),
-          table_(),
+          tables_(),
+          table_(tables_),
+          tableDepth_(0),
           tableResize_(),
           propertyRow_(),
           tableActive_(false),
@@ -1537,6 +1539,8 @@ void Context::beginFrame(const FrameInfo& frame)
     activeDockSpace_ = InvalidWidgetId;
     tableActive_ = false;
     tableOrder_ = nullptr;
+    tableDepth_ = 0;
+    table_ = tables_;
     propertyRowActive_ = false;
     textFieldHadKeyboard_ = wantsTextInput_;
     wantsKeyboard_ = false;
@@ -10230,7 +10234,7 @@ bool Context::selectable(StringView labelText, bool selected, unsigned flags, fl
     bool clicked = false;
     if ((flags & SelectableFlags::SpanColumns) != 0u && tableActive_)
     {
-        const Rect row(table_.bounds.x, layout_.cursor.y, table_.bounds.width, theme_.widgetHeight);
+        const Rect row(table_->bounds.x, layout_.cursor.y, table_->bounds.width, theme_.widgetHeight);
         clicked = selectable(labelText, selected,
                 Rect(row.x - layout_.origin.x, row.y - layout_.origin.y, row.width, row.height));
         const ItemStatus status = item_;
@@ -12384,6 +12388,14 @@ void Context::TableState::reset()
     columnFlags.clear();
     indent = 0.0f;
     cellShown = false;
+    outerClip = Rect();
+    outerBottom = 0.0f;
+    container = 0u;
+    nested = false;
+    hasOuterBottom = false;
+    fillsCell = false;
+    rowHasTable = false;
+    innerHovered = false;
     headerHoveredColumn = -1;
     contentY = 0.0f;
     frozenHeight = 0.0f;
@@ -12404,23 +12416,74 @@ void Context::TableState::reset()
     row = 0;
 }
 
+uint32_t Context::tableContainer() const
+{
+    return (static_cast<uint32_t>(popupContentDepth_) << 8u) |
+           (static_cast<uint32_t>(popupContentIndex_ + 1) << 2u) | (comboContentOpen_ ? 2u : 0u) |
+           (tooltipOpen_ ? 1u : 0u);
+}
+
 bool Context::beginTable(StringView idText, int columns, float width)
 {
-    if (!currentWindow() || columns <= 0 || tableActive_ || propertyRowActive_) return false;
-    const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
+    if (!currentWindow() || columns <= 0 || propertyRowActive_) return false;
+    // Inside a table only a submitted cell can hold another one.
+    TableState* outer = tableActive_ ? table_ : nullptr;
+    if (outer && (tableDepth_ + 1 >= kMaxTableDepth || !outer->cellShown)) return false;
+    const uint32_t container = tableContainer();
+    const bool inCell = outer && outer->container == container;
+    float cellRight = 0.0f;
+    bool asked = false;
+    if (inCell)
+    {
+        cellRight = tableColumnX(outer->column) + tableColumnWidth(outer->column);
+        asked = layout_.nextItemWidth > 0.0f ||
+                (layout_.itemWidthDepth > 0 && layout_.itemWidthStack[layout_.itemWidthDepth - 1] > 0.0f);
+    }
+    float resolvedWidth = width;
+    // In a cell it is the column that is filled, even where a plain item would go further.
+    if (width <= 0.0f)
+        resolvedWidth = inCell && !asked ? cellRight - layout_.cursor.x : calcItemWidth();
     if (resolvedWidth <= 0.0f) return false;
-    table_.reset();
-    table_.parentLayout = layout_;
-    table_.bounds = Rect(layout_.cursor.x, layout_.cursor.y, resolvedWidth, 0.0f);
-    table_.contentWidth = resolvedWidth;
+
     const WidgetId parentId = idStack_.empty() ? InvalidWidgetId : idStack_.back();
-    table_.id = combineIds(parentId, combineIds(makeWidgetId(idText), 0x5441424c45ull));
-    table_.columns = columns;
-    table_.rowY = layout_.cursor.y;
+    WidgetId id = combineIds(parentId, combineIds(makeWidgetId(idText), 0x5441424c45ull));
+    Rect outerClip;
+    float outerBottom = 0.0f;
+    bool hasOuterBottom = false;
+    if (outer)
+    {
+        // Tables of the same name in two cells are two tables.
+        const uint64_t cell =
+                (static_cast<uint64_t>(outer->row + 1) << 16u) |
+                static_cast<uint64_t>(tableModelColumn(outer->column) + 1);
+        id = combineIds(id, cell);
+        if (inCell)
+        {
+            outerClip = contentClip();
+            hasOuterBottom = outer->scrollY || outer->hasOuterBottom;
+            outerBottom = outer->scrollY ? outer->bounds.y + outer->viewHeight - outer->barStripH
+                                         : outer->outerBottom;
+        }
+        table_ = &tables_[++tableDepth_];
+        tableOrder_ = nullptr;
+    }
+    table_->reset();
+    table_->container = container;
+    table_->nested = inCell;
+    table_->outerClip = outerClip;
+    table_->outerBottom = outerBottom;
+    table_->hasOuterBottom = hasOuterBottom;
+    table_->fillsCell = inCell && layout_.cursor.x + resolvedWidth >= cellRight - 0.5f;
+    table_->parentLayout = layout_;
+    table_->bounds = Rect(layout_.cursor.x, layout_.cursor.y, resolvedWidth, 0.0f);
+    table_->contentWidth = resolvedWidth;
+    table_->id = id;
+    table_->columns = columns;
+    table_->rowY = layout_.cursor.y;
     // A linha só começa na primeira célula: o ++ dela deixa-a em 0.
-    table_.row = -1;
+    table_->row = -1;
     tableActive_ = true;
-    idStack_.push_back(table_.id);
+    idStack_.push_back(table_->id);
     return true;
 }
 
@@ -12436,11 +12499,11 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights, flo
     if (totalWeight <= 0.0f || !beginTable(idText, static_cast<int>(columnWeights.size()), width))
         return false;
 
-    table_.columnWeights.clear();
-    table_.columnWeights.reserve(columnWeights.size());
+    table_->columnWeights.clear();
+    table_->columnWeights.reserve(columnWeights.size());
     for (Span<const float>::size_type i = 0u; i < columnWeights.size(); ++i)
-        table_.columnWeights.push_back(columnWeights[i]);
-    table_.totalColumnWeight = totalWeight;
+        table_->columnWeights.push_back(columnWeights[i]);
+    table_->totalColumnWeight = totalWeight;
     return true;
 }
 
@@ -12450,7 +12513,7 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights,
     if (columnVisible.size() != columnWeights.size()) return false;
     if (!beginTable(idText, columnWeights, width)) return false;
     applyColumnVisibility(columnVisible, Span<const unsigned>());
-    if (table_.totalColumnWeight <= 0.0f)
+    if (table_->totalColumnWeight <= 0.0f)
     {
         endTable();
         return false;
@@ -12464,7 +12527,7 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights,
     if (columnVisible.size() != columnWeights.size()) return false;
     if (!beginTable(idText, columnWeights, width)) return false;
     applyColumnVisibility(columnVisible, style.columnFlags);
-    if (table_.totalColumnWeight <= 0.0f)
+    if (table_->totalColumnWeight <= 0.0f)
     {
         endTable();
         return false;
@@ -12476,28 +12539,28 @@ bool Context::beginTable(StringView idText, Span<const float> columnWeights,
 // The columns have their weights; a NoHide column stays whatever visible says.
 void Context::applyColumnVisibility(Span<const bool> visible, Span<const unsigned> flags)
 {
-    table_.columnVisible.clear();
-    table_.columnVisible.reserve(visible.size());
-    table_.totalColumnWeight = 0.0f;
+    table_->columnVisible.clear();
+    table_->columnVisible.reserve(visible.size());
+    table_->totalColumnWeight = 0.0f;
     for (Span<const bool>::size_type i = 0u; i < visible.size(); ++i)
     {
         const bool shown = visible[i] ||
                            (i < flags.size() && (flags[i] & TableColumnFlags::NoHide) != 0u);
-        table_.columnVisible.push_back(shown ? 1u : 0u);
-        if (shown && i < table_.columnWeights.size())
-            table_.totalColumnWeight += table_.columnWeights[i];
+        table_->columnVisible.push_back(shown ? 1u : 0u);
+        if (shown && i < table_->columnWeights.size())
+            table_->totalColumnWeight += table_->columnWeights[i];
     }
 }
 
 bool Context::tableColumnVisibility(Span<bool> visible)
 {
-    if (!tableActive_ || table_.column >= 0 || table_.row >= 0 ||
-            visible.size() != static_cast<Span<bool>::size_type>(table_.columns))
+    if (!tableActive_ || table_->column >= 0 || table_->row >= 0 ||
+            visible.size() != static_cast<Span<bool>::size_type>(table_->columns))
         return false;
-    if (!tableDefaultsApplied_.find(table_.id))
+    if (!tableDefaultsApplied_.find(table_->id))
     {
         bool wanted = false;
-        for (int i = 0; i < table_.columns; ++i)
+        for (int i = 0; i < table_->columns; ++i)
         {
             const unsigned flags = tableColumnFlags(i);
             if ((flags & TableColumnFlags::DefaultHide) == 0u ||
@@ -12507,66 +12570,67 @@ bool Context::tableColumnVisibility(Span<bool> visible)
             wanted = true;
         }
         // Without flags there is nothing to remember, and a later call may still bring them.
-        if (wanted) tableDefaultsApplied_.put(table_.id, 1u);
+        if (wanted) tableDefaultsApplied_.put(table_->id, 1u);
     }
-    if (table_.columnWeights.empty())
-        table_.columnWeights.assign(static_cast<ct::Vector<float>::size_type>(table_.columns), 1.0f);
+    if (table_->columnWeights.empty())
+        table_->columnWeights.assign(static_cast<ct::Vector<float>::size_type>(table_->columns), 1.0f);
     applyColumnVisibility(Span<const bool>(visible.data(), visible.size()),
-            Span<const unsigned>(table_.columnFlags.data(), table_.columnFlags.size()));
-    if (table_.scrollX)
+            Span<const unsigned>(table_->columnFlags.data(), table_->columnFlags.size()));
+    if (table_->scrollX)
     {
-        table_.pinWidth = 0.0f;
-        for (int i = 0; i < table_.freezeCols; ++i) table_.pinWidth += tableColumnWidth(i);
+        table_->pinWidth = 0.0f;
+        for (int i = 0; i < table_->freezeCols; ++i) table_->pinWidth += tableColumnWidth(i);
     }
     return true;
 }
 
 unsigned Context::tableColumnFlags(int model) const
 {
-    if (model < 0 || static_cast<ct::Vector<unsigned>::size_type>(model) >= table_.columnFlags.size())
+    if (model < 0 || static_cast<ct::Vector<unsigned>::size_type>(model) >= table_->columnFlags.size())
         return TableColumnFlags::None;
-    return table_.columnFlags[static_cast<ct::Vector<unsigned>::size_type>(model)];
+    return table_->columnFlags[static_cast<ct::Vector<unsigned>::size_type>(model)];
 }
 
 float Context::tablePadding(float padding) const
 {
-    return table_.style.noPadding ? 0.0f : padding;
+    return table_->style.noPadding ? 0.0f : padding;
 }
 
 int Context::tableVisibleColumnCount() const
 {
-    if (table_.columnVisible.empty()) return table_.columns;
+    if (table_->columnVisible.empty()) return table_->columns;
     int count = 0;
-    for (ct::Vector<uint8_t>::size_type i = 0u; i < table_.columnVisible.size(); ++i)
-        if (table_.columnVisible[i] != 0u) ++count;
+    for (ct::Vector<uint8_t>::size_type i = 0u; i < table_->columnVisible.size(); ++i)
+        if (table_->columnVisible[i] != 0u) ++count;
     return count;
 }
 
 int Context::tableHoveredColumn() const
 {
-    if (table_.headerHoveredColumn < 0 && tableActive_ && table_.style.contextMenuInBody)
+    if (table_->headerHoveredColumn < 0 && tableActive_ && table_->style.contextMenuInBody &&
+            !table_->innerHovered)
         return tableModelColumn(tableBodyColumn());
-    return tableModelColumn(table_.headerHoveredColumn);
+    return tableModelColumn(table_->headerHoveredColumn);
 }
 
 // The display column under the pointer anywhere in the rows submitted so far.
 int Context::tableBodyColumn() const
 {
-    if (table_.column < 0) return -1;
-    float bottom = table_.bounds.y + table_.viewHeight - table_.barStripH;
-    if (!table_.scrollY)
+    if (table_->column < 0) return -1;
+    float bottom = table_->bounds.y + table_->viewHeight - table_->barStripH;
+    if (!table_->scrollY)
     {
         float rowHeight = tableMinimumRowHeight();
-        if (table_.rowHeight > rowHeight) rowHeight = table_.rowHeight;
+        if (table_->rowHeight > rowHeight) rowHeight = table_->rowHeight;
         if (layout_.hasLastItem)
         {
-            const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_.rowY;
+            const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_->rowY;
             if (itemHeight > rowHeight) rowHeight = itemHeight;
         }
-        bottom = table_.rowY + rowHeight;
+        bottom = table_->rowY + rowHeight;
     }
-    const Rect body(table_.bounds.x, table_.bounds.y, table_.bounds.width,
-            bottom > table_.bounds.y ? bottom - table_.bounds.y : 0.0f);
+    const Rect body(table_->bounds.x, table_->bounds.y, table_->bounds.width,
+            bottom > table_->bounds.y ? bottom - table_->bounds.y : 0.0f);
     if (!pointerOver(intersect(body, tableFrameClip()))) return -1;
     return tableColumnAtX(pointer_.position.x);
 }
@@ -12576,7 +12640,7 @@ bool Context::beginTable(StringView idText, Span<float> columnWeights, float wid
     if (columnWeights.empty()) return false;
     if (!beginTable(idText, Span<const float>(columnWeights.data(), columnWeights.size()), width))
         return false;
-    table_.resizableColumnWeights = columnWeights.data();
+    table_->resizableColumnWeights = columnWeights.data();
     return true;
 }
 
@@ -12605,82 +12669,82 @@ bool Context::beginTable(StringView idText, Span<float> columnWeights, const Tab
 
 void Context::configureTable(const TableStyle& style)
 {
-    table_.style = style;
-    table_.columnFlags.clear();
-    table_.columnFlags.reserve(style.columnFlags.size());
+    table_->style = style;
+    table_->columnFlags.clear();
+    table_->columnFlags.reserve(style.columnFlags.size());
     for (Span<const unsigned>::size_type i = 0u; i < style.columnFlags.size(); ++i)
-        table_.columnFlags.push_back(style.columnFlags[i]);
+        table_->columnFlags.push_back(style.columnFlags[i]);
     // The span belongs to the caller; only the copy is read from here on.
-    table_.style.columnFlags = Span<const unsigned>();
+    table_->style.columnFlags = Span<const unsigned>();
     // As larguras deste frame são as que as células pediram no anterior.
     if (style.sizingFixedFit)
     {
-        const ct::Vector<float>* stored = tableFitWidths_.find(table_.id);
-        table_.contentWidths.assign(static_cast<ct::Vector<float>::size_type>(table_.columns),
+        const ct::Vector<float>* stored = tableFitWidths_.find(table_->id);
+        table_->contentWidths.assign(static_cast<ct::Vector<float>::size_type>(table_->columns),
                 0.0f);
         if (stored)
         {
             for (ct::Vector<float>::size_type i = 0u;
-                    i < stored->size() && i < table_.contentWidths.size(); ++i)
-                table_.contentWidths[i] = (*stored)[i];
+                    i < stored->size() && i < table_->contentWidths.size(); ++i)
+                table_->contentWidths[i] = (*stored)[i];
         }
-        const ct::Vector<float>* user = tableUserWidths_.find(table_.id);
-        table_.userWidths.assign(static_cast<ct::Vector<float>::size_type>(table_.columns), 0.0f);
+        const ct::Vector<float>* user = tableUserWidths_.find(table_->id);
+        table_->userWidths.assign(static_cast<ct::Vector<float>::size_type>(table_->columns), 0.0f);
         if (user)
         {
             for (ct::Vector<float>::size_type i = 0u;
-                    i < user->size() && i < table_.userWidths.size(); ++i)
-                table_.userWidths[i] = (*user)[i];
+                    i < user->size() && i < table_->userWidths.size(); ++i)
+                table_->userWidths[i] = (*user)[i];
         }
     }
     else
-        table_.userWidths.clear();
+        table_->userWidths.clear();
     loadTableOrder(style);
     beginTableScroll(style);
 }
 
 void Context::beginTableScroll(const TableStyle& style)
 {
-    table_.scrollY = false;
-    table_.freezeRows = 0;
-    table_.viewHeight = 0.0f;
-    table_.offsetY = 0.0f;
-    table_.contentY = 0.0f;
-    table_.frozenHeight = 0.0f;
-    table_.scrollX = false;
-    table_.offsetX = 0.0f;
-    table_.pinWidth = 0.0f;
-    table_.barStripH = 0.0f;
-    table_.freezeCols = 0;
-    table_.contentWidth = table_.bounds.width;
+    table_->scrollY = false;
+    table_->freezeRows = 0;
+    table_->viewHeight = 0.0f;
+    table_->offsetY = 0.0f;
+    table_->contentY = 0.0f;
+    table_->frozenHeight = 0.0f;
+    table_->scrollX = false;
+    table_->offsetX = 0.0f;
+    table_->pinWidth = 0.0f;
+    table_->barStripH = 0.0f;
+    table_->freezeCols = 0;
+    table_->contentWidth = table_->bounds.width;
     const bool wantsY = style.scrollY && style.height > 0.0f;
-    const bool wantsX = style.scrollX && style.innerWidth > table_.bounds.width;
+    const bool wantsX = style.scrollX && style.innerWidth > table_->bounds.width;
     if (!wantsY && !wantsX) return;
-    TableScrollState* scroll = tableScrolls_.find(table_.id);
+    TableScrollState* scroll = tableScrolls_.find(table_->id);
     if (!scroll)
     {
-        tableScrolls_.put(table_.id, TableScrollState());
-        scroll = tableScrolls_.find(table_.id);
+        tableScrolls_.put(table_->id, TableScrollState());
+        scroll = tableScrolls_.find(table_->id);
         if (!scroll) return;
     }
 
     if (wantsX)
     {
-        table_.scrollX = true;
-        table_.contentWidth = style.innerWidth;
-        table_.freezeCols = style.freezeCols > 0 ? style.freezeCols : 0;
-        if (table_.freezeCols > table_.columns) table_.freezeCols = table_.columns;
-        for (int i = 0; i < table_.freezeCols; ++i) table_.pinWidth += tableColumnWidth(i);
+        table_->scrollX = true;
+        table_->contentWidth = style.innerWidth;
+        table_->freezeCols = style.freezeCols > 0 ? style.freezeCols : 0;
+        if (table_->freezeCols > table_->columns) table_->freezeCols = table_->columns;
+        for (int i = 0; i < table_->freezeCols; ++i) table_->pinWidth += tableColumnWidth(i);
     }
 
     float maximumScroll = 0.0f;
     if (wantsY)
     {
-        table_.scrollY = true;
-        table_.freezeRows = style.freezeRows >= 0 ? style.freezeRows : 1;
-        table_.viewHeight = style.height;
-        table_.bounds.height = style.height;
-        const float bottomBar = table_.scrollX ? theme_.scrollbarWidth * 0.65f : 0.0f;
+        table_->scrollY = true;
+        table_->freezeRows = style.freezeRows >= 0 ? style.freezeRows : 1;
+        table_->viewHeight = style.height;
+        table_->bounds.height = style.height;
+        const float bottomBar = table_->scrollX ? theme_.scrollbarWidth * 0.65f : 0.0f;
         const float scrolledHeight = style.height - scroll->frozenHeight - bottomBar;
         maximumScroll = scroll->contentHeight > scrolledHeight
                                 ? scroll->contentHeight - scrolledHeight
@@ -12690,14 +12754,14 @@ void Context::beginTableScroll(const TableStyle& style)
         const bool hasBar = maximumScroll > 0.0f;
         if (hasBar)
         {
-            table_.barStrip = barWidth + theme_.padding * 0.5f;
-            table_.bounds.width -= table_.barStrip;
-            if (!table_.scrollX) table_.contentWidth = table_.bounds.width;
+            table_->barStrip = barWidth + theme_.padding * 0.5f;
+            table_->bounds.width -= table_->barStrip;
+            if (!table_->scrollX) table_->contentWidth = table_->bounds.width;
         }
         if (hasBar)
         {
-            const float barX = table_.bounds.x + table_.bounds.width + theme_.padding * 0.5f;
-            const Rect bar(barX, table_.bounds.y + scroll->frozenHeight, barWidth,
+            const float barX = table_->bounds.x + table_->bounds.width + theme_.padding * 0.5f;
+            const Rect bar(barX, table_->bounds.y + scroll->frozenHeight, barWidth,
                     scrolledHeight > theme_.scrollbarMinThumb ? scrolledHeight
                                                               : theme_.scrollbarMinThumb);
             const float requestedThumb = bar.height * scrolledHeight / scroll->contentHeight;
@@ -12708,7 +12772,7 @@ void Context::beginTableScroll(const TableStyle& style)
             const float thumbY =
                     travel > 0.0f ? bar.y + travel * scroll->offsetY / maximumScroll : bar.y;
             const Rect thumb(bar.x, thumbY, bar.width, thumbHeight);
-            const WidgetId scrollbarId = combineIds(table_.id, 0x545343524f4c4cull);
+            const WidgetId scrollbarId = combineIds(table_->id, 0x545343524f4c4cull);
             const uint32_t left = buttonIndex(PointerButton::Left);
             const Rect barClip = intersect(bar, tableFrameClip());
             if (pointerPressedIn(barClip, left) && activeWidget_ == InvalidWidgetId)
@@ -12731,10 +12795,11 @@ void Context::beginTableScroll(const TableStyle& style)
                 drawList->addRectFilled(thumb, theme_.scrollbarThumb, barClip);
             }
         }
-        const Rect region(table_.bounds.x, table_.bounds.y,
-                table_.bounds.width + (hasBar ? barWidth + theme_.padding * 0.5f : 0.0f),
+        const Rect region(table_->bounds.x, table_->bounds.y,
+                table_->bounds.width + (hasBar ? barWidth + theme_.padding * 0.5f : 0.0f),
                 style.height);
-        const bool wheelMine = ownWheelArea(combineIds(table_.id, 0x54574845454cull), region,
+        const bool wheelMine = ownWheelArea(combineIds(table_->id, 0x54574845454cull),
+                table_->nested ? intersect(region, tableFrameClip()) : region,
                 static_cast<uint32_t>(childStack_.size()), maximumScroll > 0.0f);
         if (maximumScroll > 0.0f && wheelMine && pointer_.wheelY != 0.0f &&
                 pointerOver(intersect(region, contentClip())))
@@ -12744,30 +12809,30 @@ void Context::beginTableScroll(const TableStyle& style)
             if (scroll->offsetY > maximumScroll) scroll->offsetY = maximumScroll;
             pointer_.wheelY = 0.0f;
         }
-        table_.offsetY = scroll->offsetY;
-        if (table_.freezeRows == 0) table_.rowY = table_.bounds.y - table_.offsetY;
+        table_->offsetY = scroll->offsetY;
+        if (table_->freezeRows == 0) table_->rowY = table_->bounds.y - table_->offsetY;
     }
 
     scroll->offsetX = clamp(scroll->offsetX, 0.0f, tableMaximumOffsetX());
-    if (table_.scrollX && tableMaximumOffsetX() > 0.0f)
+    if (table_->scrollX && tableMaximumOffsetX() > 0.0f)
     {
         const float barHeight = theme_.scrollbarWidth * 0.65f;
-        const float barY = table_.viewHeight > 0.0f
-                                   ? table_.bounds.y + table_.viewHeight - barHeight
-                                   : table_.bounds.y + scroll->rowsHeight;
-        table_.barStripH = barHeight;
-        const Rect bar(table_.bounds.x, barY, table_.bounds.width, barHeight);
+        const float barY = table_->viewHeight > 0.0f
+                                   ? table_->bounds.y + table_->viewHeight - barHeight
+                                   : table_->bounds.y + scroll->rowsHeight;
+        table_->barStripH = barHeight;
+        const Rect bar(table_->bounds.x, barY, table_->bounds.width, barHeight);
         const float maximum = tableMaximumOffsetX();
-        const float visibleWidth = table_.bounds.width - table_.pinWidth;
-        const float requestedThumb = visibleWidth * (visibleWidth / table_.contentWidth);
+        const float visibleWidth = table_->bounds.width - table_->pinWidth;
+        const float requestedThumb = visibleWidth * (visibleWidth / table_->contentWidth);
         const float thumbWidth = requestedThumb > theme_.scrollbarMinThumb
                                          ? requestedThumb
                                          : theme_.scrollbarMinThumb;
-        const float travel = bar.width - table_.pinWidth - thumbWidth;
-        const float thumbX = bar.x + table_.pinWidth +
+        const float travel = bar.width - table_->pinWidth - thumbWidth;
+        const float thumbX = bar.x + table_->pinWidth +
                              (travel > 0.0f ? travel * (scroll->offsetX / maximum) : 0.0f);
         const Rect thumb(thumbX, bar.y, thumbWidth, bar.height);
-        const WidgetId scrollbarId = combineIds(table_.id, 0x545343524f4c4c58ull);
+        const WidgetId scrollbarId = combineIds(table_->id, 0x545343524f4c4c58ull);
         const uint32_t left = buttonIndex(PointerButton::Left);
         const Rect barClip = intersect(bar, tableFrameClip());
         if (pointerPressedIn(barClip, left) && activeWidget_ == InvalidWidgetId)
@@ -12777,7 +12842,7 @@ void Context::beginTableScroll(const TableStyle& style)
             if (pointer_.down[left] && travel > 0.0f)
             {
                 const float normalized =
-                        clamp((pointer_.position.x - bar.x - table_.pinWidth - thumb.width * 0.5f) /
+                        clamp((pointer_.position.x - bar.x - table_->pinWidth - thumb.width * 0.5f) /
                                         travel,
                                 0.0f, 1.0f);
                 scroll->offsetX = normalized * maximum;
@@ -12790,9 +12855,24 @@ void Context::beginTableScroll(const TableStyle& style)
             drawList->addRectFilled(bar, theme_.inputBg, barClip);
             drawList->addRectFilled(thumb, theme_.scrollbarThumb, barClip);
         }
-        const Rect xRegion(table_.bounds.x, table_.bounds.y, table_.bounds.width,
-                table_.viewHeight > 0.0f ? table_.viewHeight : scroll->rowsHeight);
-        if (pointer_.wheelX != 0.0f && xRegion.height > 0.0f && pointerOver(xRegion))
+        const Rect xRegion(table_->bounds.x, table_->bounds.y, table_->bounds.width,
+                table_->viewHeight > 0.0f ? table_->viewHeight : scroll->rowsHeight);
+        const Rect xVisible =
+                table_->nested ? intersect(xRegion, tableFrameClip()) : xRegion;
+        // A table inside a cell goes first: the ones around it run before it, so they are
+        // told for the next frame.
+        const bool xHovered = xRegion.height > 0.0f && pointerOver(xVisible);
+        if (xHovered)
+        {
+            for (int i = 0; i < tableDepth_; ++i)
+                if (TableScrollState* around = tableScrolls_.find(tables_[i].id))
+                    around->innerWheelFrame = frameNumber_;
+            // Another table may have been added to the map above.
+            scroll = tableScrolls_.find(table_->id);
+        }
+        const bool innerWheel =
+                scroll->innerWheelFrame != 0u && scroll->innerWheelFrame + 1u >= frameNumber_;
+        if (pointer_.wheelX != 0.0f && xHovered && !innerWheel)
         {
             scroll->offsetX -= pointer_.wheelX * theme_.widgetHeight;
             if (scroll->offsetX < 0.0f) scroll->offsetX = 0.0f;
@@ -12800,24 +12880,24 @@ void Context::beginTableScroll(const TableStyle& style)
             pointer_.wheelX = 0.0f;
         }
     }
-    table_.offsetX = scroll->offsetX;
+    table_->offsetX = scroll->offsetX;
 }
 
 Rect Context::tableRowClip() const
 {
     const Rect screen = popupClipRect();
-    const float top = table_.row < table_.freezeRows ? table_.bounds.y
-                                                     : table_.bounds.y + table_.frozenHeight;
-    const float bottom = table_.scrollY ? table_.bounds.y + table_.viewHeight - table_.barStripH
+    const float top = table_->row < table_->freezeRows ? table_->bounds.y
+                                                     : table_->bounds.y + table_->frozenHeight;
+    const float bottom = table_->scrollY ? table_->bounds.y + table_->viewHeight - table_->barStripH
                                         : screen.y + screen.height;
-    float left = table_.bounds.x;
-    float right = table_.bounds.x + table_.bounds.width + table_.barStrip;
-    if (table_.scrollX && table_.freezeCols > 0 && table_.column >= 0 &&
-            (tableColumnFlags(tableModelColumn(table_.column)) & TableColumnFlags::NoClip) == 0u)
+    float left = table_->bounds.x;
+    float right = table_->bounds.x + table_->bounds.width + table_->barStrip;
+    if (table_->scrollX && table_->freezeCols > 0 && table_->column >= 0 &&
+            (tableColumnFlags(tableModelColumn(table_->column)) & TableColumnFlags::NoClip) == 0u)
     {
-        if (table_.column < table_.freezeCols) right = table_.bounds.x + table_.pinWidth;
+        if (table_->column < table_->freezeCols) right = table_->bounds.x + table_->pinWidth;
         else
-            left = table_.bounds.x + table_.pinWidth;
+            left = table_->bounds.x + table_->pinWidth;
     }
     return Rect(left, top, right > left ? right - left : 0.0f, bottom > top ? bottom - top : 0.0f);
 }
@@ -12825,15 +12905,15 @@ Rect Context::tableRowClip() const
 void Context::loadTableOrder(const TableStyle& style)
 {
     tableOrder_ = nullptr;
-    if (!style.reorderable || table_.columns > TableOrderState::kMaxColumns) return;
-    tableOrder_ = tableOrders_.find(table_.id);
-    if (!tableOrder_ || tableOrder_->count != table_.columns)
+    if (!style.reorderable || table_->columns > TableOrderState::kMaxColumns) return;
+    tableOrder_ = tableOrders_.find(table_->id);
+    if (!tableOrder_ || tableOrder_->count != table_->columns)
     {
-        tableOrders_.put(table_.id, TableOrderState());
-        tableOrder_ = tableOrders_.find(table_.id);
+        tableOrders_.put(table_->id, TableOrderState());
+        tableOrder_ = tableOrders_.find(table_->id);
         if (!tableOrder_) return;
-        tableOrder_->count = table_.columns;
-        for (int column = 0; column < table_.columns; ++column) tableOrder_->order[column] = column;
+        tableOrder_->count = table_->columns;
+        for (int column = 0; column < table_->columns; ++column) tableOrder_->order[column] = column;
     }
     if (tableOrder_->reordering && tableOrder_->reorderFrame + 1u < frameNumber_)
     {
@@ -12853,13 +12933,13 @@ int Context::tableModelColumn(int display) const
 
 int Context::tableColumnIndex() const
 {
-    return tableModelColumn(table_.column);
+    return tableModelColumn(table_->column);
 }
 
 int Context::tableColumnAtX(float x) const
 {
-    if (x < table_.bounds.x) return -1;
-    for (int display = 0; display < table_.columns; ++display)
+    if (x < table_->bounds.x) return -1;
+    for (int display = 0; display < table_->columns; ++display)
     {
         const float columnX = tableColumnX(display);
         if (x < columnX + tableColumnWidth(display)) return display;
@@ -12869,14 +12949,14 @@ int Context::tableColumnAtX(float x) const
 
 float Context::tableMaximumOffsetX() const
 {
-    if (!table_.scrollX) return 0.0f;
-    const float visible = table_.bounds.width;
-    return table_.contentWidth > visible ? table_.contentWidth - visible : 0.0f;
+    if (!table_->scrollX) return 0.0f;
+    const float visible = table_->bounds.width;
+    return table_->contentWidth > visible ? table_->contentWidth - visible : 0.0f;
 }
 
 float Context::tableNaturalColumnX(int column) const
 {
-    float x = table_.bounds.x;
+    float x = table_->bounds.x;
     for (int index = 0; index < column; ++index) x += tableColumnWidth(index);
     return x;
 }
@@ -12884,83 +12964,85 @@ float Context::tableNaturalColumnX(int column) const
 float Context::tableColumnX(int column) const
 {
     const float natural = tableNaturalColumnX(column);
-    if (!table_.scrollX || column < table_.freezeCols) return natural;
-    return natural - table_.offsetX;
+    if (!table_->scrollX || column < table_->freezeCols) return natural;
+    return natural - table_->offsetX;
 }
 
 float Context::tableColumnWidth(int display) const
 {
-    if (display < 0 || display >= table_.columns || table_.columns <= 0) return 0.0f;
+    if (display < 0 || display >= table_->columns || table_->columns <= 0) return 0.0f;
     // A largura é a da coluna do modelo, que anda com os dados quando a ordem muda.
     const int column = tableModelColumn(display);
-    if (!table_.columnVisible.empty() &&
-            static_cast<ct::Vector<uint8_t>::size_type>(column) < table_.columnVisible.size() &&
-            table_.columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(column)] == 0u)
+    if (!table_->columnVisible.empty() &&
+            static_cast<ct::Vector<uint8_t>::size_type>(column) < table_->columnVisible.size() &&
+            table_->columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(column)] == 0u)
         return 0.0f;
-    if (table_.style.sizingFixedFit &&
-            static_cast<ct::Vector<float>::size_type>(column) < table_.userWidths.size() &&
-            table_.userWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
-        return table_.userWidths[static_cast<ct::Vector<float>::size_type>(column)];
-    if (table_.style.sizingFixedFit &&
-            static_cast<ct::Vector<float>::size_type>(column) < table_.contentWidths.size() &&
-            table_.contentWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
-        return table_.contentWidths[static_cast<ct::Vector<float>::size_type>(column)];
-    if (table_.columnWeights.empty() || table_.totalColumnWeight <= 0.0f)
-        return table_.contentWidth / static_cast<float>(table_.columns);
-    if (display + 1 == table_.columns)
-        return table_.bounds.x + table_.contentWidth - tableNaturalColumnX(display);
-    return table_.contentWidth *
-           table_.columnWeights[static_cast<ct::Vector<float>::size_type>(column)] /
-           table_.totalColumnWeight;
+    if (table_->style.sizingFixedFit &&
+            static_cast<ct::Vector<float>::size_type>(column) < table_->userWidths.size() &&
+            table_->userWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
+        return table_->userWidths[static_cast<ct::Vector<float>::size_type>(column)];
+    if (table_->style.sizingFixedFit &&
+            static_cast<ct::Vector<float>::size_type>(column) < table_->contentWidths.size() &&
+            table_->contentWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
+        return table_->contentWidths[static_cast<ct::Vector<float>::size_type>(column)];
+    if (table_->columnWeights.empty() || table_->totalColumnWeight <= 0.0f)
+        return table_->contentWidth / static_cast<float>(table_->columns);
+    if (display + 1 == table_->columns)
+        return table_->bounds.x + table_->contentWidth - tableNaturalColumnX(display);
+    return table_->contentWidth *
+           table_->columnWeights[static_cast<ct::Vector<float>::size_type>(column)] /
+           table_->totalColumnWeight;
 }
 
 bool Context::tableNextColumn()
 {
     if (!tableActive_) return false;
-    if (table_.column >= 0 && layout_.hasLastItem)
+    if (table_->column >= 0 && layout_.hasLastItem)
     {
-        const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_.rowY;
-        if (itemHeight > table_.rowHeight) table_.rowHeight = itemHeight;
+        const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_->rowY;
+        if (itemHeight > table_->rowHeight) table_->rowHeight = itemHeight;
         measureTableCellWidth();
     }
-    if (table_.cellShown &&
-            (tableColumnFlags(tableModelColumn(table_.column)) & TableColumnFlags::IndentEnable) != 0u)
-        table_.indent = layout_.origin.x - layout_.baseOriginX;
-    table_.cellShown = false;
-    if (table_.column + 1 >= table_.columns)
+    if (table_->cellShown &&
+            (tableColumnFlags(tableModelColumn(table_->column)) & TableColumnFlags::IndentEnable) != 0u)
+        table_->indent = layout_.origin.x - layout_.baseOriginX;
+    table_->cellShown = false;
+    if (table_->column + 1 >= table_->columns)
     {
         const float minimum = tableMinimumRowHeight();
-        const float rowHeight = table_.rowHeight > minimum ? table_.rowHeight : minimum;
+        const float rowHeight = table_->rowHeight > minimum ? table_->rowHeight : minimum;
         const float step = rowHeight + tableRowSpacing();
-        if (table_.row < table_.freezeRows) table_.frozenHeight += step;
-        table_.contentY += step;
-        const bool nextFrozen = table_.row + 1 < table_.freezeRows;
-        table_.rowY = table_.bounds.y + table_.contentY - (nextFrozen ? 0.0f : table_.offsetY);
-        table_.column = 0;
-        table_.rowHeight = 0.0f;
+        drawTableRowRest(rowHeight);
+        if (table_->row < table_->freezeRows) table_->frozenHeight += step;
+        table_->contentY += step;
+        const bool nextFrozen = table_->row + 1 < table_->freezeRows;
+        table_->rowY = table_->bounds.y + table_->contentY - (nextFrozen ? 0.0f : table_->offsetY);
+        table_->column = 0;
+        table_->rowHeight = 0.0f;
     }
     else
     {
-        ++table_.column;
+        ++table_->column;
     }
-    if (table_.column == 0)
+    if (table_->column == 0)
     {
-        ++table_.row;
+        ++table_->row;
+        table_->rowHasTable = false;
         drawTableRowStyle();
     }
-    const int model = tableModelColumn(table_.column);
-    if (!table_.columnVisible.empty() &&
-            static_cast<ct::Vector<uint8_t>::size_type>(model) < table_.columnVisible.size() &&
-            table_.columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(model)] == 0u)
+    const int model = tableModelColumn(table_->column);
+    if (!table_->columnVisible.empty() &&
+            static_cast<ct::Vector<uint8_t>::size_type>(model) < table_->columnVisible.size() &&
+            table_->columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(model)] == 0u)
         return false;
-    const float cellX = tableColumnX(table_.column);
+    const float cellX = tableColumnX(table_->column);
     const float indent = (tableColumnFlags(model) & TableColumnFlags::IndentEnable) != 0u
-                                 ? table_.indent
+                                 ? table_->indent
                                  : 0.0f;
-    table_.cellShown = true;
+    table_->cellShown = true;
     layout_.origin.x = cellX + indent;
     layout_.baseOriginX = cellX;
-    layout_.cursor = Vec2(cellX + indent, table_.rowY);
+    layout_.cursor = Vec2(cellX + indent, table_->rowY);
     layout_.lastItem = Rect();
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
@@ -12970,66 +13052,92 @@ bool Context::tableNextColumn()
 
 void Context::measureTableCellWidth()
 {
-    if (!table_.style.sizingFixedFit || table_.column < 0 || table_.column >= table_.columns)
+    if (!table_->style.sizingFixedFit || table_->column < 0 || table_->column >= table_->columns)
         return;
     if (!layout_.hasExtent) return;
     const float content = layout_.fitRight - layout_.baseOriginX;
     if (content <= 0.0f) return;
     const float width = content + tablePadding(theme_.windowPadding * 2.0f);
-    const int model = tableModelColumn(table_.column);
+    const int model = tableModelColumn(table_->column);
     if (model < 0 ||
-            static_cast<ct::Vector<float>::size_type>(model) >= table_.contentWidths.size())
+            static_cast<ct::Vector<float>::size_type>(model) >= table_->contentWidths.size())
         return;
-    if (width > table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
-        table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)] = width;
+    if (width > table_->contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
+        table_->contentWidths[static_cast<ct::Vector<float>::size_type>(model)] = width;
 }
 
 float Context::tableMinimumRowHeight() const
 {
-    return table_.style.rowHeight > 0.0f ? table_.style.rowHeight : theme_.widgetHeight;
+    return table_->style.rowHeight > 0.0f ? table_->style.rowHeight : theme_.widgetHeight;
 }
 
 float Context::tableRowSpacing() const
 {
-    return table_.style.rowSpacing >= 0.0f ? table_.style.rowSpacing : theme_.itemSpacing;
+    return table_->style.rowSpacing >= 0.0f ? table_->style.rowSpacing : theme_.itemSpacing;
+}
+
+// Where the background and the lines of the current row may be drawn.
+Rect Context::tableRowStyleClip() const
+{
+    Rect clip = tableFrameClip();
+    if (table_->scrollY || table_->scrollX)
+    {
+        const Rect rows = tableRowClip();
+        clip = intersect(clip,
+                Rect(table_->bounds.x, rows.y, table_->bounds.width + table_->barStrip, rows.height));
+    }
+    return clip;
 }
 
 void Context::drawTableRowStyle()
 {
-    if (!table_.style.alternateRows && !table_.style.borders) return;
+    if (!table_->style.alternateRows && !table_->style.borders) return;
     DrawList* drawList = currentDrawList();
     if (!drawList) return;
-    Rect clip = tableFrameClip();
-    if (table_.scrollY || table_.scrollX)
-    {
-        const Rect rows = tableRowClip();
-        clip = intersect(clip,
-                Rect(table_.bounds.x, rows.y, table_.bounds.width + table_.barStrip, rows.height));
-    }
-    const float top = table_.rowY - tableRowSpacing() * 0.5f;
+    const Rect clip = tableRowStyleClip();
+    const float top = table_->rowY - tableRowSpacing() * 0.5f;
     const float height = tableMinimumRowHeight() + tableRowSpacing();
-    if (table_.style.alternateRows && (table_.row & 1) != 0)
-        drawList->addRectFilled(Rect(table_.bounds.x, top, table_.bounds.width, height),
+    if (table_->style.alternateRows && (table_->row & 1) != 0)
+        drawList->addRectFilled(Rect(table_->bounds.x, top, table_->bounds.width, height),
                 Color(theme_.textColor.r, theme_.textColor.g, theme_.textColor.b, 14u), clip);
-    if (!table_.style.borders) return;
-    const float left = table_.bounds.x;
-    const float right = table_.bounds.x + table_.bounds.width;
+    if (!table_->style.borders) return;
+    const float left = table_->bounds.x;
+    const float right = table_->bounds.x + table_->bounds.width;
     drawList->addLine(Vec2(left, top), Vec2(right, top), theme_.borderColor, clip, 1.0f);
-    const bool pinned = table_.scrollX && table_.freezeCols > 0;
-    const float pinRight = table_.bounds.x + table_.pinWidth;
+    drawTableColumnLines(top, top + height, clip);
+}
+
+void Context::drawTableColumnLines(float top, float bottom, const Rect& clip)
+{
+    DrawList* drawList = currentDrawList();
+    if (!drawList) return;
+    const float left = table_->bounds.x;
+    const float right = table_->bounds.x + table_->bounds.width;
+    const bool pinned = table_->scrollX && table_->freezeCols > 0;
+    const float pinRight = table_->bounds.x + table_->pinWidth;
     const Rect frozenClip = intersect(clip,
             Rect(left, clip.y, pinRight > left ? pinRight - left : 0.0f, clip.height));
-    const float scrolledWidth = right + table_.barStrip - pinRight;
+    const float scrolledWidth = right + table_->barStrip - pinRight;
     const Rect scrolledClip = intersect(clip,
             Rect(pinRight, clip.y, scrolledWidth > 0.0f ? scrolledWidth : 0.0f, clip.height));
-    for (int column = 0; column <= table_.columns; ++column)
+    for (int column = 0; column <= table_->columns; ++column)
     {
-        const float x = column == table_.columns ? right : tableColumnX(column);
+        const float x = column == table_->columns ? right : tableColumnX(column);
         Rect lineClip = clip;
-        if (pinned && column < table_.columns)
-            lineClip = column < table_.freezeCols ? frozenClip : scrolledClip;
-        drawList->addLine(Vec2(x, top), Vec2(x, top + height), theme_.borderColor, lineClip, 1.0f);
+        if (pinned && column < table_->columns)
+            lineClip = column < table_->freezeCols ? frozenClip : scrolledClip;
+        drawList->addLine(Vec2(x, top), Vec2(x, bottom), theme_.borderColor, lineClip, 1.0f);
     }
+}
+
+// A row that holds a table is taller than the lines drawn when it started.
+void Context::drawTableRowRest(float rowHeight)
+{
+    if (!table_->style.borders || !table_->rowHasTable) return;
+    const float minimum = tableMinimumRowHeight();
+    if (rowHeight <= minimum) return;
+    const float from = table_->rowY + minimum + tableRowSpacing() * 0.5f;
+    drawTableColumnLines(from, from + rowHeight - minimum, tableRowStyleClip());
 }
 
 bool Context::tableHeader(StringView labelText, int& sortColumn, bool& sortAscending)
@@ -13044,37 +13152,37 @@ void Context::tableHeader(StringView labelText)
 
 bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortAscending)
 {
-    if (!tableActive_ || table_.column < 0 || table_.column >= table_.columns) return false;
+    if (!tableActive_ || table_->column < 0 || table_->column >= table_->columns) return false;
     DrawList* drawList = currentDrawList();
     if (!drawList) return false;
 
     const StringView text = visibleLabel(labelText);
-    if (table_.style.sizingFixedFit)
+    if (table_->style.sizingFixedFit)
     {
         const TextMetrics headerMetrics = measureText(theme_.font, text, theme_.fontSize);
-        const int model = tableModelColumn(table_.column);
+        const int model = tableModelColumn(table_->column);
         const float fitted = headerMetrics.width + tablePadding(theme_.windowPadding * 2.0f);
         if (model >= 0 &&
-                static_cast<ct::Vector<float>::size_type>(model) < table_.contentWidths.size() &&
-                fitted > table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
-            table_.contentWidths[static_cast<ct::Vector<float>::size_type>(model)] = fitted;
+                static_cast<ct::Vector<float>::size_type>(model) < table_->contentWidths.size() &&
+                fitted > table_->contentWidths[static_cast<ct::Vector<float>::size_type>(model)])
+            table_->contentWidths[static_cast<ct::Vector<float>::size_type>(model)] = fitted;
     }
     const float width = calcItemWidth();
     if (width <= 0.0f) return false;
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, width, tableMinimumRowHeight());
     const Rect clip = contentClip();
     const WidgetId columnId =
-            combineIds(makeWidgetId(labelText), static_cast<uint64_t>(table_.column + 1));
+            combineIds(makeWidgetId(labelText), static_cast<uint64_t>(table_->column + 1));
     const WidgetId id = combineIds(columnId, 0x5441424c45484452ull);
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const unsigned flags = tableColumnFlags(tableModelColumn(table_.column));
+    const unsigned flags = tableColumnFlags(tableModelColumn(table_->column));
     // The grip also takes width from the neighbour, unless the columns are sized on their own.
     const unsigned gripFlags =
-            table_.style.sizingFixedFit
+            table_->style.sizingFixedFit
                     ? flags
-                    : flags | tableColumnFlags(tableModelColumn(table_.column + 1));
-    const bool canResize = table_.resizableColumnWeights != nullptr &&
-                           table_.column + 1 < table_.columns &&
+                    : flags | tableColumnFlags(tableModelColumn(table_->column + 1));
+    const bool canResize = table_->resizableColumnWeights != nullptr &&
+                           table_->column + 1 < table_->columns &&
                            (gripFlags & TableColumnFlags::NoResize) == 0u;
     const float gripWidth = 6.0f;
     const Rect resizeGrip(bounds.right() - gripWidth * 0.5f, bounds.y, gripWidth, bounds.height);
@@ -13085,31 +13193,31 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     {
         activeWidget_ = resizeId;
         focusedWidget_ = resizeId;
-        tableResize_.tableId = table_.id;
-        tableResize_.column = table_.column;
+        tableResize_.tableId = table_->id;
+        tableResize_.column = table_->column;
         tableResize_.lastPointerX = pointer_.position.x;
     }
 
-    const bool resizing = activeWidget_ == resizeId && tableResize_.tableId == table_.id &&
-                          tableResize_.column == table_.column;
+    const bool resizing = activeWidget_ == resizeId && tableResize_.tableId == table_->id &&
+                          tableResize_.column == table_->column;
     if (resizing && (pointer_.down[left] || pointer_.pressed[left] || pointer_.released[left]))
     {
         const float deltaX = pointer_.position.x - tableResize_.lastPointerX;
-        const int leftModel = tableModelColumn(table_.column);
-        const int rightModel = tableModelColumn(table_.column + 1);
-        const float leftWidth = tableColumnWidth(table_.column);
-        const float rightWidth = tableColumnWidth(table_.column + 1);
+        const int leftModel = tableModelColumn(table_->column);
+        const int rightModel = tableModelColumn(table_->column + 1);
+        const float leftWidth = tableColumnWidth(table_->column);
+        const float rightWidth = tableColumnWidth(table_->column + 1);
         const float pairWidth = leftWidth + rightWidth;
         const float minimumWidth = 32.0f;
-        if (table_.style.sizingFixedFit)
+        if (table_->style.sizingFixedFit)
         {
             const ct::Vector<float>::size_type model =
                     static_cast<ct::Vector<float>::size_type>(leftModel);
-            if (deltaX != 0.0f && model < table_.userWidths.size())
+            if (deltaX != 0.0f && model < table_->userWidths.size())
             {
-                table_.userWidths[model] =
+                table_->userWidths[model] =
                         leftWidth + deltaX > minimumWidth ? leftWidth + deltaX : minimumWidth;
-                tableUserWidths_.put(table_.id, table_.userWidths);
+                tableUserWidths_.put(table_->id, table_->userWidths);
             }
         }
         else if (pairWidth > minimumWidth * 2.0f && deltaX != 0.0f)
@@ -13117,15 +13225,15 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
             const float nextLeftWidth =
                     clamp(leftWidth + deltaX, minimumWidth, pairWidth - minimumWidth);
             const float nextRightWidth = pairWidth - nextLeftWidth;
-            const float scale = table_.totalColumnWeight / table_.contentWidth;
-            table_.columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)] =
+            const float scale = table_->totalColumnWeight / table_->contentWidth;
+            table_->columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)] =
                     nextLeftWidth * scale;
-            table_.columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)] =
+            table_->columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)] =
                     nextRightWidth * scale;
-            table_.resizableColumnWeights[leftModel] =
-                    table_.columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)];
-            table_.resizableColumnWeights[rightModel] =
-                    table_.columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)];
+            table_->resizableColumnWeights[leftModel] =
+                    table_->columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)];
+            table_->resizableColumnWeights[rightModel] =
+                    table_->columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)];
         }
         tableResize_.lastPointerX = pointer_.position.x;
     }
@@ -13142,12 +13250,12 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
                 pointerPressedIn(intersect(bounds, clip), left) &&
                 activeWidget_ == InvalidWidgetId)
         {
-            tableOrder_->reorderFrom = table_.column;
-            tableOrder_->reorderTo = table_.column;
+            tableOrder_->reorderFrom = table_->column;
+            tableOrder_->reorderTo = table_->column;
             tableOrder_->reorderStartX = pointer_.position.x;
             tableOrder_->reorderFrame = frameNumber_;
         }
-        if (tableOrder_->reorderFrom == table_.column && !tableOrder_->reordering)
+        if (tableOrder_->reorderFrom == table_->column && !tableOrder_->reordering)
         {
             const float moved = pointer_.position.x - tableOrder_->reorderStartX;
             // O press perdeu-se quando a tabela não foi submetida no frame do largar.
@@ -13194,7 +13302,7 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
                 activeWidget_ = InvalidWidgetId;
             }
         }
-        if (tableOrder_->reordering && tableOrder_->reorderTo == table_.column)
+        if (tableOrder_->reordering && tableOrder_->reorderTo == table_->column)
             drawList->addRect(bounds, theme_.dialogBtnPrimary, clip, 2.0f);
     }
 
@@ -13205,11 +13313,11 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     if (!sortable)
     {
         const bool headerHovered = !resizing && itemHovered(bounds, clip, id);
-        if (headerHovered) table_.headerHoveredColumn = table_.column;
+        if (headerHovered) table_->headerHoveredColumn = table_->column;
     }
     else if (hovered)
-        table_.headerHoveredColumn = table_.column;
-    const int modelColumn = tableModelColumn(table_.column);
+        table_->headerHoveredColumn = table_->column;
+    const int modelColumn = tableModelColumn(table_->column);
     bool changed = false;
     const bool preferDescending = (flags & TableColumnFlags::PreferSortDescending) != 0u;
     if (clicked)
@@ -13273,7 +13381,7 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
 
 bool Context::tableTreeCell(StringView labelText, int depth, bool hasChildren, bool& expanded)
 {
-    if (!tableActive_ || table_.column < 0 || table_.column >= table_.columns) return false;
+    if (!tableActive_ || table_->column < 0 || table_->column >= table_->columns) return false;
     DrawList* drawList = currentDrawList();
     if (!drawList) return false;
     const float width = availableWidth();
@@ -13301,9 +13409,9 @@ bool Context::tableTreeCell(StringView labelText, int depth, bool hasChildren, b
     {
         const Rect arrowRect(nodeX, bounds.y, step, height);
         const WidgetId rowId =
-                combineIds(table_.id, 0x5452454543454c4cull + static_cast<uint64_t>(table_.row));
+                combineIds(table_->id, 0x5452454543454c4cull + static_cast<uint64_t>(table_->row));
         const WidgetId id =
-                combineIds(rowId, static_cast<uint64_t>(tableModelColumn(table_.column)) + 1u);
+                combineIds(rowId, static_cast<uint64_t>(tableModelColumn(table_->column)) + 1u);
         const bool hovered = itemHovered(arrowRect, contentClip(), id);
         if (itemClicked(arrowRect, contentClip(), id))
         {
@@ -13353,78 +13461,97 @@ void Context::endTable()
         tableOrder_->dropFrom = -1;
         tableOrder_->dropTo = -1;
     }
-    if (table_.column >= 0 && layout_.hasLastItem)
+    if (table_->column >= 0 && layout_.hasLastItem)
     {
-        const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_.rowY;
-        if (itemHeight > table_.rowHeight) table_.rowHeight = itemHeight;
+        const float itemHeight = layout_.lastItem.y + layout_.lastItem.height - table_->rowY;
+        if (itemHeight > table_->rowHeight) table_->rowHeight = itemHeight;
         measureTableCellWidth();
     }
-    if (table_.style.sizingFixedFit && table_.id != InvalidWidgetId)
+    if (table_->style.sizingFixedFit && table_->id != InvalidWidgetId)
     {
-        const ct::Vector<float>* stored = tableFitWidths_.find(table_.id);
-        for (ct::Vector<float>::size_type i = 0u; i < table_.contentWidths.size(); ++i)
+        const ct::Vector<float>* stored = tableFitWidths_.find(table_->id);
+        for (ct::Vector<float>::size_type i = 0u; i < table_->contentWidths.size(); ++i)
         {
-            if (table_.contentWidths[i] > 0.0f) continue;
-            if (stored && i < stored->size()) table_.contentWidths[i] = (*stored)[i];
+            if (table_->contentWidths[i] > 0.0f) continue;
+            if (stored && i < stored->size()) table_->contentWidths[i] = (*stored)[i];
         }
-        tableFitWidths_.put(table_.id, table_.contentWidths);
+        tableFitWidths_.put(table_->id, table_->contentWidths);
     }
     float height = 0.0f;
-    if (table_.column >= 0)
+    if (table_->column >= 0)
     {
         const float minimum = tableMinimumRowHeight();
-        const float rowHeight = table_.rowHeight > minimum ? table_.rowHeight : minimum;
-        if (table_.row < table_.freezeRows) table_.frozenHeight += rowHeight + tableRowSpacing();
-        const float rowsHeight = table_.contentY + rowHeight;
-        if (TableScrollState* scroll = tableScrolls_.find(table_.id))
+        const float rowHeight = table_->rowHeight > minimum ? table_->rowHeight : minimum;
+        if (table_->row < table_->freezeRows) table_->frozenHeight += rowHeight + tableRowSpacing();
+        drawTableRowRest(rowHeight);
+        const float rowsHeight = table_->contentY + rowHeight;
+        if (TableScrollState* scroll = tableScrolls_.find(table_->id))
             scroll->rowsHeight = rowsHeight > 0.0f ? rowsHeight : 0.0f;
-        if (table_.scrollY)
+        if (table_->scrollY)
         {
-            TableScrollState* scroll = tableScrolls_.find(table_.id);
+            TableScrollState* scroll = tableScrolls_.find(table_->id);
             if (scroll)
             {
-                const float contentHeight = table_.contentY + rowHeight - table_.frozenHeight;
+                const float contentHeight = table_->contentY + rowHeight - table_->frozenHeight;
                 scroll->contentHeight = contentHeight > 0.0f ? contentHeight : 0.0f;
-                scroll->frozenHeight = table_.frozenHeight;
+                scroll->frozenHeight = table_->frozenHeight;
             }
-            height = table_.viewHeight;
+            height = table_->viewHeight;
         }
         else
         {
-            height = table_.rowY + rowHeight - table_.bounds.y + table_.barStripH;
+            height = table_->rowY + rowHeight - table_->bounds.y + table_->barStripH;
         }
-        DrawList* drawList = table_.style.borders ? currentDrawList() : nullptr;
+        DrawList* drawList = table_->style.borders ? currentDrawList() : nullptr;
         if (drawList)
         {
-            const float bottom = table_.scrollY
-                                         ? table_.bounds.y + table_.viewHeight
-                                         : table_.rowY + rowHeight + tableRowSpacing() * 0.5f;
-            drawList->addLine(Vec2(table_.bounds.x, bottom),
-                    Vec2(table_.bounds.x + table_.bounds.width, bottom), theme_.borderColor,
+            const float bottom = table_->scrollY
+                                         ? table_->bounds.y + table_->viewHeight
+                                         : table_->rowY + rowHeight + tableRowSpacing() * 0.5f;
+            drawList->addLine(Vec2(table_->bounds.x, bottom),
+                    Vec2(table_->bounds.x + table_->bounds.width, bottom), theme_.borderColor,
                     contentClip(), 1.0f);
         }
     }
-    else if (table_.scrollY)
+    else if (table_->scrollY)
     {
         // No rows at all: the table keeps the height it asked for, and nothing is
         // left to scroll.
-        if (TableScrollState* scroll = tableScrolls_.find(table_.id))
+        if (TableScrollState* scroll = tableScrolls_.find(table_->id))
         {
             scroll->contentHeight = 0.0f;
             scroll->frozenHeight = 0.0f;
             scroll->rowsHeight = 0.0f;
             scroll->offsetY = 0.0f;
         }
-        height = table_.viewHeight;
+        height = table_->viewHeight;
     }
-    const LayoutState parent = table_.parentLayout;
-    const Rect bounds(parent.cursor.x, parent.cursor.y, table_.bounds.width, height);
-    table_.reset();
+    const LayoutState parent = table_->parentLayout;
+    const Rect bounds(parent.cursor.x, parent.cursor.y, table_->bounds.width, height);
+    const bool inCell = table_->nested;
+    const bool fillsCell = table_->fillsCell;
+    table_->reset();
     tableOrder_ = nullptr;
-    tableActive_ = false;
+    tableActive_ = tableDepth_ > 0;
+    if (tableActive_)
+    {
+        table_ = &tables_[--tableDepth_];
+        // The inner table may have moved the stored orders around.
+        if (table_->style.reorderable && table_->columns <= TableOrderState::kMaxColumns)
+            tableOrder_ = tableOrders_.find(table_->id);
+    }
     if (!idStack_.empty()) idStack_.pop_back();
     layout_ = parent;
-    if (height > 0.0f) advanceLayout(bounds);
+    if (height <= 0.0f) return;
+    if (inCell)
+    {
+        table_->rowHasTable = true;
+        if (pointerOver(intersect(bounds, contentClip()))) table_->innerHovered = true;
+        // A table that took what was left of the cell does not widen a fit column.
+        fillEdgeSet_ = fillsCell;
+        fillEdge_ = bounds.x + bounds.width;
+    }
+    advanceLayout(bounds);
 }
 
 bool Context::beginPropertyRow(StringView labelText, float labelWidth)
@@ -13963,11 +14090,14 @@ float Context::availableHeight() const
         else if (!childStack_.empty())
             bottom = childStack_.back().content.y + childStack_.back().content.height;
     }
-    if (tableActive_ && table_.scrollY)
+    if (tableActive_ && table_->scrollY)
     {
-        const float tableBottom = table_.bounds.y + table_.bounds.height - table_.barStripH;
+        const float tableBottom = table_->bounds.y + table_->bounds.height - table_->barStripH;
         if (tableBottom < bottom) bottom = tableBottom;
     }
+    if (tableActive_ && table_->hasOuterBottom && table_->container == tableContainer() &&
+            table_->outerBottom < bottom)
+        bottom = table_->outerBottom;
     return bottom > layout_.cursor.y ? bottom - layout_.cursor.y : 0.0f;
 }
 
@@ -13993,8 +14123,8 @@ float Context::availableWidth() const
             right = dockPanelStack_.back().content.x + dockPanelStack_.back().content.width;
         else if (!childStack_.empty())
             right = childStack_.back().content.x + childStack_.back().content.width;
-        if (tableActive_ && table_.columns > 0 && table_.column >= 0)
-            right = tableColumnX(table_.column) + tableColumnWidth(table_.column);
+        if (tableActive_ && table_->columns > 0 && table_->column >= 0)
+            right = tableColumnX(table_->column) + tableColumnWidth(table_->column);
         if (tabContentDepth_ > 0 && tabContent_[tabContentDepth_ - 1].active)
             right = tabContent_[tabContentDepth_ - 1].rect.x +
                     tabContent_[tabContentDepth_ - 1].rect.width;
@@ -14755,7 +14885,7 @@ Vec2 Context::toContentSpace(const Vec2& absolute) const
 
 Rect Context::contentClip() const
 {
-    if (tableActive_ && (table_.scrollY || table_.scrollX) && !(tooltipOpen_ && tooltipInTable_))
+    if (tableActive_ && (table_->scrollY || table_->scrollX) && !(tooltipOpen_ && tooltipInTable_))
         return intersect(tableFrameClip(), tableRowClip());
     return tableFrameClip();
 }
@@ -14791,6 +14921,9 @@ Rect Context::tableFrameClip() const
     // baixo).
     if (tabContentDepth_ > 0 && tabContent_[tabContentDepth_ - 1].active)
         clip = intersect(clip, tabContent_[tabContentDepth_ - 1].rect);
+    // A table inside a cell stays within what cuts that cell (not for a popup opened in it).
+    if (tableActive_ && table_->nested && table_->container == tableContainer())
+        clip = intersect(clip, table_->outerClip);
     return clip;
 }
 
@@ -15938,7 +16071,8 @@ uint32_t Context::layoutNesting() const
 {
     return static_cast<uint32_t>(childStack_.size()) + static_cast<uint32_t>(popupContentDepth_) +
            static_cast<uint32_t>(popupContentIndex_ + 1) + (comboContentOpen_ ? 1u : 0u) +
-           (tooltipOpen_ ? 1u : 0u) + (tableActive_ ? 1u : 0u);
+           (tooltipOpen_ ? 1u : 0u) +
+           (tableActive_ ? static_cast<uint32_t>(tableDepth_) + 1u : 0u);
 }
 
 bool Context::outsideModalPopup() const

@@ -332,6 +332,300 @@ void testContextMenuInBody()
     check(s.hovered == -1, "beside the table");
 }
 
+// An outer table "outer" with a table "inner" in row 1, column 1.
+struct Nest
+{
+    ig::TestBackend backend;
+    ig::Context context;
+    ig::Harness harness;
+    ig::TableStyle outerStyle;
+    ig::TableStyle innerStyle;
+    float outerWeights[3] = {1.0f, 1.0f, 1.0f};
+    float innerWeights[2] = {1.0f, 1.0f};
+    float outerWidth = 300.0f;
+    bool opened = false;
+    int columnAfter = -1;
+    int hovered = -2;
+    int innerHovered = -2;
+    ig::Rect cells[4][3];
+    ig::Rect inner[4][2];
+    ig::Rect after;
+    const ig::DrawData* data = nullptr;
+
+    Nest()
+            : backend(),
+              context(backend),
+              harness(context)
+    {
+    }
+
+    void buildInner(ig::Context& c)
+    {
+        opened = c.beginTable("inner", ig::Span<float>(innerWeights, 2), innerStyle);
+        if (!opened) return;
+        static const char* const names[2] = {"IA", "IB"};
+        for (int i = 0; i < 2; ++i)
+        {
+            if (!c.tableNextColumn()) continue;
+            const int model = c.tableColumnIndex();
+            c.tableHeader(names[model]);
+            inner[0][model] = c.itemRect();
+        }
+        for (int row = 1; row < 4; ++row)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                if (!c.tableNextColumn()) continue;
+                const int model = c.tableColumnIndex();
+                char text[8];
+                snprintf(text, sizeof(text), "i%d%d", row, model);
+                c.label(text);
+                inner[row][model] = c.itemRect();
+            }
+        }
+        innerHovered = c.tableHoveredColumn();
+        c.endTable();
+    }
+
+    void build(ig::Context& c)
+    {
+        if (!c.beginWindow("window", kWindow)) return;
+        if (c.beginTable("outer", ig::Span<float>(outerWeights, 3), outerStyle, outerWidth))
+        {
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (!c.tableNextColumn()) continue;
+                    if (row == 1 && i == 1)
+                    {
+                        buildInner(c);
+                        columnAfter = c.tableColumnIndex();
+                        continue;
+                    }
+                    char text[8];
+                    snprintf(text, sizeof(text), "o%d%d", row, i);
+                    c.label(text);
+                    cells[row][i] = c.itemRect();
+                }
+            }
+            hovered = c.tableHoveredColumn();
+            c.endTable();
+        }
+        c.label("after");
+        after = c.itemRect();
+        c.endWindow();
+    }
+
+    void frame()
+    {
+        data = &harness.frame([this](ig::Context& c) { build(c); });
+    }
+
+    void frames(int count = 3)
+    {
+        for (int i = 0; i < count; ++i) frame();
+    }
+
+    void move(float x, float y)
+    {
+        harness.queue(ig::Event::pointerMove(x, y));
+        frames(2);
+    }
+
+    void wheel(float x, float y)
+    {
+        ig::Event event;
+        event.type = ig::EventType::PointerWheel;
+        event.wheelX = x;
+        event.wheelY = y;
+        harness.queue(event);
+        frames(3);
+    }
+
+    ig::Rect textClip(const char* text)
+    {
+        ig::Vec2 position;
+        ig::Rect clip;
+        check(findText(*data, text, position, clip), text);
+        return clip;
+    }
+
+    // Whether a border vertex lies on the vertical line at x, between two heights.
+    bool lineAt(float x, float from, float to) const
+    {
+        const ig::Color border = context.theme().borderColor;
+        for (size_t i = 0; i < data->vertices.size(); ++i)
+        {
+            const ig::DrawVertex& v = data->vertices[i];
+            if (v.color.r == border.r && v.color.g == border.g && v.color.b == border.b &&
+                    fabsf(v.position.x - x) <= 1.0f && v.position.y > from && v.position.y <= to)
+                return true;
+        }
+        return false;
+    }
+};
+
+void testNestedLayout()
+{
+    Nest s;
+    s.frames();
+    check(s.opened, "a table opens inside a cell");
+    check(near(s.inner[0][0].x, s.cells[0][1].x), "the inner table starts where the cell does");
+    check(near(s.inner[0][1].x + s.inner[0][1].width, s.cells[0][2].x),
+            "and is as wide as the column");
+    check(s.inner[0][0].y > s.cells[0][1].y, "below the first row");
+    check(s.columnAfter == 1, "the outer column is back after the inner table");
+    check(s.cells[2][0].y >= s.inner[3][0].y + s.inner[3][0].height, "the outer row grows");
+    check(near(s.cells[1][2].x, s.cells[0][2].x), "the next cell of the row is in place");
+    check(near(s.cells[1][2].y, s.cells[1][0].y), "and at the top of the row");
+    check(s.after.y >= s.cells[3][0].y + s.cells[3][0].height, "layout goes on below");
+}
+
+void testNestedBorders()
+{
+    Nest s;
+    s.outerStyle.borders = true;
+    s.frames();
+    const float x = s.cells[0][2].x;
+    check(s.lineAt(x, s.cells[2][0].y - 12.0f, s.cells[2][0].y),
+            "the column line reaches the bottom of a tall row");
+}
+
+void testNestedState()
+{
+    Nest s;
+    s.outerStyle.contextMenuInBody = true;
+    s.innerStyle.contextMenuInBody = true;
+    s.innerStyle.reorderable = true;
+    s.outerStyle.reorderable = true;
+    s.frames();
+    s.move(s.inner[2][1].x + 5.0f, s.inner[2][1].y + 3.0f);
+    check(s.innerHovered == 1, "the inner table answers for its body");
+    check(s.hovered == -1, "and the outer one stays quiet there");
+    s.move(s.cells[2][2].x + 5.0f, s.cells[2][2].y + 3.0f);
+    check(s.hovered == 2 && s.innerHovered == -1, "outside it the outer one answers");
+
+    const ig::Rect from = s.inner[0][0];
+    const ig::Rect to = s.inner[0][1];
+    const float outerX = s.cells[0][0].x;
+    s.harness.drag(from.x + 5.0f, from.y + 5.0f, to.x + to.width - 8.0f, to.y + 5.0f,
+            [&s](ig::Context& c) { s.build(c); }, 4);
+    s.frames();
+    check(s.inner[0][0].x > s.inner[0][1].x, "the inner columns change places");
+    check(near(s.cells[0][0].x, outerX), "the outer ones do not");
+}
+
+// Tables inside tables up to the limit.
+int gDeepest = 0;
+
+void deepTable(ig::Context& c, int level)
+{
+    if (!c.beginTable("t", 1)) return;
+    if (level > gDeepest) gDeepest = level;
+    check(c.tableNextColumn(), "cell");
+    deepTable(c, level + 1);
+    check(c.tableColumnIndex() == 0, "the table is the current one again");
+    c.label("x");
+    c.endTable();
+}
+
+void testNestedLimit()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    ig::Rect after;
+    for (int i = 0; i < 3; ++i)
+    {
+        gDeepest = 0;
+        harness.frame(
+                [&after](ig::Context& c)
+                {
+                    if (!c.beginWindow("window", kWindow)) return;
+                    deepTable(c, 1);
+                    c.label("after");
+                    after = c.itemRect();
+                    c.endWindow();
+                });
+    }
+    check(gDeepest == ig::Context::kMaxTableDepth, "one table too many is refused");
+    check(after.y > 0.0f && near(after.x, context.theme().windowPadding), "the layout survives");
+}
+
+void testNestedScrolled()
+{
+    Nest s;
+    s.outerStyle.scrollY = true;
+    s.outerStyle.freezeRows = 1;
+    s.outerStyle.height = 90.0f;
+    s.frames();
+    const float top = s.cells[0][0].y + s.cells[0][0].height;
+    const float bottom = s.cells[0][0].y + 90.0f;
+    ig::Rect clip = s.textClip("IA");
+    check(clip.y >= top - 3.0f && clip.y + clip.height <= bottom + 3.0f,
+            "a scrolled outer table cuts the inner one");
+    const float y = s.inner[0][0].y;
+    s.move(s.cells[1][0].x + 5.0f, s.cells[1][0].y + 3.0f);
+    s.wheel(0.0f, -1.0f);
+    check(s.inner[0][0].y < y, "the inner table scrolls with the rows");
+    clip = s.textClip("i20");
+    check(clip.y >= top - 3.0f && clip.y + clip.height <= bottom + 3.0f, "still cut after scrolling");
+}
+
+void testNestedFrozenColumns()
+{
+    Nest s;
+    s.outerStyle.scrollX = true;
+    s.outerStyle.innerWidth = 600.0f;
+    s.outerStyle.freezeCols = 1;
+    s.frames();
+    const float x = s.inner[0][0].x;
+    const float pin = s.cells[0][0].x + 200.0f;
+    s.move(s.cells[0][0].x + 5.0f, s.cells[0][0].y + 3.0f);
+    s.wheel(-1.0f, 0.0f);
+    if (near(s.inner[0][0].x, x)) s.wheel(1.0f, 0.0f);
+    check(s.inner[0][0].x < x, "the inner table scrolls with its column");
+    check(s.textClip("IA").x >= pin - 0.5f, "and goes under the frozen column");
+    check(near(s.cells[0][0].x + 200.0f, pin), "which stays");
+}
+
+void testNestedInnerFrozen()
+{
+    Nest s;
+    s.innerStyle.scrollX = true;
+    s.innerStyle.innerWidth = 300.0f;
+    s.innerStyle.freezeCols = 1;
+    s.outerStyle.scrollX = true;
+    s.outerStyle.innerWidth = 600.0f;
+    s.frames();
+    const float outerX = s.cells[0][0].x;
+    const float innerX = s.inner[0][1].x;
+    // The outer table shows 300 of its 600, so the pointer stays on the first inner column.
+    s.move(s.inner[1][0].x + 5.0f, s.inner[1][0].y + 3.0f);
+    s.wheel(-1.0f, 0.0f);
+    if (near(s.inner[0][1].x, innerX) && near(s.cells[0][0].x, outerX)) s.wheel(1.0f, 0.0f);
+    check(s.inner[0][1].x < innerX, "the inner table takes the horizontal wheel");
+    check(near(s.cells[0][0].x, outerX), "the outer one does not move with it");
+}
+
+void testNestedInnerScroll()
+{
+    Nest s;
+    s.outerStyle.scrollY = true;
+    s.outerStyle.height = 120.0f;
+    s.innerStyle.scrollY = true;
+    s.innerStyle.freezeRows = 1;
+    s.innerStyle.height = 60.0f;
+    s.frames();
+    const float outerY = s.cells[0][0].y;
+    const float innerY = s.inner[1][0].y;
+    s.move(s.inner[1][0].x + 5.0f, s.inner[1][0].y + 3.0f);
+    s.wheel(0.0f, -1.0f);
+    check(s.inner[1][0].y < innerY, "the inner table takes the wheel");
+    check(near(s.cells[0][0].y, outerY), "the outer one stays");
+}
+
 } // namespace
 
 int main()
@@ -345,6 +639,14 @@ int main()
     testDefaultHide();
     testNoPadding();
     testContextMenuInBody();
+    testNestedLayout();
+    testNestedBorders();
+    testNestedState();
+    testNestedLimit();
+    testNestedScrolled();
+    testNestedFrozenColumns();
+    testNestedInnerFrozen();
+    testNestedInnerScroll();
     printf("table options: %d failures\n", gFailures);
     return gFailures == 0 ? 0 : 1;
 }
