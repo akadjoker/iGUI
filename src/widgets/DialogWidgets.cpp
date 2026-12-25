@@ -662,6 +662,17 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
         choose(firstWithRole(Role::Cancel));
         return;
     }
+    if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter || e.key == ig::retained::Key::Space)
+    {
+        const auto& them = buttons_->children(); // a plain button leaves these keys to its window
+        for (int i = 0; i < static_cast<int>(them.size()); ++i)
+        {
+            if (!them[i]->isFocused()) continue;
+            e.consumed = true;
+            choose(i);
+            return;
+        }
+    }
     if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         const int answer = firstWithRole(Role::Default);
