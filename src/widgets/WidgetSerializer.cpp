@@ -1887,6 +1887,7 @@ struct WidgetFields
     {
         io.value("multiSelect", &TreeView::multiSelect_);
         io.value("drag", &TreeView::dragEnabled_);
+        io.value("rename", &TreeView::renameEnabled_);
     }
     template<typename Io>
     static void fields(Io& io, Outliner*)
@@ -1897,6 +1898,7 @@ struct WidgetFields
     static void fields(Io& io, PropertyGrid*)
     {
         io.value("descHeight", &PropertyGrid::descHeight_, 0.0f, 10000.0f);
+        io.value("resetButtons", &PropertyGrid::resetButtons_);
     }
     template<typename Io>
     static void fields(Io& io, AssetBrowser*)

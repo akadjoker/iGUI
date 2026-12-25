@@ -799,6 +799,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_video_canvas_tests PRIVATE igui_widgets)
         add_test(NAME igui_video_canvas COMMAND igui_video_canvas_tests)
 
+        # TreeView and PropertyGrid: the filter, the rename in the row, the keys of the selection, the reset button, rows taken out by a callback
+        add_executable(igui_tree_props_tests tests/test_tree_props.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_tree_props_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_tree_props_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_tree_props_tests PRIVATE igui_widgets)
+        add_test(NAME igui_tree_props COMMAND igui_tree_props_tests)
+
         # StepSequencer, EqualizerCurve, Spectrogram and BalanceWheel
         add_executable(igui_studio_widgets_tests tests/test_studio_widgets.cpp adapters/zen/SoftRaster.cpp)
         target_compile_features(igui_studio_widgets_tests PRIVATE cxx_std_17)

@@ -257,7 +257,7 @@ public:
 //      auto* cam  = root->addChild("Camera");
 //      auto* mesh = root->addChild("Cube");
 //      ol->setNodeVisible(mesh, false);
-//      ol->itemRenamed.connect([](TreeNode* n, const String& name) { ... });
+//      ol->visibilityChanged.connect([](TreeNode* n, bool visible) { ... });
 // ═════════════════════════════════════════════════════════════════════════════
 
 class TreeNode;

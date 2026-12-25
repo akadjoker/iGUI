@@ -2,6 +2,8 @@
 #include "EditText.hpp"
 #include "ScrollWidgets.hpp"
 #include "SpinSlider.hpp"
+#include "TextInputWidgets.hpp"
+#include "TextMatch.hpp"
 #include "Theme.hpp"
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
@@ -21,16 +23,61 @@ const float kTextPad = 4.0f;
 const size_t kName = 0;
 const size_t kValue = 1;
 const size_t kMemosPerRow = 5;
+// The room of the reset button of a row, at the right of the name
+const float kResetW = 20.0f;
 } // namespace
+// ─────────────────────────────────────────────────────────────────────────────
+//  PropPopup_ — what a PropertyGrid opens for a row: the grid and the popup know
+//  of each other until one of them goes, or the rows do
+// ─────────────────────────────────────────────────────────────────────────────
+namespace ig
+{
+namespace retained
+{
+class PropPopup_ : public Widget
+{
+public:
+    PropPopup_(PropertyGrid* grid, int row)
+            : grid_(grid),
+              row_(row)
+    {
+        release(grid);
+        grid->popup_ = this;
+    }
+    ~PropPopup_() override
+    {
+        if (grid_) grid_->popup_ = nullptr;
+    }
+    static void release(PropertyGrid* grid)
+    {
+        if (grid->popup_) static_cast<PropPopup_*>(grid->popup_)->grid_ = nullptr;
+        grid->popup_ = nullptr;
+    }
+
+protected:
+    // After the callback of the row: tells the grid, unless the callback took it (or its rows) away.
+    void changed(uint32_t seen)
+    {
+        WidgetApp& app = WidgetApp::instance();
+        if (!grid_ || app.hasGone(grid_, seen)) return;
+        grid_->markDirty();
+        grid_->propertyChanged.emit(row_);
+    }
+
+    PropertyGrid* grid_;
+    int row_;
+};
+} // namespace retained
+} // namespace ig
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  ColorPickerPopup_ — popup wrapper for PropertyGrid color editing
 // ─────────────────────────────────────────────────────────────────────────────
-class ColorPickerPopup_ : public Widget
+class ColorPickerPopup_ : public PropPopup_
 {
 public:
     ColorPickerPopup_(PropertyGrid* grid, int row)
-            : grid_(grid),
-              row_(row)
+            : PropPopup_(grid, row)
     {
         acceptsFocus_ = true;
         picker_ = new ColorPicker();
@@ -40,13 +87,13 @@ public:
         picker_->colorChanged.connect(
                 [this](const Color& c)
                 {
-                    if (row_ >= 0 && row_ < static_cast<int>(grid_->rows_.size()))
+                    if (grid_ && row_ >= 0 && row_ < static_cast<int>(grid_->rows_.size()))
                     {
                         auto& d = grid_->propData<PropertyGrid::PropColor>(row_);
                         d.value = c;
+                        const uint32_t seen = WidgetApp::instance().deletions();
                         if (d.onChange) d.onChange(c);
-                        grid_->propertyChanged.emit(row_);
-                        grid_->markDirty();
+                        changed(seen);
                     }
                 });
     }
@@ -115,20 +162,17 @@ public:
     }
 
 private:
-    PropertyGrid* grid_;
-    int row_;
     ColorPicker* picker_;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  PropComboPopup_ — dropdown list for PropertyGrid combo properties
 // ─────────────────────────────────────────────────────────────────────────────
-class PropComboPopup_ : public Widget
+class PropComboPopup_ : public PropPopup_
 {
 public:
     PropComboPopup_(PropertyGrid* grid, int row)
-            : grid_(grid),
-              row_(row)
+            : PropPopup_(grid, row)
     {
         acceptsFocus_ = true;
         auto& d = grid->propData<PropertyGrid::PropCombo>(row);
@@ -208,16 +252,17 @@ public:
     {
         if (idx >= 0 && idx < static_cast<int>(items_.size()))
         {
-            if (row_ >= 0 && row_ < static_cast<int>(grid_->rows_.size()))
+            if (grid_ && row_ >= 0 && row_ < static_cast<int>(grid_->rows_.size()))
             {
                 auto& d = grid_->propData<PropertyGrid::PropCombo>(row_);
                 d.index = idx;
+                const uint32_t seen = WidgetApp::instance().deletions();
                 if (d.onChange) d.onChange(idx);
-                grid_->propertyChanged.emit(row_);
-                grid_->markDirty();
+                changed(seen);
             }
         }
-        WidgetApp::instance().closePopup();
+        // (a handler may have opened another popup: that one stays)
+        if (WidgetApp::instance().popup() == this) WidgetApp::instance().closePopup();
     }
 
     void onMouseMove(MouseEvent& e) override
@@ -261,8 +306,6 @@ public:
     }
 
 private:
-    PropertyGrid* grid_;
-    int row_;
     ct::Vector<String> items_;
     int selected_ = -1;
     int hovered_ = -1;
@@ -304,7 +347,9 @@ void TreeNode::setText(const String& text)
     if (text_ == text) return;
     text_ = text;
     textW_ = -1.0f;
-    if (view_) view_->markDirty();
+    if (!view_) return;
+    if (!view_->filter_.empty()) view_->flatDirty_ = true;
+    view_->markDirty();
 }
 
 void TreeNode::setDimmed(bool dim)
@@ -466,12 +511,49 @@ void TreeNode::setIcon(const String& name)
 //  TreeView
 // ═════════════════════════════════════════════════════════════════════════════
 
+// The field that renames a node in its row. Every key it gets is its own, so typing a name never reaches the shortcuts behind it.
+class TreeView::RenameInput : public TextInput
+{
+public:
+    explicit RenameInput(TreeView* owner)
+            : owner_(owner)
+    {
+        setTabStop(false);
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        e.consumed = true;
+        if (e.key == Key::Escape) owner_->finishRename(false, true);
+        else if (e.key == Key::Return || e.key == Key::KPEnter)
+            owner_->finishRename(true, true);
+        else
+            TextInput::onKeyPress(e);
+    }
+
+    void onKeyRelease(KeyEvent& e) override
+    {
+        e.consumed = true;
+    }
+
+    void onFocusLost() override
+    {
+        TextInput::onFocusLost();
+        owner_->finishRename(true, false); // (last: a handler may take the tree out of the tree)
+    }
+
+private:
+    TreeView* owner_;
+};
+
 TreeView::TreeView()
 {
     acceptsFocus_ = true;
 }
 TreeView::~TreeView()
 {
+    renaming_ = nullptr;
+    renameInput_ = nullptr; // (a child: it goes with the widget)
     detachModel();
     clear();
 }
@@ -582,10 +664,12 @@ void TreeView::clear()
     modelNodes_.clear();
     selected_ = nullptr;
     extra_.clear();
+    lead_ = nullptr;
     selectionLost_ = false;
     scrollOffset_ = 0;
     flatDirty_ = true;
     markDirty();
+    refocusAfterRename();
 }
 
 void TreeView::setSelectedNode(TreeNode* n)
@@ -598,6 +682,7 @@ void TreeView::setSelectedNode(TreeNode* n)
     if (selected_ != n)
     {
         selected_ = n;
+        lead_ = nullptr;
         markDirty();
         selectionChanged.emit(n); // (last: a handler may take the tree out of the tree, see WidgetApp::hasGone)
     }
@@ -607,6 +692,12 @@ void TreeView::forgetNode(TreeNode* n)
 {
     if (n->modelId_) modelNodes_.erase(n->modelId_);
     if (dragNode_ == n || dragCandidate_ == n || dropSpot_.target == n) endDrag();
+    if (lead_ == n) lead_ = nullptr;
+    if (renaming_ == n)
+    {
+        renaming_ = nullptr;
+        if (renameInput_) renameInput_->setVisible(false);
+    }
     for (int i = static_cast<int>(extra_.size()) - 1; i >= 0; --i)
         if (extra_[i] == n) extra_.erase(extra_.begin() + i);
     if (selected_ != n) return;
@@ -642,7 +733,10 @@ void TreeView::reportLostSelection()
 {
     // Told once the node that held the selection is out of the tree, not from
     // inside its destructor, so a handler sees a whole tree.
-    if (!selectionLost_) return;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    refocusAfterRename();
+    if (app.hasGone(this, seen) || !selectionLost_) return;
     selectionLost_ = false;
     selectionChanged.emit(nullptr);
 }
@@ -659,16 +753,189 @@ void TreeView::rebuildFlat()
     // revision counter says when the tree changed at all.
     if (!flatDirty_ && revisionSeen_ == TreeNode::revision()) return;
     flatRows_.clear();
-    for (auto* r: roots_) flattenNode(r, 0);
+    matches_ = 0;
+    if (filter_.empty())
+        for (auto* r: roots_) flattenNode(r, 0);
+    else
+        for (auto* r: roots_) flattenMatches(r, 0);
     revisionSeen_ = TreeNode::revision();
     flatDirty_ = false;
+    if (!filter_.empty()) scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll()); // (rows come and go as texts change)
 }
 
 void TreeView::flattenNode(TreeNode* n, int depth)
 {
-    flatRows_.push_back({ n, depth });
+    flatRows_.push_back({ n, depth, n->isExpanded(), true });
     if (n->isExpanded())
         for (auto* c: n->children()) flattenNode(c, depth + 1);
+}
+
+// The rows of a branch the filter leaves; whether there is any.
+bool TreeView::flattenMatches(TreeNode* n, int depth)
+{
+    const size_t at = flatRows_.size();
+    const bool match = containsIgnoringCase(n->text(), filter_);
+    if (match) ++matches_;
+    flatRows_.push_back({ n, depth, false, match });
+    bool open = false;
+    for (auto* c: n->children())
+        if (flattenMatches(c, depth + 1)) open = true;
+    if (!open && !match)
+    {
+        flatRows_.pop_back();
+        return false;
+    }
+    flatRows_[at].open = open;
+    return true;
+}
+
+void TreeView::setFilter(const String& text)
+{
+    if (text == filter_) return;
+    cancelRename();
+    filter_ = text;
+    flatDirty_ = true;
+    markDirty();
+    rebuildFlat();
+    scrollOffset_ = 0.f;
+    const int row = rowOf(selected_);
+    if (row >= 0) scrollToRow(row);
+}
+
+int TreeView::filterMatchCount()
+{
+    rebuildFlat();
+    return matches_;
+}
+
+void TreeView::reveal(TreeNode* node)
+{
+    if (!node) return;
+    for (TreeNode* p = node->parent(); p; p = p->parent())
+        if (!p->isExpanded()) p->setExpanded(true);
+    scrollTo(node);
+}
+
+void TreeView::setAllExpanded(bool on)
+{
+    ct::Vector<TreeNode*> stack;
+    for (auto* r: roots_) stack.push_back(r);
+    while (!stack.empty())
+    {
+        TreeNode* n = stack.back();
+        stack.pop_back();
+        if (!n->hasChildren()) continue;
+        n->expanded_ = on;
+        for (auto* c: n->children_) stack.push_back(c);
+    }
+    flatDirty_ = true;
+    markDirty();
+    rebuildFlat();
+    scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll());
+}
+
+void TreeView::expandAll()
+{
+    setAllExpanded(true);
+}
+
+void TreeView::collapseAll()
+{
+    setAllExpanded(false);
+}
+
+// Where the text of a row begins, from the left of the widget: after the arrow and the icon, as paint draws it.
+float TreeView::labelX(const FlatRow& row) const
+{
+    const float x = 4.f + row.depth * indent_ + 11.f;
+    return row.node->iconId() != IconId::None ? x + Theme::instance().fontSize + 3.f : x;
+}
+
+bool TreeView::beginRename(TreeNode* node)
+{
+    if (!node || !isEnabledInTree()) return false;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    if (renaming_) finishRename(true, false);
+    if (app.hasGone(this, seen)) return false;
+    rebuildFlat();
+    const int row = rowOf(node); // (also what says that the handler of the last rename left the node alive)
+    if (row < 0) return false;
+    scrollToRow(row);
+    if (!renameInput_)
+    {
+        renameInput_ = createChild<RenameInput>(this);
+        renameInput_->setVisible(false);
+    }
+    renaming_ = node;
+    renameInput_->setText(node->text());
+    renameInput_->setVisible(true);
+    placeRename();
+    app.setFocused(renameInput_);
+    if (app.hasGone(this, seen) || !renaming_) return false;
+    renameInput_->selectAll();
+    markDirty();
+    return true;
+}
+
+void TreeView::cancelRename()
+{
+    finishRename(false, true);
+}
+
+void TreeView::finishRename(bool keep, bool refocus)
+{
+    if (!renaming_) return;
+    TreeNode* const node = renaming_;
+    renaming_ = nullptr;
+    const String text = renameInput_->text();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    if (refocus) refocusAfterRename();
+    if (app.hasGone(this, seen)) return;
+    renameInput_->setVisible(false);
+    markDirty();
+    if (!keep || text.empty() || text == node->text()) return;
+    const String before = node->text();
+    const auto id = node->modelId_;
+    if (model_ && id)
+    {
+        // The model tells its views, this one too.
+        if (!model_->setData(model_->indexForId(id), text)) return;
+        if (app.hasGone(this, seen)) return;
+        auto* still = modelNodes_.find(id);
+        if (!still || *still != node) return;
+    }
+    else
+        node->setText(text);
+    nodeRenamed.emit(node, before); // (last)
+}
+
+// The keys go back to the tree when the field that had them closed.
+void TreeView::refocusAfterRename()
+{
+    if (renaming_ || !renameInput_) return;
+    WidgetApp& app = WidgetApp::instance();
+    if (app.focused() == renameInput_) app.setFocused(this);
+}
+
+// The field over the text of its row, which moves with the scroll.
+void TreeView::placeRename()
+{
+    const int row = rowOf(renaming_);
+    if (row < 0) return;
+    Rect track, thumb;
+    const float right = rect_.w - (scrollbar(track, thumb) ? barW_ + 2.f : 2.f);
+    const float x = fmaxf(0.f, fminf(labelX(flatRows_[row]) - 4.f, right - 60.f));
+    renameInput_->setRect({ x, row * rowHeight_ - scrollOffset_ + 1.f, fmaxf(20.f, right - x), rowHeight_ - 2.f });
+}
+
+// The rows between two, both ends in, selected with the selected one.
+void TreeView::selectRows(int from, int to)
+{
+    extra_.clear();
+    for (int i = from < to ? from : to; i <= (from < to ? to : from); ++i)
+        if (flatRows_[i].node != selected_) extra_.push_back(flatRows_[i].node);
 }
 
 float TreeView::maxScroll() const
@@ -766,7 +1033,7 @@ void TreeView::paint(PaintContext& ctx)
             float tx = indX;
             float tcy = rowY + rowHeight_ * 0.5f;
             ctx.fill.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
-            if (row.node->isExpanded())
+            if (row.open)
                 ctx.fillTriangle(tx, tcy - ts * 0.35f, tx + ts, tcy - ts * 0.35f, tx + ts * 0.5f,
                         tcy + ts * 0.5f);
             else
@@ -795,7 +1062,7 @@ void TreeView::paint(PaintContext& ctx)
         float labelRight = textRight;
 
         Color labelColor = row.node->textColor_.a ? row.node->textColor_ : t.textColor;
-        if (row.node->dimmed()) labelColor.a = uint8_t(labelColor.a * 0.5f);
+        if (row.node->dimmed() || !row.match) labelColor.a = uint8_t(labelColor.a * 0.5f);
         float ty = rowY + (rowHeight_ - t.fontSize) * 0.5f + asc;
 
         // the second text: dim, right-aligned, first in line for room (at most half of what is left of the row)
@@ -895,6 +1162,12 @@ void TreeView::paint(PaintContext& ctx)
         ctx.fillRect(barTrack.x, barTrack.y, barTrack.w, barTrack.h);
         ctx.fill.SetColor(ScrollBar::thumbColor(draggingBar_));
         ctx.fillRoundedRect(barThumb.x, barThumb.y, barThumb.w, barThumb.h, 3.f);
+    }
+
+    if (renaming_)
+    {
+        placeRename();
+        renameInput_->paint(ctx);
     }
 
     ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, t.borderColor.a);
@@ -1004,6 +1277,7 @@ void TreeView::onMousePress(MouseEvent& e)
         float triEnd = indX + 11.f;
         if ((e.x - abs.x) < triEnd)
         {
+            if (!filter_.empty()) return; // (the filter says what is open)
             TreeNode* const toggled = row.node;
             toggled->setExpanded(!toggled->isExpanded());
             flatDirty_ = true;
@@ -1021,9 +1295,8 @@ void TreeView::onMousePress(MouseEvent& e)
         {
             // The rows between the selected one and this one, both ends in.
             const int from = rowOf(selected_);
-            extra_.clear();
-            for (int i = from < idx ? from : idx; i <= (from < idx ? idx : from); ++i)
-                if (flatRows_[i].node != selected_) extra_.push_back(flatRows_[i].node);
+            selectRows(from < 0 ? idx : from, idx);
+            lead_ = pressed;
         }
         else if (pressed == selected_)
         {
@@ -1121,6 +1394,7 @@ bool TreeView::isDragSource() const
     Rect track, thumb;
     if (scrollbar(track, thumb) && abs.x + hoverX_ >= track.x) return false;
     const float indX = 4.f + fr.depth * indent_;
+    if (renaming_) return false;
     if (fr.node->hasChildren() && hoverX_ < indX + 11.f) return false;
     return !dragFilter_ || dragFilter_(fr.node);
 }
@@ -1258,10 +1532,7 @@ bool TreeView::labelPoint(const TreeNode* node, float& x, float& y)
 {
     Rect row;
     if (!rowRect(node, row)) return false;
-    const auto& t = Theme::instance();
-    float left = row.x + 4.f + flatRows_[rowOf(node)].depth * indent_ + 11.f;
-    if (node->iconId() != IconId::None) left += t.fontSize + 3.f;
-    x = left + 24.f;
+    x = row.x + labelX(flatRows_[rowOf(node)]) + 24.f;
     y = row.y + row.h * 0.5f;
     return true;
 }
@@ -1289,6 +1560,47 @@ void TreeView::onKeyPress(KeyEvent& e)
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
 
+    if (renameEnabled_ && node && e.key == ig::retained::Key::F2)
+    {
+        e.consumed = true;
+        beginRename(node);
+        return;
+    }
+    if (multiSelect_ && node && e.shift && !e.ctrl)
+    {
+        // The rows from the selected one to where the keys have gone
+        const int lead = lead_ ? rowOf(lead_) : -1;
+        const int from = lead >= 0 ? lead : cur;
+        const int to = listKeyTarget(e.key, from, count, static_cast<int>(rect_.h / rowHeight_));
+        if (to != from)
+        {
+            e.consumed = true;
+            selectRows(cur, to);
+            lead_ = flatRows_[to].node;
+            scrollToRow(to);
+            markDirty();
+            selectionSetChanged.emit(); // (last)
+            return;
+        }
+    }
+    if (multiSelect_ && count > 0 && e.ctrl && e.key == ig::retained::Key::A)
+    {
+        e.consumed = true;
+        if (!node)
+        {
+            setSelectedNode(flatRows_[0].node);
+            if (app.hasGone(this, seen)) return;
+            rebuildFlat(); // (a handler may have changed the tree)
+        }
+        if (flatRows_.empty()) return;
+        selectRows(0, static_cast<int>(flatRows_.size()) - 1);
+        markDirty();
+        selectionSetChanged.emit(); // (last)
+        return;
+    }
+    const bool hadExtra = !extra_.empty();
+    const bool filtered = !filter_.empty();
+
     const int target = listKeyTarget(e.key, cur, count, static_cast<int>(rect_.h / rowHeight_));
     if (target != cur)
     {
@@ -1298,7 +1610,7 @@ void TreeView::onKeyPress(KeyEvent& e)
     else if (e.key == ig::retained::Key::Left && node)
     {
         e.consumed = true;
-        if (node->isExpanded() && node->hasChildren())
+        if (!filtered && node->isExpanded() && node->hasChildren())
         {
             node->setExpanded(false);
             flatDirty_ = true;
@@ -1311,7 +1623,11 @@ void TreeView::onKeyPress(KeyEvent& e)
     else if (e.key == ig::retained::Key::Right && node)
     {
         e.consumed = true;
-        if (!node->isExpanded() && node->hasChildren())
+        if (filtered)
+        {
+            if (flatRows_[cur].open) setSelectedNode(flatRows_[cur + 1].node);
+        }
+        else if (!node->isExpanded() && node->hasChildren())
         {
             node->setExpanded(true);
             flatDirty_ = true;
@@ -1329,6 +1645,7 @@ void TreeView::onKeyPress(KeyEvent& e)
         const int row = rowOf(selected_);
         if (row >= 0) scrollToRow(row);
     }
+    if (hadExtra && extra_.empty()) selectionSetChanged.emit(); // (last)
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1338,6 +1655,50 @@ void TreeView::onKeyPress(KeyEvent& e)
 PropertyGrid::PropertyGrid()
 {
     acceptsFocus_ = true;
+}
+
+PropertyGrid::~PropertyGrid()
+{
+    PropPopup_::release(this);
+}
+
+bool PropertyGrid::left(const PropertyGrid* grid, uint32_t seen, uint32_t generation)
+{
+    return WidgetApp::instance().hasGone(grid, seen) || grid->generation_ != generation;
+}
+
+void PropertyGrid::clearRows()
+{
+    ++generation_;
+    ct::Vector<Widget*> spins;
+    for (const auto& r: rows_)
+    {
+        SpinSlider* spin = nullptr;
+        if (r.type == PropType::Float) spin = std::get<PropFloat>(r.data).spin;
+        else if (r.type == PropType::Int)
+            spin = std::get<PropInt>(r.data).spin;
+        if (spin) spins.push_back(spin);
+    }
+    if (!rows_.empty())
+    {
+        retired_.push_back(ct::Vector<PropRow>());
+        retired_.back().swap(rows_);
+    }
+    memos_.clear();
+    visDirty_ = true;
+    selectedRow_ = hoveredRow_ = hoveredReset_ = activeRow_ = -1;
+    editing_ = draggingSlider_ = false;
+    typing_ = 0;
+    scrollOffset_ = 0.f;
+    markDirty();
+    if (!spins.empty()) removeChildren(spins);
+    if (popup_)
+    {
+        Widget* const popup = popup_;
+        PropPopup_::release(this);
+        WidgetApp& app = WidgetApp::instance();
+        if (app.popup() == popup) app.closePopup();
+    }
 }
 
 int PropertyGrid::addSection(const String& title)
@@ -1400,12 +1761,22 @@ SpinSlider* PropertyGrid::makeSpin(int row, double value, double minimum, double
     spin->setValueNoSignal(value);
     spin->setSuffix(unitOfName(name));
     spin->setVisible(false);
-    spin->valueChanged.connect([this, row](double v) { spinChanged(row, v); });
-    spin->valueFocusEntered.connect([this]() { ++typing_; });
-    spin->valueFocusExited.connect(
-            [this]()
+    // (the generation: a spin of rows taken out may still finish what it was doing)
+    const uint32_t generation = generation_;
+    spin->valueChanged.connect(
+            [this, row, generation](double v)
             {
-                if (typing_ > 0) --typing_;
+                if (generation == generation_) spinChanged(row, v);
+            });
+    spin->valueFocusEntered.connect(
+            [this, generation]()
+            {
+                if (generation == generation_) ++typing_;
+            });
+    spin->valueFocusExited.connect(
+            [this, generation]()
+            {
+                if (generation == generation_ && typing_ > 0) --typing_;
             });
     return spin;
 }
@@ -1415,6 +1786,7 @@ void PropertyGrid::spinChanged(int row, double value)
     if (row < 0 || row >= (int) rows_.size()) return;
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
     auto& r = rows_[row];
     if (r.type == PropType::Float)
     {
@@ -1432,7 +1804,7 @@ void PropertyGrid::spinChanged(int row, double value)
         return;
     // (the row's callback is a handler that may take the grid out of the tree: nothing of it is touched after that, and
     // propertyChanged is not emitted for a grid that is gone, see WidgetApp::hasGone)
-    if (app.hasGone(this, seen)) return;
+    if (left(this, seen, generation)) return;
     markDirty();
     propertyChanged.emit(row); // (last)
 }
@@ -1730,6 +2102,30 @@ const ct::Vector<int>& PropertyGrid::visibleRows() const
 {
     if (!visDirty_) return cachedVisibleRows_;
     cachedVisibleRows_.clear();
+    if (!filter_.empty())
+    {
+        int section = -1; // the one these rows are in, until it is listed
+        bool all = false;
+        for (int i = 0; i < (int) rows_.size(); ++i)
+        {
+            const PropRow& r = rows_[i];
+            const bool match = r.type != PropType::Separator && containsIgnoringCase(r.name, filter_);
+            if (r.type == PropType::Section)
+            {
+                section = i;
+                all = match;
+                if (!match) continue;
+            }
+            else if (!all && !match)
+                continue;
+            else if (section >= 0)
+                cachedVisibleRows_.push_back(section);
+            section = -1;
+            cachedVisibleRows_.push_back(i);
+        }
+        visDirty_ = false;
+        return cachedVisibleRows_;
+    }
     bool collapsed = false;
     for (int i = 0; i < (int) rows_.size(); ++i)
     {
@@ -1800,6 +2196,107 @@ bool PropertyGrid::rowRect(int row, Rect& out) const
     return false;
 }
 
+void PropertyGrid::clampScroll()
+{
+    scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll());
+}
+
+void PropertyGrid::scrollToRow(int row)
+{
+    const auto& vis = visibleRows();
+    for (int i = 0; i < (int) vis.size(); ++i)
+    {
+        if (vis[i] != row) continue;
+        const float top = static_cast<float>(i) * rowHeight_, room = gridHeight();
+        if (top < scrollOffset_) scrollOffset_ = top;
+        else if (top + rowHeight_ > scrollOffset_ + room)
+            scrollOffset_ = top + rowHeight_ - room;
+        break;
+    }
+    clampScroll();
+    markDirty();
+}
+
+void PropertyGrid::setFilter(const String& text)
+{
+    if (text == filter_) return;
+    if (editing_)
+    {
+        WidgetApp& app = WidgetApp::instance();
+        const uint32_t seen = app.deletions();
+        commitEdit();
+        if (app.hasGone(this, seen)) return;
+        if (editing_) cancelEdit(); // (not a number)
+    }
+    filter_ = text;
+    visDirty_ = true;
+    scrollOffset_ = 0.f;
+    hoveredRow_ = hoveredReset_ = -1;
+    if (selectedRow_ >= 0) scrollToRow(selectedRow_);
+    markDirty();
+}
+
+void PropertyGrid::setSectionExpanded(int row, bool expanded)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].type != PropType::Section) return;
+    auto& d = std::get<PropSection>(rows_[row].data);
+    if (d.expanded == expanded) return;
+    d.expanded = expanded;
+    visDirty_ = true;
+    clampScroll();
+    markDirty();
+}
+
+bool PropertyGrid::sectionExpanded(int row) const
+{
+    return row >= 0 && row < (int) rows_.size() && rows_[row].type == PropType::Section &&
+           std::get<PropSection>(rows_[row].data).expanded;
+}
+
+void PropertyGrid::toggleSection(int row)
+{
+    if (!filter_.empty()) return; // (the filter says what is open)
+    const bool open = !sectionExpanded(row);
+    setSectionExpanded(row, open);
+    sectionToggled.emit(row, open); // (last)
+}
+
+bool PropertyGrid::revealRow(int row)
+{
+    if (row < 0 || row >= (int) rows_.size()) return false;
+    if (rows_[row].type != PropType::Section)
+        for (int i = row - 1; i >= 0; --i)
+            if (rows_[i].type == PropType::Section)
+            {
+                setSectionExpanded(i, true);
+                break;
+            }
+    scrollToRow(row);
+    Rect r;
+    return rowRect(row, r);
+}
+
+void PropertyGrid::setResetButtons(bool on)
+{
+    if (resetButtons_ == on) return;
+    resetButtons_ = on;
+    hoveredReset_ = -1;
+    markDirty();
+}
+
+bool PropertyGrid::hasReset(int row) const
+{
+    return resetButtons_ && rowMarked(row) && rows_[row].type != PropType::Section && rows_[row].type != PropType::Separator;
+}
+
+bool PropertyGrid::resetRect(int row, Rect& out) const
+{
+    if (!hasReset(row) || !rowRect(row, out)) return false;
+    out.x += out.w * labelRatio_ - kResetW;
+    out.w = kResetW;
+    return true;
+}
+
 Widget::Vec2f PropertyGrid::sizeHint() const
 {
     return { 280.f, std::max(100.f, visibleTotalHeight() + descHeight_) };
@@ -1810,6 +2307,7 @@ void PropertyGrid::spinStep(int row, int dir)
     if (row < 0 || row >= (int) rows_.size()) return;
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
     auto& r = rows_[row];
     if (r.type == PropType::Int)
     {
@@ -1825,7 +2323,7 @@ void PropertyGrid::spinStep(int row, int dir)
         d.value = clamp(d.value + dir * step, d.min, d.max);
         if (d.onChange) d.onChange(d.value);
     }
-    if (app.hasGone(this, seen)) return; // (the row's callback took the grid out of the tree: see WidgetApp::hasGone)
+    if (left(this, seen, generation)) return; // (the row's callback took the grid out of the tree: see WidgetApp::hasGone)
     markDirty();
     propertyChanged.emit(row); // (last)
 }
@@ -1866,6 +2364,7 @@ void PropertyGrid::commitEdit()
     if (!editing_ || activeRow_ < 0) return;
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
     auto& r = rows_[activeRow_];
     // The number as a person typed it ('.' or ',' for the decimal point, see numtext::parseDecimal); text that is not one keeps the editor open. It is
     // brought into the row's own [min, max] below, so a value that is too big or too small for the row (or for an int) shows the limit.
@@ -1915,8 +2414,9 @@ void PropertyGrid::commitEdit()
     }
     // (the row's callback and propertyChanged are handlers that may take the grid out of the tree: nothing of it is touched
     // after one that did, see WidgetApp::hasGone)
-    if (app.hasGone(this, seen)) return;
-    if (app.emitGone(this, propertyChanged, activeRow_)) return;
+    if (left(this, seen, generation)) return;
+    propertyChanged.emit(activeRow_);
+    if (left(this, seen, generation)) return;
     editing_ = false;
     activeRow_ = -1;
     markDirty();
@@ -1964,7 +2464,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         ctx.fillRect(abs.x, y, abs.w, rowHeight_);
         float ts = 7.f, tx = abs.x + 6.f, tcy = y + rowHeight_ * 0.5f;
         ctx.fill.SetColor(t.textColor.r, t.textColor.g, t.textColor.b, t.textColor.a);
-        if (ds.expanded)
+        if (ds.expanded || !filter_.empty())
             ctx.fillTriangle(tx, tcy - ts * 0.35f, tx + ts, tcy - ts * 0.35f, tx + ts * 0.5f,
                     tcy + ts * 0.5f);
         else
@@ -2001,7 +2501,15 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
 
     // Label
     ctx.font.SetColor(idx == selectedRow_ ? t.selectionText : t.textColor);
-    ctx.printElided({ abs.x + 8.f, y, labelW - 8.f - kTextPad, rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
+    const bool reset = hasReset(idx);
+    ctx.printElided({ abs.x + 8.f, y, labelW - 8.f - (reset ? kResetW : kTextPad), rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
+    if (reset)
+    {
+        const float size = t.fontSize;
+        Color tint = idx == selectedRow_ ? t.selectionText : t.iconColor;
+        if (hoveredReset_ != idx) tint.a = static_cast<uint8_t>(tint.a * 0.6f);
+        ctx.drawIcon(IconId::Refresh, valueX - kResetW + (kResetW - size) * 0.5f, y + (rowHeight_ - size) * 0.5f, size, tint);
+    }
 
     // Column separator
     ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, 50);
@@ -2264,6 +2772,7 @@ void PropertyGrid::placeSpins(float gridY, float gh)
 
 void PropertyGrid::paint(PaintContext& ctx)
 {
+    if (!retired_.empty()) retired_.clear(); // (no callback runs during a paint)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
@@ -2320,22 +2829,31 @@ void PropertyGrid::onMousePress(MouseEvent& e)
 
     if (row.type == PropType::Section)
     {
-        std::get<PropSection>(row.data).expanded = !std::get<PropSection>(row.data).expanded;
-        visDirty_ = true;
-        markDirty();
+        toggleSection(idx);
         return;
     }
     if (row.type == PropType::Separator) return;
 
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
     if (selectedRow_ != idx)
     {
-        if (editing_) commitEdit();
+        if (editing_)
+        {
+            commitEdit();
+            if (left(this, seen, generation)) return;
+        }
         selectedRow_ = idx;
         markDirty();
     }
 
     float labelW = abs.w * labelRatio_, valueX = abs.x + labelW;
-    if (e.x < valueX) return;
+    if (e.x < valueX)
+    {
+        if (e.button == 0 && e.x >= valueX - kResetW && hasReset(idx)) resetRequested.emit(idx); // (last)
+        return;
+    }
     float valueW = abs.w - labelW, pad = 4.f, valTextX = valueX + pad, valW = valueW - pad * 2;
 
     switch (row.type)
@@ -2345,10 +2863,8 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             auto& d = std::get<PropBool>(row.data);
             d.value = !d.value;
             markDirty();
-            WidgetApp& app = WidgetApp::instance();
-            const uint32_t seen = app.deletions();
             if (d.onChange) d.onChange(d.value);
-            if (app.hasGone(this, seen)) return; // (the row's callback took the grid out of the tree: see WidgetApp::hasGone)
+            if (left(this, seen, generation)) return; // (the row's callback took the grid out of the tree: see WidgetApp::hasGone)
             propertyChanged.emit(idx);
             break;
         }
@@ -2363,7 +2879,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             if (editing_)
             {
                 commitEdit();
-                if (editing_) break;
+                if (left(this, seen, generation) || editing_) break;
             }
             int nc = d.components;
             float gap = 2.f, compW = (valW - gap * (nc - 1)) / nc;
@@ -2407,7 +2923,6 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             auto* popup = new PropComboPopup_(this, idx);
             popup->setRect({ popX, popY, popW, popH });
             popup->revealSelected();
-            auto& app = WidgetApp::instance();
             app.showPopup(popup, nullptr);
             app.lendFocus(popup, popup);
             e.consumed = true;
@@ -2438,8 +2953,8 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             else
                 d.hi = clamp(newVal, d.lo, d.max);
             dragStartVal_ = (handle == 0) ? d.lo : d.hi;
-            if (d.onChange) d.onChange(d.lo, d.hi);
             markDirty();
+            if (d.onChange) d.onChange(d.lo, d.hi); // (last)
             break;
         }
         case PropType::Color:
@@ -2465,7 +2980,6 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             if (popY < 0.f) popY = 0.f;
             auto* popup = new ColorPickerPopup_(this, idx);
             popup->setRect({ popX, popY, popW, popH });
-            auto& app = WidgetApp::instance();
             app.showPopup(popup, nullptr);
             app.lendFocus(popup, popup);
             e.consumed = true;
@@ -2493,7 +3007,12 @@ void PropertyGrid::onMouseRelease(MouseEvent& e)
                     startEdit(activeRow_);
             }
             else
-                propertyChanged.emit(activeRow_);
+            {
+                const int row = activeRow_;
+                activeRow_ = -1;
+                propertyChanged.emit(row); // (last)
+                return;
+            }
             if (!editing_) activeRow_ = -1;
         }
     }
@@ -2546,6 +3065,7 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
         if (range > 0.0001f && sliderW > 1.f)
         {
             if (std::abs(e.x - dragStartX_) < 3.0f) return;
+            markDirty(); // (before the callback of the row, which may take the grid out of the tree)
             float ratio = clamp((e.x - sliderX) / sliderW, 0.f, 1.f);
             const float sensitivity = e.shift ? 0.1f : (e.ctrl ? 10.0f : 1.0f);
             const float perPixel =
@@ -2585,7 +3105,6 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
                 else if (row.type == PropType::Vec4 && d.onChange4)
                     d.onChange4(d.value[0], d.value[1], d.value[2], d.value[3]);
             }
-            markDirty();
         }
         return;
     }
@@ -2593,6 +3112,13 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
     if (abs.contains(e.x, e.y) && e.y < abs.y + gridHeight())
     {
         int idx = hitRow(e.y - abs.y);
+        const float resetEnd = abs.x + abs.w * labelRatio_;
+        const int reset = hasReset(idx) && e.x < resetEnd && e.x >= resetEnd - kResetW ? idx : -1;
+        if (reset != hoveredReset_)
+        {
+            hoveredReset_ = reset;
+            markDirty();
+        }
         if (idx != hoveredRow_)
         {
             hoveredRow_ = idx;
@@ -2611,6 +3137,11 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
 
 void PropertyGrid::onMouseLeave()
 {
+    if (hoveredReset_ != -1)
+    {
+        hoveredReset_ = -1;
+        markDirty();
+    }
     if (hoveredRow_ != -1)
     {
         hoveredRow_ = -1;
@@ -2702,7 +3233,7 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
             if (visIdx > 0)
             {
                 selectedRow_ = vis[visIdx - 1];
-                markDirty();
+                scrollToRow(selectedRow_);
             }
         }
         else if (e.key == ig::retained::Key::Down)
@@ -2711,7 +3242,7 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
             if (visIdx < (int) vis.size() - 1)
             {
                 selectedRow_ = vis[visIdx + 1];
-                markDirty();
+                scrollToRow(selectedRow_);
             }
         }
         else if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
@@ -2722,9 +3253,8 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 auto& row = rows_[selectedRow_];
                 if (row.type == PropType::Section)
                 {
-                    auto& ds = std::get<PropSection>(row.data);
-                    ds.expanded = !ds.expanded;
-                    visDirty_ = true;
+                    toggleSection(selectedRow_); // (last)
+                    return;
                 }
                 else if (row.type == PropType::String || row.type == PropType::Float ||
                          row.type == PropType::Int)
@@ -2733,8 +3263,14 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 {
                     auto& db = std::get<PropBool>(row.data);
                     db.value = !db.value;
+                    markDirty();
+                    WidgetApp& app = WidgetApp::instance();
+                    const uint32_t seen = app.deletions();
+                    const uint32_t generation = generation_;
                     if (db.onChange) db.onChange(db.value);
-                    propertyChanged.emit(selectedRow_);
+                    if (left(this, seen, generation)) return;
+                    propertyChanged.emit(selectedRow_); // (last)
+                    return;
                 }
                 markDirty();
             }

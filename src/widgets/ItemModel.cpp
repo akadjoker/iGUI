@@ -1,4 +1,5 @@
 #include "ItemModel.hpp"
+#include "TextMatch.hpp"
 #include <ct/sort.hpp>
 
 AbstractItemModel::AbstractItemModel()
@@ -378,22 +379,6 @@ void SortFilterProxyModel::sourceChanged(const Change& change)
 
     const auto proxy = mapFromSource(change.cell);
     if (proxy.isValid()) dataChanged.emit(proxy);
-}
-
-static unsigned char asciiLower(unsigned char ch)
-{
-    return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
-}
-
-static bool containsIgnoringCase(const String& text, const String& needle)
-{
-    for (size_t start = 0; start + needle.size() <= text.size(); ++start)
-    {
-        size_t i = 0;
-        while (i < needle.size() && asciiLower(text[start + i]) == asciiLower(needle[i])) ++i;
-        if (i == needle.size()) return true;
-    }
-    return false;
 }
 
 void SortFilterProxyModel::rebuild() const
