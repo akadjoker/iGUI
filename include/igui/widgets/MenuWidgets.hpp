@@ -441,8 +441,6 @@ public:
     void layout() override;
     void paint(PaintContext& ctx) override;
 
-    void paint(PaintContext& ctx) override;
-
     void onMousePress(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
