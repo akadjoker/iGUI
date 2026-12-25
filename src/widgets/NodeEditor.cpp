@@ -778,7 +778,10 @@ bool NodeEditor::keyGroup(KeyEvent& e)
     e.consumed = true;
     if (editRequests_) onGroupDeleteRequested.emit(id);
     else
+    {
         removeGroup(id);
+        onGroupRemoved.emit(id); // (last: a handler may destroy the editor)
+    }
     return true;
 }
 
@@ -821,6 +824,107 @@ void NodeEditor::paintGroups(PaintContext& ctx, const Rect& view)
                 groupTitles_[id], fontId);
     }
     ctx.font.scale = 1.0f;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Minimap
+// ─────────────────────────────────────────────────────────────────────────────
+
+void NodeEditor::setMinimap(bool on)
+{
+    if (on == minimap_) return;
+    minimap_ = on;
+    if (!on && dragMode_ == DragMode::Minimap) endDrag();
+    markDirty();
+}
+
+void NodeEditor::setMinimapSize(float w, float h)
+{
+    const float nw = Math::sane(w, minimapW_, 40.0f, 2000.0f), nh = Math::sane(h, minimapH_, 40.0f, 2000.0f);
+    if (nw == minimapW_ && nh == minimapH_) return;
+    minimapW_ = nw;
+    minimapH_ = nh;
+    if (minimap_) markDirty();
+}
+
+// Empty when the editor is too small for it
+Rect NodeEditor::minimapRect() const
+{
+    const Rect b = absoluteRect();
+    const float w = fminf(minimapW_, b.w - 2.0f * kMinimapMargin), h = fminf(minimapH_, b.h - 2.0f * kMinimapMargin);
+    if (w < 16.0f || h < 16.0f) return Rect(0, 0, 0, 0);
+    return Rect(b.x + b.w - kMinimapMargin - w, b.y + b.h - kMinimapMargin - h, w, h);
+}
+
+// The whole graph together with the view, centred in the box with its aspect kept
+NodeEditor::MinimapMap NodeEditor::minimapMap() const
+{
+    MinimapMap m;
+    m.box = minimapRect();
+    const Rect b = absoluteRect();
+    float x0 = panX_, y0 = panY_, x1 = panX_ + b.w / zoom_, y1 = panY_ + b.h / zoom_;
+    auto add = [&](float x, float y, float w, float h)
+    {
+        x0 = fminf(x0, x);
+        y0 = fminf(y0, y);
+        x1 = fmaxf(x1, x + w);
+        y1 = fmaxf(y1, y + h);
+    };
+    for (const auto& g: groups_) add(g.x, g.y, g.w, g.h);
+    for (const auto& n: nodes_) add(n.x, n.y, n.w, nodeHeight(n));
+    const float w = fmaxf(x1 - x0, 1.0f), h = fmaxf(y1 - y0, 1.0f);
+    m.scale = fminf((m.box.w - 8.0f) / w, (m.box.h - 8.0f) / h);
+    m.x = m.box.x + (m.box.w - w * m.scale) * 0.5f - x0 * m.scale;
+    m.y = m.box.y + (m.box.h - h * m.scale) * 0.5f - y0 * m.scale;
+    return m;
+}
+
+void NodeEditor::centreFromMinimap(float mx, float my)
+{
+    const Rect b = absoluteRect();
+    const float x = (mx - minimapDrag_.x) / minimapDrag_.scale - b.w * 0.5f / zoom_;
+    const float y = (my - minimapDrag_.y) / minimapDrag_.scale - b.h * 0.5f / zoom_;
+    setView(x, y, zoom_);
+}
+
+void NodeEditor::paintMinimap(PaintContext& ctx)
+{
+    const MinimapMap m = dragMode_ == DragMode::Minimap ? minimapDrag_ : minimapMap();
+    if (m.box.w <= 0.0f) return;
+    const EditorColors& ec = Theme::instance().editor;
+    const Color& canvas = bgColor_.a > 0 ? bgColor_ : ec.nodeBg;
+    ctx.pushClip(m.box);
+    ctx.fill.SetColor(canvas.r, canvas.g, canvas.b, 235);
+    ctx.fillRect(m.box.x, m.box.y, m.box.w, m.box.h);
+    for (const auto& g: groups_)
+    {
+        ctx.fill.SetColor(g.color.r, g.color.g, g.color.b, static_cast<uint8_t>(g.color.a * 90 / 255));
+        ctx.fillRect(m.x + g.x * m.scale, m.y + g.y * m.scale, fmaxf(1.0f, g.w * m.scale), fmaxf(1.0f, g.h * m.scale));
+    }
+    for (const auto& n: nodes_)
+    {
+        const Color c = !n.error.empty() ? Color(235, 60, 60, 255)
+                : n.selected             ? Color(255, 200, 60, 255)
+                                         : n.headerColor;
+        ctx.fill.SetColor(c.r, c.g, c.b, c.a);
+        ctx.fillRect(m.x + n.x * m.scale, m.y + n.y * m.scale, fmaxf(1.0f, n.w * m.scale),
+                fmaxf(1.0f, nodeHeight(n) * m.scale));
+    }
+    // the view
+    const Rect b = absoluteRect();
+    const float vx = m.x + panX_ * m.scale, vy = m.y + panY_ * m.scale;
+    const float vw = b.w / zoom_ * m.scale, vh = b.h / zoom_ * m.scale;
+    ctx.fill.SetColor(255, 200, 60, 200);
+    ctx.fillRect(vx, vy, vw, 1);
+    ctx.fillRect(vx, vy + vh - 1, vw, 1);
+    ctx.fillRect(vx, vy, 1, vh);
+    ctx.fillRect(vx + vw - 1, vy, 1, vh);
+    ctx.popClip();
+    ctx.fill.SetColor(ec.nodeBorder);
+    ctx.fillRect(m.box.x, m.box.y, m.box.w, 1);
+    ctx.fillRect(m.box.x, m.box.y + m.box.h - 1, m.box.w, 1);
+    ctx.fillRect(m.box.x, m.box.y, 1, m.box.h);
+    ctx.fillRect(m.box.x + m.box.w - 1, m.box.y, 1, m.box.h);
 }
 
 void NodeEditor::paintBox(PaintContext& ctx)
@@ -1139,9 +1243,22 @@ void NodeEditor::onMousePress(MouseEvent& e)
 {
     // Another button does not break into a box or a group move
     if (e.button != 0 && (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup ||
+                                 dragMode_ == DragMode::Minimap ||
                                  (multiSelect_ && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))))
     {
         e.consumed = true;
+        return;
+    }
+
+    // Nothing under the minimap gets the press
+    if (minimap_ && minimapRect().contains(e.x, e.y))
+    {
+        e.consumed = true;
+        if (e.button != 0) return;
+        endDrag();
+        minimapDrag_ = minimapMap();
+        dragMode_ = DragMode::Minimap;
+        centreFromMinimap(e.x, e.y);
         return;
     }
 
@@ -1356,6 +1473,14 @@ void NodeEditor::onMousePress(MouseEvent& e)
 
 void NodeEditor::onMouseRelease(MouseEvent& e)
 {
+    if (dragMode_ == DragMode::Minimap)
+    {
+        e.consumed = true;
+        if (e.button != 0) return;
+        endDrag();
+        markDirty(); // (the map is made again around the new view)
+        return;
+    }
     if (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup)
     {
         e.consumed = true;
@@ -1388,6 +1513,8 @@ void NodeEditor::onMouseRelease(MouseEvent& e)
     if (mode == DragMode::ConnectPin && srcNode >= 0 && srcNode < static_cast<int>(nodes_.size()) &&
             srcPin >= 0 && srcPin < static_cast<int>(nodes_[srcNode].pins.size()))
     {
+        // A link let go over the minimap is just dropped
+        if (minimap_ && minimapRect().contains(e.x, e.y)) return;
         auto hit = hitTest(e.x, e.y);
         if (hit.pin >= 0 && hit.node != srcNode)
         {
@@ -1427,6 +1554,11 @@ void NodeEditor::onMouseMove(MouseEvent& e)
         panX_ = panStartX_ - dx;
         panY_ = panStartY_ - dy;
         markDirty();
+        e.consumed = true;
+    }
+    else if (dragMode_ == DragMode::Minimap)
+    {
+        centreFromMinimap(e.x, e.y);
         e.consumed = true;
     }
     else if (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup)
@@ -1543,6 +1675,7 @@ void NodeEditor::paint(PaintContext& ctx)
     paintNodes(ctx, b);
     if (dragMode_ == DragMode::ConnectPin) paintDragLink(ctx);
     if (dragMode_ == DragMode::Box && dragStarted_) paintBox(ctx);
+    if (minimap_) paintMinimap(ctx);
 
     // Thin border
     ctx.fill.SetColor(ec.nodeBorder);

@@ -804,6 +804,7 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_compile_features(igui_node_groups_tests PRIVATE cxx_std_17)
         target_include_directories(igui_node_groups_tests PRIVATE adapters/zen/include)
         target_link_libraries(igui_node_groups_tests PRIVATE igui_widgets)
+        target_link_options(igui_node_groups_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_node_groups COMMAND igui_node_groups_tests)
 
         # TreeView and PropertyGrid: the filter, the rename in the row, the keys of the selection, the reset button, rows taken out by a callback

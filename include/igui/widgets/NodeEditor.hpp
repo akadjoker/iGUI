@@ -19,6 +19,7 @@ namespace retained
 //  - Selection with highlight
 //  - Node drag with optional snap-to-grid
 //  - Titled frames around nodes, which move what is inside them
+//  - Optional minimap
 //  - Smooth cubic-Bezier connection lines
 //
 //  Usage:
@@ -255,6 +256,17 @@ public:
         return zoom_;
     }
 
+    /// @brief A map of the whole graph in the bottom right corner (off by default): a press or a drag
+    ///        in it centres the view there.
+    void setMinimap(bool on);
+    /// @brief Whether the minimap is shown.
+    bool minimap() const
+    {
+        return minimap_;
+    }
+    /// @brief Set the size of the minimap in pixels (40 to 2000; it never gets larger than the editor).
+    void setMinimapSize(float w, float h);
+
     /// @brief Set the background color.
     void setBgColor(const Color& c)
     {
@@ -267,6 +279,8 @@ public:
     /// @brief Emitted at the release for each frame a drag moved or resized (the carried nodes emit
     ///        onNodeMoved).
     Signal<int> onGroupMoved;
+    /// @brief Emitted after Delete took a frame out (no edit requests); its old index.
+    Signal<int> onGroupRemoved;
     /// @brief Edit requests: Delete on the selected frame.
     Signal<int> onGroupDeleteRequested;
     /// @brief Emitted by a double click on the title bar of a frame.
@@ -343,7 +357,8 @@ private:
         ConnectPin,
         Box,
         MoveGroup,
-        ResizeGroup
+        ResizeGroup,
+        Minimap
     };
     DragMode dragMode_ = DragMode::None;
     void endDrag();
@@ -406,6 +421,23 @@ private:
     void releaseGroup();
     bool keyGroup(KeyEvent& e);
     void paintGroups(PaintContext& ctx, const Rect& view);
+
+    // Minimap
+    struct MinimapMap
+    {
+        Rect box;                  // screen
+        float x = 0, y = 0;        // screen position of the graph origin
+        float scale = 1;
+    };
+    bool minimap_ = false;
+    float minimapW_ = 180, minimapH_ = 120;
+    MinimapMap minimapDrag_; // as it was at the press, so that the view does not run away from the pointer
+    static constexpr float kMinimapMargin = 8;
+
+    Rect minimapRect() const;
+    MinimapMap minimapMap() const;
+    void centreFromMinimap(float mx, float my);
+    void paintMinimap(PaintContext& ctx);
 
     // Layout constants
     static constexpr float kNodeHeaderH = 24;

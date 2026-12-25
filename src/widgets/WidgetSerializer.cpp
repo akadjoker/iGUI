@@ -1939,6 +1939,9 @@ struct WidgetFields
         io.value("bgColor", &NodeEditor::bgColor_);
         io.value("gridSnap", &NodeEditor::gridSnap_, 0.0f, 10000.0f);
         io.value("multiSelect", &NodeEditor::multiSelect_);
+        io.value("minimap", &NodeEditor::minimap_);
+        io.value("minimapWidth", &NodeEditor::minimapW_, 40.0f, 2000.0f);
+        io.value("minimapHeight", &NodeEditor::minimapH_, 40.0f, 2000.0f);
     }
     static void loaded(NodeEditor& w, const json&)
     {

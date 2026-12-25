@@ -1,5 +1,6 @@
 // NodeEditor frames around nodes (and the minimap): the mouse and the keys, what moves with a frame, handlers that change the graph or
 // take the editor away, and bad input. With an argument, a picture of an editor is written there (PPM).
+#include "AllocCounter.hpp"
 #include "RasterScreen.hpp"
 
 #include <igui/widgets/NodeEditor.hpp>
@@ -209,13 +210,29 @@ void testKeys()
         s.h.key(Key::Escape);
         check(s.ed->selectedGroup() == -1, "Escape lets go");
         s.click(100, 30);
+        ct::Vector<int> gone;
+        s.ed->onGroupRemoved.connect([&](int i) { gone.push_back(i); });
         s.h.key(Key::Delete);
         check(s.ed->groupCount() == 0 && s.ed->nodeCount() == 3, "Delete removes the frame only");
+        check(gone.size() == 1 && gone[0] == 0, "and says which");
+        s.ed->addGroup("again", 20, 20, 400, 200);
+        s.ed->removeGroup(0);
+        check(gone.size() == 1, "no signal when the application removes one");
+    }
+    {
+        Stage s;
+        s.click(100, 30);
+        s.ed->onGroupRemoved.connect([&](int) { s.ed->clearAll(); });
+        s.h.key(Key::Delete);
+        s.h.frames(2);
+        check(s.ed->groupCount() == 0 && s.ed->nodeCount() == 0, "cleared by the handler");
     }
     Stage s(true, true);
+    int removed = 0;
+    s.ed->onGroupRemoved.connect([&](int) { ++removed; });
     s.click(100, 30);
     s.h.key(Key::Delete);
-    check(s.ed->groupCount() == 1 && s.deletes.size() == 1 && s.deletes[0] == 0, "with requests it asks");
+    check(removed == 0 && s.ed->groupCount() == 1 && s.deletes.size() == 1 && s.deletes[0] == 0, "with requests it asks");
     s.h.key(Key::A, false, true);
     check(s.ed->selectedGroup() == -1 && s.ed->node(2).selected, "Ctrl+A takes the nodes");
 }
@@ -249,9 +266,9 @@ void testSafety()
         s.h.up();
         check(s.ed->groupCount() == 0, "cleared during the drag");
     }
-    for (int which = 0; which < 6; ++which)
+    for (int which = 0; which < 7; ++which)
     {
-        Stage s(true, true);
+        Stage s(true, which != 6);
         NodeEditor* ed = s.ed;
         bool gone = false;
         auto kill = [&]()
@@ -266,6 +283,7 @@ void testSafety()
         if (which == 3) ed->onGroupDeleteRequested.connect([&](int) { kill(); });
         if (which == 4) ed->onGroupMoved.connect([&](int) { kill(); });
         if (which == 5) ed->onNodeMoved.connect([&](int, float, float) { kill(); });
+        if (which == 6) ed->onGroupRemoved.connect([&](int) { kill(); });
         if (which == 1)
         {
             s.wait();
@@ -274,12 +292,12 @@ void testSafety()
         }
         else if (which == 2)
             s.click(100, 30, 1);
-        else if (which >= 4)
+        else if (which == 4 || which == 5)
             s.drag(100, 30, 130, 50);
         else
         {
             s.click(100, 30);
-            if (which == 3) s.h.key(Key::Delete);
+            if (which == 3 || which == 6) s.h.key(Key::Delete);
         }
         s.h.frames(3);
         check(gone, "the editor taken away by a handler");
@@ -292,6 +310,82 @@ void testSafety()
         s.click(100, 30);
         check(s.selected == -1 && s.ed->groupCount() == 0, "cleared by the selection signal");
     }
+}
+
+void testMinimap()
+{
+    printf("-- minimap\n");
+    Stage s(true);
+    check(!s.ed->minimap(), "off by default");
+    s.ed->setMinimap(true);
+    s.h.frame();
+    // bottom right: 180 by 120 at (512, 372)
+    s.ed->addNode("under", 540, 400);
+    s.h.frame();
+    s.press(600, 430);
+    check(!s.ed->node(3).selected && s.nodePicked == 0 && s.changes == 0, "the press does not reach the node under it");
+    const float px = s.ed->panX(), py = s.ed->panY();
+    check(px != 0 || py != 0, "and centres the view");
+    s.h.moveTo(620, 440);
+    check(s.ed->panX() > px && s.ed->panY() > py, "a drag follows");
+    const float dx = s.ed->panX() - px;
+    s.h.moveTo(600, 430);
+    check(fabsf(s.ed->panX() - px) < 0.01f && dx > 0, "the map holds still during the drag");
+    s.h.up();
+    check(s.ed->zoom() == 1.0f && s.nodeAt(3, 540, 400), "nothing else changed");
+
+    s.ed->setView(0, 0, 1);
+    s.click(600, 430, 1);
+    check(s.menu == -1 && s.ed->panX() == 0, "a right press does nothing");
+    s.h.moveTo(600, 430);
+    s.h.wheel(1.0f);
+    check(s.ed->zoom() > 1.0f, "the wheel zooms");
+
+    s.ed->setView(0, 0, 1);
+    s.press(600, 430);
+    s.ed->clearAll();
+    s.h.moveTo(610, 430);
+    s.ed->setMinimap(false);
+    s.h.moveTo(650, 450);
+    const float held = s.ed->panX();
+    s.h.moveTo(680, 470);
+    s.h.up();
+    check(s.ed->panX() == held, "switched off during the drag");
+
+    s.ed->setMinimap(true);
+    s.ed->setMinimapSize(NAN, -3);
+    s.ed->setMinimapSize(INFINITY, 100);
+    s.h.frame();
+    s.ed->setRect({ 0, 0, 20, 20 });
+    s.h.frame();
+    s.click(10, 10);
+    check(isfinite(s.ed->panX()) && isfinite(s.ed->panY()), "bad sizes and a tiny editor");
+
+    s.ed->setMinimapSize(200, 150);
+    const auto file = WidgetSerializer::save(s.ed);
+    Harness other;
+    NodeEditor* copy = static_cast<NodeEditor*>(WidgetSerializer::load(file, other.root()));
+    check(copy && copy->minimap(), "saved");
+    const auto again = WidgetSerializer::save(copy);
+    check(again.dump() == file.dump(), "with its size");
+}
+
+void testMany()
+{
+    printf("-- many nodes\n");
+    Stage s;
+    for (int i = 0; i < 5000; ++i) s.ed->addNode("n", static_cast<float>(i % 100) * 400.0f, static_cast<float>(i / 100) * 200.0f);
+    s.ed->setMinimap(true);
+    s.h.frames(4);
+    s.press(600, 430);
+    const unsigned long long before = gAllocs;
+    for (int i = 0; i < 20; ++i) s.h.moveTo(600.0f + i * 2.0f, 430.0f + i);
+    const unsigned long long during = gAllocs - before;
+    s.h.up();
+    char what[96];
+    snprintf(what, sizeof what, "20 frames of a drag in the map allocate nothing (%llu)", during);
+    check(during == 0, what);
+    check(isfinite(s.ed->panX()) && s.ed->panX() > 1000.0f, "the whole graph is in the map");
 }
 
 void picture(const char* path)
@@ -318,6 +412,8 @@ void picture(const char* path)
     ed->setGroupColor(1, Color(110, 160, 90, 255));
     ed->addGroup("nested", 250, 340, 160, 120);
     ed->selectGroup(0);
+    ed->setGroupTitle(1, "Animation with a rather long title that certainly does not fit in this frame");
+    ed->setMinimap(true);
     ed->setView(0, 0, 1);
     h.frames(3);
     const Shot shot = screen.take();
@@ -342,6 +438,8 @@ int main(int argc, char** argv)
     testMouse(true);
     testKeys();
     testSafety();
+    testMinimap();
+    testMany();
     if (argc > 1) picture(argv[1]);
     printf(failures() ? "%d checks failed\n" : "ok\n", failures());
     return failures() ? 1 : 0;
