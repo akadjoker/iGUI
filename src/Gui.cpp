@@ -7134,6 +7134,15 @@ bool Context::vSliderInt(StringView labelText, int& value, int minimum, int maxi
 // para mudar o valor e que abre um campo de texto quando se carrega sem mexer.
 // Como o slider, é um só caminho em double com o tipo a decidir o arredondamento
 // e o formato do valor (ver o comentário do sliderCore).
+double Context::keyStepTweak(KeyCode first, KeyCode second) const
+{
+    const uint32_t index = static_cast<uint32_t>(
+            keyPressed_[static_cast<uint32_t>(first)] ? first : second);
+    if (keyControl_[index] || keyDown_[static_cast<uint32_t>(KeyCode::Control)]) return 0.1;
+    if (keyShift_[index] || keyDown_[static_cast<uint32_t>(KeyCode::Shift)]) return 10.0;
+    return 1.0;
+}
+
 bool Context::dragCore(StringView labelText, double& value, double minimum, double maximum,
         double speed, const NumericKind& kind, const Rect& bounds, unsigned flags,
         const char* format)
@@ -7191,6 +7200,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                                              maximum, logarithmic),
                 0.0, 1.0);
         edit->moved = false;
+        dragTweak_ = 1.0;
+        dragLastX_ = dragStartX_;
     }
     if (!edit->editing && activeWidget_ == InvalidWidgetId && hasKeyboardFocus(id) &&
             disabledDepth_ == 0u)
@@ -7211,7 +7222,10 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
         }
         else if (navigationHere() && (leftPressed_ || rightPressed_))
         {
-            const double step = integer && speed < 1.0 ? 1.0 : speed;
+            const double tweak = (flags & SliderFlags::SpeedTweaks) != 0u
+                                         ? keyStepTweak(KeyCode::Left, KeyCode::Right)
+                                         : 1.0;
+            const double step = integer && speed * tweak < 1.0 ? 1.0 : speed * tweak;
             double next = value + (rightPressed_ ? step : -step);
             if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
                 for (int steps = 1; steps <= 100; ++steps)
@@ -7229,18 +7243,40 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
     {
         const double x = static_cast<double>(
                 pointer_.released[left] ? pointer_.releasedPosition[left].x : pointer_.position.x);
+        double tweak = 1.0;
+        if ((flags & SliderFlags::SpeedTweaks) != 0u)
+        {
+            if (keyDown_[static_cast<uint32_t>(KeyCode::Alt)]) tweak *= 0.01;
+            if (keyDown_[static_cast<uint32_t>(KeyCode::Shift)] || pointer_.pressedShift[left])
+                tweak *= 10.0;
+        }
+        if (tweak != dragTweak_)
+        {
+            // What was already dragged stays: only the movement from here on changes.
+            if (edit->moved)
+            {
+                dragStartValue_ = value;
+                dragStartX_ = dragLastX_;
+                dragStartNorm_ = clampDouble(sliderNormDouble(clampDouble(value, minimum, maximum),
+                                                     minimum, maximum, logarithmic),
+                        0.0, 1.0);
+            }
+            dragTweak_ = tweak;
+        }
+        dragLastX_ = x;
         const double delta = x - dragStartX_;
         if (fabs(delta) >= 3.0) edit->moved = true;
         if (edit->moved)
         {
-            double next = dragStartValue_ + delta * speed;
+            double next = dragStartValue_ + delta * speed * tweak;
             // Numa escala logarítmica o arrasto também é: os mesmos pixels valem
             // mais em cima do que em baixo, que é o que o slider logarítmico
             // promete (o ImGui faz o mesmo no DragBehaviorT).
             if (logarithmic)
             {
                 const double norm =
-                        clampDouble(dragStartNorm_ + delta * speed / (maximum - minimum), 0.0, 1.0);
+                        clampDouble(dragStartNorm_ + delta * speed * tweak / (maximum - minimum),
+                                0.0, 1.0);
                 next = sliderValueFromNormDouble(norm, minimum, maximum, true);
             }
             if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
@@ -18564,21 +18600,26 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
         const bool logarithmic =
                 sliderLogarithmic(static_cast<float>(minimum), static_cast<float>(maximum), flags);
         const double held = clampDouble(value, low, high);
+        const double tweak = (flags & SliderFlags::SpeedTweaks) == 0u ? 1.0
+                             : vertical ? keyStepTweak(KeyCode::Up, KeyCode::Down)
+                                        : keyStepTweak(KeyCode::Left, KeyCode::Right);
+        const double step = 0.01 * tweak;
         const double norm = clampDouble(sliderNormDouble(held, minimum, maximum, logarithmic) +
-                                                direction * 0.01, 0.0, 1.0);
+                                                direction * step, 0.0, 1.0);
         double nextValue = sliderValueFromNormDouble(norm, minimum, maximum, logarithmic);
         if (integer)
         {
             const double sign = minimum < maximum ? direction : -direction;
             nextValue = floor(nextValue + 0.5);
-            if (nextValue == held) nextValue = clampDouble(held + sign, low, high);
+            // The slow step of an integer is one unit.
+            if (nextValue == held || tweak < 1.0) nextValue = clampDouble(held + sign, low, high);
         }
         else if ((flags & SliderFlags::RoundToFormat) != 0u)
         {
             // A step smaller than the format shows would never move: take more of them.
             for (int steps = 1; steps <= 100; ++steps)
             {
-                const double at = clampDouble(norm + direction * 0.01 * (steps - 1), 0.0, 1.0);
+                const double at = clampDouble(norm + direction * step * (steps - 1), 0.0, 1.0);
                 nextValue = clampDouble(roundToFormat(sliderValueFromNormDouble(at, minimum,
                                                               maximum, logarithmic),
                                                 format),

@@ -301,6 +301,96 @@ void testOptionsMenu()
     check(drawn(s.frame(picker), "Hue wheel") != nullptr, "the menu opens again");
 }
 
+void testSpeedTweaks()
+{
+    Scene s;
+    float value = 0.0f, slid = 50.0f;
+    int whole = 50;
+    unsigned flags = 0u;
+    ig::Rect box, track, integer;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.dragFloat("d", value, -10000.0f, 10000.0f, 1.0f, 200.0f, flags);
+        box = c.itemRect();
+        c.sliderFloat("s", slid, 0.0f, 100.0f, 300.0f, flags);
+        track = c.itemRect();
+        c.sliderInt("i", whole, 0, 10000, 300.0f, flags);
+        integer = c.itemRect();
+        c.endWindow();
+    };
+    const auto key = [&](ig::KeyCode code, bool down)
+    {
+        s.context.pushEvent(down ? ig::Event::keyDown(code) : ig::Event::keyUp(code));
+        s.frame(build);
+    };
+    const auto drag = [&]()
+    {
+        value = 0.0f;
+        const float x = box.x + 40.0f, y = box.y + box.height * 0.5f;
+        s.harness.drag(x, y, x + 100.0f, y, build);
+        s.frame(build);
+        return value;
+    };
+    s.frame(build);
+    check(near(drag(), 100.0f), "a plain drag");
+    key(ig::KeyCode::Alt, true);
+    check(near(drag(), 100.0f), "Alt does nothing without the flag");
+    flags = ig::Context::SliderFlags::SpeedTweaks;
+    check(near(drag(), 1.0f), "Alt drags at a hundredth");
+    key(ig::KeyCode::Alt, false);
+    key(ig::KeyCode::Shift, true);
+    check(near(drag(), 1000.0f), "Shift drags ten times faster");
+    key(ig::KeyCode::Shift, false);
+
+    // Changing the factor during a drag keeps what was dragged.
+    value = 0.0f;
+    const float x = box.x + 40.0f, y = box.y + box.height * 0.5f;
+    s.context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+    s.frame(build);
+    s.context.pushEvent(ig::Event::pointerMove(x + 50.0f, y));
+    s.frame(build);
+    key(ig::KeyCode::Alt, true);
+    check(near(value, 50.0f), "no jump when Alt goes down");
+    s.context.pushEvent(ig::Event::pointerMove(x + 150.0f, y));
+    s.frame(build);
+    check(near(value, 51.0f), "the rest is slow");
+    s.context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x + 150.0f, y));
+    s.frame(build);
+    key(ig::KeyCode::Alt, false);
+
+    s.context.setKeyboardNavigation(true);
+    const auto arrow = [&](bool control, bool shift)
+    {
+        s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Right, control, shift));
+        s.frame(build);
+        s.context.pushEvent(ig::Event::keyUp(ig::KeyCode::Right));
+        s.frame(build);
+    };
+    const auto focus = [&](const ig::Rect& rect, float& variable, float reset)
+    {
+        s.clickAt(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f, build);
+        variable = reset;
+        s.frame(build);
+    };
+    focus(track, slid, 50.0f);
+    arrow(false, false);
+    check(near(slid, 51.0f), "a key step is a hundredth of the range");
+    arrow(true, false);
+    check(near(slid, 51.1f), "Control makes it ten times smaller");
+    arrow(false, true);
+    check(near(slid, 61.1f), "Shift makes it ten times larger");
+    float dummy = 0.0f;
+    focus(integer, dummy, 0.0f);
+    whole = 50;
+    s.frame(build);
+    arrow(true, false);
+    check(whole == 51, "the slow integer step is one");
+    flags = 0u;
+    arrow(false, true);
+    check(whole == 151, "Shift does nothing without the flag");
+}
+
 } // namespace
 
 int main()
@@ -310,6 +400,7 @@ int main()
     testInputHsv();
     testRows();
     testOptionsMenu();
+    testSpeedTweaks();
     if (gFailures == 0) printf("all colour and tools checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }

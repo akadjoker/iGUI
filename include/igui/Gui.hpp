@@ -1346,7 +1346,11 @@ public:
             AllowOutOfRange = 1u << 3,
             /// A dragged value is rounded to what the format shows (ImGui does it
             /// by default; here it is asked for). Typed values are kept as typed.
-            RoundToFormat = 1u << 4
+            RoundToFormat = 1u << 4,
+            /// Modifiers change the speed, as ImGui does without NoSpeedTweaks. A
+            /// dragged box: Alt 1/100, Shift 10x (held, or Shift at the press); arrow
+            /// keys on a box or a slider: Control 1/10, Shift 10x.
+            SpeedTweaks = 1u << 5
         };
     };
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
@@ -3934,6 +3938,12 @@ private:
     // O valor no início do arrasto na escala da pista (0..1): é o que faz um drag
     // logarítmico andar depressa em cima e devagar em baixo.
     double dragStartNorm_;
+    // SpeedTweaks: the factor in use and the pointer of the previous frame, to start
+    // again from there when the factor changes.
+    double dragTweak_ = 1.0;
+    double dragLastX_ = 0.0;
+    // Factor of an arrow key step under SpeedTweaks.
+    double keyStepTweak(KeyCode left, KeyCode right) const;
     float tooltipDelay_;
     // Duplo clique: o instante e o sítio da última carregada de cada botão, e o
     // botão cujo clique deste frame foi um duplo (ver isPointerDoubleClicked).
