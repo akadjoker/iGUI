@@ -12,6 +12,7 @@
 #include "Gallery.hpp"
 #include "IguiGallery.hpp"
 
+#include <igui/ConsoleView.hpp>
 #include <igui/FontInspector.hpp>
 #include <igui/Gui.hpp>
 
@@ -94,6 +95,7 @@ struct Panel
     bool showDebugLog;
     bool showIdStack = false;
     bool showFontInspector = false;
+    bool showConsole = false;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -187,7 +189,7 @@ float g_fontSize = gallery::kFontSize;
 // O tamanho do atlas, só para a secção "Fonts" o dizer.
 unsigned g_atlasWidth = 0u;
 unsigned g_atlasHeight = 0u;
-const ig::FontAtlas* g_atlas = nullptr;
+ig::FontAtlas* g_atlas = nullptr;
 
 void item()
 {
@@ -243,6 +245,41 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
 }
 
+// The Console of the Examples menu.
+void consoleCommand(ig::ConsoleView& console, ig::StringView command, void*)
+{
+    if (command == ig::StringView("CLEAR")) console.clear();
+    else if (command == ig::StringView("HELP"))
+        console.add("Commands: HELP, HISTORY, CLEAR, CLASSIFY");
+    else
+        console.add("Unknown command", ig::ConsoleView::Level::Error);
+}
+
+void consoleWindow(ig::Context& ui)
+{
+    static ig::ConsoleView console;
+    static bool started = false;
+    if (!started)
+    {
+        const ig::StringView words[] = { "HELP", "HISTORY", "CLEAR", "CLASSIFY" };
+        console.setCompletions(ig::Span<const ig::StringView>(words, 4u));
+        console.setCommandHandler(consoleCommand);
+        console.add("Welcome to Dear iGUI!");
+        console.add("Enter 'HELP' for help, Tab completes.");
+        console.add("a warning", ig::ConsoleView::Level::Warning);
+        console.add("[error] something went wrong", ig::ConsoleView::Level::Error);
+        started = true;
+    }
+    ig::Context::WindowOptions options;
+    options.saveSettings = false;
+    if (ui.beginWindow("Example: Console", ig::Rect(40.0f, 140.0f, 520.0f, 420.0f), options,
+                &g_panel.showConsole))
+    {
+        console.draw(ui, "console", ui.availableHeight());
+        ui.endWindow();
+    }
+}
+
 // ── Configuration ────────────────────────────────────────────────────────────
 void sectionConfiguration(ig::Context& ui, gallery::State& s)
 {
@@ -270,10 +307,31 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
     item();
     changed = ui.dragFloat("tooltipDelay", config.tooltipDelay, 0.0f, 2.0f, 0.01f) || changed;
     item();
+    // Turned off here it comes back by the keyboard, and the other way round.
+    changed = ui.checkbox("mouseInput", config.mouseInput) || changed;
+    ui.sameLine();
+    changed = ui.checkbox("keyboardInput", config.keyboardInput) || changed;
+    ui.sameLine();
+    changed = ui.checkbox("drawMouseCursor", config.drawMouseCursor) || changed;
+    item();
+    changed = ui.checkbox("errorChecks", config.errorChecks) || changed;
+    ui.sameLine();
+    char errors[64];
+    snprintf(errors, sizeof(errors), "%d errors, last: %s", ui.errorCount(),
+            ui.lastError().scope);
+    ui.label(errors);
+    item();
+    if (!config.mouseInput && !config.keyboardInput) config.mouseInput = true;
     if (changed) ui.setConfig(config);
-    gap(ui, gallery::Section::Configuration,
-            "do ImGuiIO: NoMouse/NoKeyboard, o MouseDrawCursor, os BackendFlags e as opcoes "
-            "de recuperacao de erros (o resto esta no ContextConfig)");
+    unsigned backend = ui.backendFlags();
+    ui.beginDisabled();
+    ui.checkboxFlags("PointerCursors", backend, ig::BackendFlags::PointerCursors);
+    ui.sameLine();
+    ui.checkboxFlags("Clipboard", backend, ig::BackendFlags::Clipboard);
+    ui.sameLine();
+    ui.checkboxFlags("TextureUpdates", backend, ig::BackendFlags::TextureUpdates);
+    ui.endDisabled();
+    item();
     ui.separatorText("General");
     ui.checkbox("O teu primeiro checkbox", s.flag[0]);
     item();
@@ -286,14 +344,22 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
     ui.separatorText("Capture/Logging");
     static ig::String captured;
     // Both logs run to the end of the frame: endFrame() closes them.
-    if (ui.button("Log To Clipboard")) ui.logToClipboard();
+    static ig::Context::LogOptions log;
+    ui.checkbox("Decorations", log.decorations);
+    ui.sameLine();
+    bool openNodes = log.autoOpenDepth > 0;
+    if (ui.checkbox("Open the closed nodes", openNodes)) log.autoOpenDepth = openNodes ? 2 : 0;
+    item();
+    if (ui.button("Log To Clipboard")) ui.logToClipboard(log);
     item();
     ui.sameLine();
     if (ui.button("Log To Buffer"))
     {
         captured.clear();
-        ui.logToString(captured);
+        ui.logToString(captured, log);
     }
+    ui.sameLine();
+    if (ui.button("Log To Console")) ui.logToConsole(log);
     item();
     if (!ui.isLogging() && !captured.empty()) ui.textWrapped(captured);
 }
@@ -560,6 +626,8 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     ui.sameLine();
     ui.checkboxFlags("OptionsMenu", s.colorFlags, ColorFlags::OptionsMenu);
     item();
+    ui.checkboxFlags("DragDrop", s.colorFlags, ColorFlags::DragDrop);
+    item();
     ui.separatorText("Inline color editor");
     ig::Color c3 = ig::Color::FromFloat(s.col3[0], s.col3[1], s.col3[2]);
     ui.colorEdit("ColorEdit3/4", c3, 0.0f, 24.0f);
@@ -593,6 +661,22 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     item();
     if (ui.colorButton("color button", ig::Color(80u, 140u, 220u, 255u), 120.0f, 30.0f))
         s.f1 = 0.25f;
+    item();
+    ui.separatorText("Palette");
+    // Click takes a colour, right click stores one, and they can be dragged.
+    static ig::Color palette[24];
+    static bool paletteMade = false;
+    if (!paletteMade)
+        for (int i = 0; i < 24; ++i)
+            palette[i] = ig::Color::FromHSV(static_cast<float>(i) / 24.0f, 0.7f, 0.85f);
+    paletteMade = true;
+    ig::Color picked = ig::Color::FromFloat(s.col4[0], s.col4[1], s.col4[2]);
+    if (ui.colorPaletteEdit("palette", ig::Span<ig::Color>(palette, 24u), picked))
+    {
+        s.col4[0] = static_cast<float>(picked.r) / 255.0f;
+        s.col4[1] = static_cast<float>(picked.g) / 255.0f;
+        s.col4[2] = static_cast<float>(picked.b) / 255.0f;
+    }
     item();
 }
 
@@ -2093,6 +2177,14 @@ void sectionWidgetsTooltips(ig::Context& ui, gallery::State& s)
     }
     ui.tooltip("Tooltip so com texto");
     item();
+    static bool follow = false;
+    ui.checkbox("Tooltip que segue o ponteiro", follow);
+    item();
+    if (follow && ui.beginTooltipAtPointer())
+    {
+        ui.label("sem item nenhum por baixo");
+        ui.endTooltip();
+    }
 }
 
 // ── Layout & Scrolling ───────────────────────────────────────────────────────
@@ -2127,7 +2219,19 @@ void sectionLayoutAndScrolling(ig::Context& ui, gallery::State& s)
     ui.sliderFloat("valor", s.f1, 0.0f, 1.0f);
     ui.endGroup();
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling, "as colunas antigas (Columns/BeginColumns)");
+    ui.separatorText("colunas");
+    if (ui.beginColumns("columns", 3))
+    {
+        char cell[32];
+        for (int i = 0; i < 9; ++i)
+        {
+            snprintf(cell, sizeof(cell), "coluna %d, linha %d", ui.columnIndex(), i / 3);
+            ui.label(cell);
+            ui.nextColumn();
+        }
+        ui.endColumns();
+    }
+    item();
     // "Widgets Width" do demo: a largura fixa por item. Os rótulos vão
     // escondidos com "##" como lá, senão o texto muda a largura que se mede.
     ui.separatorText("largura do item");
@@ -2696,8 +2800,10 @@ int gDemoFontCount = 0;
 ig::FontId gFontDefault;
 ig::TextureId gAtlasTexture;
 
-void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts)
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts,
+        bool console)
 {
+    g_panel.showConsole = console;
     g_panel.showIdStack = idStack;
     g_panel.showFontInspector = fonts;
     g_panel.showStyleEditor = styleEditor;
@@ -3247,10 +3353,10 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
         if (ui.beginMenu("Examples"))
         {
             gallery::reportGap("Menu", "os ~20 apps de exemplo do demo (Main menu bar, "
-                                       "Assets Browser, Console, Documents, Log, Property "
+                                       "Assets Browser, Documents, Log, Property "
                                        "editor, Simple layout, Auto-resizing window, ...)");
             ui.menuItem("Main menu bar");
-            ui.menuItem("Console");
+            if (ui.menuItem("Console")) g_panel.showConsole = true;
             ui.menuItem("Documents");
             ui.menuItem("Property editor");
             ui.endMenu();
@@ -3357,10 +3463,11 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
         if (ui.beginWindow("Font Atlas", ig::Rect(30.0f, 110.0f, 510.0f, 680.0f), options,
                     &g_panel.showFontInspector))
         {
-            inspector.draw(ui, *g_atlas);
+            inspector.drawEditable(ui, *g_atlas);
             ui.endWindow();
         }
     }
+    if (g_panel.showConsole) consoleWindow(ui);
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

@@ -178,8 +178,8 @@ void usage()
            "  --font=FILE e o tipo de letra dos dois paineis; --fonts-dir=DIR (misc/fonts\n"
            "  do ImGui) tem as faces extra que a seccao 'Fonts' mostra, em ambos os lados.\n"
            "  SECCAO e o nome de uma seccao do demo: 'Combo', 'Basic', 'Tables & Columns'.\n"
-           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack' e 'fonts'\n"
-           "  (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
+           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack', 'fonts' e\n"
+           "  'console' (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
            "  --click=X,Y carrega no painel do iGUI nesse ponto (para os popups, que\n"
            "  nao abrem sem rato, aparecerem numa captura), o --hover=X,Y poe o\n"
            "  ponteiro nesse ponto sem clicar (e o que abre um submenu, que abre por\n"
@@ -406,7 +406,8 @@ int main(int argc, char** argv)
                 all || tools.find("metrics") != std::string::npos,
                 all || tools.find("about") != std::string::npos,
                 all || tools.find("idstack") != std::string::npos,
-                all || tools.find("fonts") != std::string::npos);
+                all || tools.find("fonts") != std::string::npos,
+                all || tools.find("console") != std::string::npos);
     }
     if (!onlySection.empty() && !igui_gallery::setOnlySection(onlySection.c_str()))
     {
