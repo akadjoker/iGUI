@@ -1122,7 +1122,14 @@ public:
             /// O que está escrito vê-se como pontos.
             Password = 1u << 7,
             /// Só se lê: o clique e o foco continuam a valer, o texto não se mexe.
-            ReadOnly = 1u << 8
+            ReadOnly = 1u << 8,
+            /// Everything is selected when the field takes the focus.
+            AutoSelectAll = 1u << 9,
+            /// Tab stays with the field instead of moving the focus: the caller
+            /// asks isKeyPressed(KeyCode::Tab) and completes the text.
+            CaptureTab = 1u << 10,
+            /// The same for Up and Down, which navigation would take (a history).
+            CaptureUpDown = 1u << 11
         };
     };
     // O tipo do valor de um *Scalar (o ImGuiDataType do ImGui): é o que permite ter
@@ -1153,15 +1160,36 @@ public:
     bool dragScalar(StringView label, ScalarType type, void* data, float speed,
             const void* minimum = nullptr, const void* maximum = nullptr,
             const char* format = nullptr, float width = 0.0f, unsigned flags = SliderFlags::None);
-    // O campo de texto de um tipo qualquer. O passo (+/- ao lado do campo) ainda
-    // não existe: ver o GAPS.
+    // O campo de texto de um tipo qualquer. With a step, "-" and "+" buttons sit
+    // beside the field: held they repeat, with Control they use fastStep.
     bool inputScalar(StringView label, ScalarType type, void* data, const char* format = nullptr,
-            float width = 0.0f, unsigned flags = InputTextFlags::None);
+            float width = 0.0f, unsigned flags = InputTextFlags::None, const void* step = nullptr,
+            const void* fastStep = nullptr);
+    // The same widgets over an array of `count` values, sharing one row.
+    bool sliderScalarN(StringView label, ScalarType type, void* data, int count,
+            const void* minimum, const void* maximum, const char* format = nullptr,
+            float width = 0.0f, unsigned flags = SliderFlags::None);
+    bool dragScalarN(StringView label, ScalarType type, void* data, int count, float speed,
+            const void* minimum = nullptr, const void* maximum = nullptr,
+            const char* format = nullptr, float width = 0.0f, unsigned flags = SliderFlags::None);
+    bool inputScalarN(StringView label, ScalarType type, void* data, int count,
+            const char* format = nullptr, float width = 0.0f,
+            unsigned flags = InputTextFlags::None);
+    // Buttons submitted in between click on the press and again while held.
+    void pushButtonRepeat(bool repeat);
+    void popButtonRepeat();
     bool inputText(StringView label, String& value, const Rect& bounds,
             unsigned flags = InputTextFlags::None);
     // Igual ao inputText, mas desenha `hint` enquanto o campo está vazio.
     bool inputTextWithHint(StringView label, StringView hint, String& value, const Rect& bounds,
             unsigned flags = InputTextFlags::None);
+    // The caret and the selection of the text field that has the focus, as byte
+    // offsets. Set them after replacing the text of a focused field (completion,
+    // history); without a focused field the getters give 0 and the setter does nothing.
+    size_t inputTextCursor() const;
+    size_t inputTextSelectionStart() const;
+    size_t inputTextSelectionEnd() const;
+    void setInputTextSelection(size_t anchor, size_t cursor);
     // followTail keeps the view pinned to the last line as value grows (a
     // console/log), unless the user scrolled up to read back.
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
@@ -1451,6 +1479,27 @@ public:
     // coordinates: where a game HUD or an overlay that belongs to no window goes.
     // The text calls take the theme font; a logicalSize of 0 means the theme size.
     DrawList& foregroundDrawList();
+    // The list the current window (or popup) is being drawn in, and the clip its
+    // widgets use, both in display coordinates (itemRect() gives those). Without a
+    // window it is the foreground list and the whole display.
+    DrawList& windowDrawList();
+    Rect windowDrawClip() const;
+    // What the last finished frame handed to the backend.
+    struct FrameStats
+    {
+        uint32_t vertices = 0u;
+        uint32_t indices = 0u;
+        uint32_t commands = 0u;
+        uint32_t windows = 0u;
+        /// Smoothed over the last frames.
+        float framesPerSecond = 0.0f;
+    };
+    const FrameStats& frameStats() const
+    {
+        return frameStats_;
+    }
+    // A window with the frame's cost, the state of the input and the windows.
+    void metricsWindow(bool* open = nullptr);
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
@@ -1658,6 +1707,29 @@ public:
             const char* format = nullptr);
     bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
+    struct ColorEditFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// The fields show 0..1 instead of 0..255.
+            Float = 1u << 0,
+            /// Channels may go above 1 (an emissive colour, a light); implies Float.
+            Hdr = 1u << 1,
+            /// Only the swatch and the label.
+            NoInputs = 1u << 2,
+            /// The swatch opens no picker.
+            NoPicker = 1u << 3
+        };
+    };
+    // A property row: one draggable field per channel, a swatch that opens the
+    // picker in a popup, and the label.
+    bool colorEdit3(StringView label, float* rgb, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
+    bool colorEdit4(StringView label, float* rgba, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
+    bool colorEdit4(StringView label, Color& value, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
     void image(TextureId texture, float width, float height, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
     bool imageButton(StringView label, TextureId texture, float width, float height,
@@ -2810,19 +2882,52 @@ private:
     WidgetId openCombo_;
     WidgetId openMenu_;
     WidgetId openContextMenu_;
-    WidgetId openSubMenu_;
-    // frameNumber_ of the last frame the open submenu was submitted: one that is no
-    // longer submitted (its popup or menu closed) stops counting as open.
-    uint64_t openSubMenuFrame_;
+    // One entry per level of submenus: what is open there and where.
+    struct SubMenuLevel
+    {
+        WidgetId open = InvalidWidgetId;
+        // Last frame it was submitted: a submenu that stops being submitted is closed.
+        uint64_t frame = 0u;
+        Rect bounds;
+        Rect boundsAtFrameStart;
+        // The widest item, latched for the next frame.
+        WidgetId widthId = InvalidWidgetId;
+        float width = 0.0f;
+        float measured = 0.0f;
+        // What endSubMenu puts back. In a popup there is no menu around it.
+        WidgetId restoreMenu = InvalidWidgetId;
+        Rect parentBounds;
+    };
+    static const int kSubMenuLevels = 6;
+    SubMenuLevel subMenus_[kSubMenuLevels];
+    int subMenuDepth_ = 0;
+    // The items of the menus on screen, for the arrow keys. While the keys drive the
+    // menu the highlight is the focus, not the pointer.
+    struct MenuKeyItem
+    {
+        WidgetId id;
+        int layer;
+        int level;
+        bool subMenu;
+    };
+    struct MenuBarKey
+    {
+        WidgetId id;
+        uint32_t bar;
+    };
+    ct::Vector<MenuKeyItem> menuKeys_;
+    ct::Vector<MenuBarKey> menuBarKeys_;
+    uint32_t menuBarSerial_ = 0u;
+    bool menuKeyboard_ = false;
+    WidgetId menuKeyOpen_ = InvalidWidgetId;
+    int menuKeyEnter_ = -1;
     WidgetId activeMenu_;
-    WidgetId subMenuParent_;
     // Snapshot of openMenu_/openContextMenu_ and the popup rects, taken once
     // in beginFrame before any beginMenu()/beginContextMenu() runs this
     // frame - see pointerBlockedByOpenPopup's comment for why this can't just
     // read openMenu_ live.
     bool menuWasOpenAtFrameStart_;
     Rect menuPopupBoundsAtFrameStart_;
-    Rect subMenuPopupBoundsAtFrameStart_;
     // The same snapshot for an open comboBox popup: its header and list rects
     // as drawn last frame - see pointerBlockedByOpenPopup.
     bool comboWasOpenAtFrameStart_;
@@ -2951,7 +3056,7 @@ private:
         {
         }
     };
-    static const int kPopupContentStackSize = 4;
+    static const int kPopupContentStackSize = 12;
     PopupContentState popupContents_[kPopupContentStackSize];
     int popupContentDepth_;
     // A barra de menu da aplicação (ver beginMainMenuBar): a janela dela, que é a
@@ -3013,6 +3118,14 @@ private:
     WidgetId dockDragSpace_;
     WidgetId dockDragTab_;
     String::size_type textCursor_;
+    String::size_type textAnchor_ = 0u;
+    FrameStats frameStats_;
+    ct::Vector<bool> buttonRepeat_;
+    double repeatAt_ = 0.0;
+    // False while colorEdit3 draws the picker: no opacity bar.
+    bool pickerAlpha_ = true;
+    float textScrollX_ = 0.0f;
+    bool textWordPress_ = false;
     uint64_t frameNumber_;
     uint64_t nextZOrder_;
     Vec2 windowDragOffset_;
@@ -3044,21 +3157,7 @@ private:
     WidgetId menuWidthId_ = InvalidWidgetId;
     float menuPopupWidth_ = 0.0f;
     float menuMeasuredWidth_ = 0.0f;
-    // Same latching, one level down: a submenu's own widest item (Recent
-    // Files' longest path, say), tracked separately from the parent menu's
-    // menuMeasuredWidth_ above (menuItemInternal already keeps the two
-    // apart via subMenuParent_).
-    WidgetId subMenuWidthId_ = InvalidWidgetId;
-    float subMenuPopupWidth_ = 0.0f;
-    float subMenuMeasuredWidth_ = 0.0f;
     Rect activeMenuBounds_;
-    Rect subMenuPopupBounds_;
-    Rect subMenuParentBounds_;
-    // O menu que estava aberto quando o submenu abriu, para o endSubMenu repor. Num
-    // menu é o do pai; num popup é nenhum (o submenu foi aberto por um popup, e não
-    // por um menu) - sem isto o menu do popup ficava "aberto" depois do submenu
-    // fechar, e os itens seguintes passavam a ser desenhados como itens de menu.
-    WidgetId subMenuRestoreMenu_;
     float menuBarCursorX_;
     bool menuBarActive_;
     bool forceWindowBounds_;
@@ -3245,7 +3344,12 @@ private:
     // one under the pointer last frame); an area that cannot scroll leaves it to
     // the one around it.
     bool ownWheelArea(WidgetId id, const Rect& area, uint32_t depth, bool canScroll);
-    bool movingTowardSubMenu(const Rect& parent) const;
+    bool movingTowardSubMenu(const Rect& parent, const Rect& child) const;
+    void closeSubMenus(int level = 0);
+    bool insideSubMenus(const Vec2& point, bool atFrameStart = true, int level = 0) const;
+    // The highlight of a menu item, from the pointer or from the keys.
+    bool menuItemLit(WidgetId id, bool hovered, bool enabled, bool subMenu);
+    void navigateMenus();
     // True when @p point is inside an open popup (menu, combo list) that belongs
     // to the window being drawn: the window receives the pointer there even when
     // the popup reaches outside its bounds.
@@ -3376,8 +3480,17 @@ private:
     // Os flags são os do inputText (o filtro do que se escreve e o ReadOnly); o
     // inputTextMultiline e o campo do combo não os usam.
     void releaseTextFocusOutside(WidgetId id, const Rect& bounds);
+    // With an anchor the field has a selection, from anchor to cursor.
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,
-            unsigned flags = 0u);
+            unsigned flags = 0u, String::size_type* anchor = nullptr);
+    // Offset of the caret position nearest to x (from the start of the line).
+    bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags);
+    bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
+    String::size_type textOffsetAt(const String& value, String::size_type begin,
+            String::size_type end, float x, bool password) const;
+    // The pointer's part of a selection: press, Shift+press, double click, drag.
+    void selectTextWithPointer(const String& value, WidgetId id, String::size_type atPress,
+            String::size_type atPointer);
     // Corpo comum de plotLines/plotHistogram: histogram escolhe barras em vez de
     // segmentos de linha. Recebe um rect local, como os outros widgets de bounds.
     int plotImpl(bool histogram, StringView label, const float* values, int count,

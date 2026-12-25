@@ -15,6 +15,13 @@ namespace ig
 namespace
 {
 
+// A row scrolled out above or below: it keeps its state and draws nothing.
+bool outOfView(const Rect& row, const Rect& clip)
+{
+    const float margin = 4.0f;
+    return row.y >= clip.y + clip.height + margin || row.y + row.height <= clip.y - margin;
+}
+
 float larger(float a, float b)
 {
     return a > b ? a : b;
@@ -1218,13 +1225,9 @@ Context::Context(Backend& backend, TextProvider* textProvider)
           openCombo_(InvalidWidgetId),
           openMenu_(InvalidWidgetId),
           openContextMenu_(InvalidWidgetId),
-          openSubMenu_(InvalidWidgetId),
-          openSubMenuFrame_(0u),
           activeMenu_(InvalidWidgetId),
-          subMenuParent_(InvalidWidgetId),
           menuWasOpenAtFrameStart_(false),
           menuPopupBoundsAtFrameStart_(),
-          subMenuPopupBoundsAtFrameStart_(),
           comboWasOpenAtFrameStart_(false),
           comboBoundsAtFrameStart_(),
           comboPopupBoundsAtFrameStart_(),
@@ -1278,9 +1281,6 @@ Context::Context(Backend& backend, TextProvider* textProvider)
           menuPopupBounds_(),
           contextMenuAnchor_(),
           activeMenuBounds_(),
-          subMenuPopupBounds_(),
-          subMenuParentBounds_(),
-          subMenuRestoreMenu_(InvalidWidgetId),
           menuBarCursorX_(0.0f),
           menuBarActive_(false),
           forceWindowBounds_(false),
@@ -1498,9 +1498,12 @@ void Context::beginFrame(const FrameInfo& frame)
     // menu.
     menuWasOpenAtFrameStart_ = openMenu_ != InvalidWidgetId ||
                                openContextMenu_ != InvalidWidgetId ||
-                               openSubMenu_ != InvalidWidgetId;
+                               subMenus_[0].open != InvalidWidgetId;
     menuPopupBoundsAtFrameStart_ = menuPopupBounds_;
-    subMenuPopupBoundsAtFrameStart_ = subMenuPopupBounds_;
+    for (SubMenuLevel& level: subMenus_) level.boundsAtFrameStart = level.bounds;
+    subMenuDepth_ = 0;
+    menuKeys_.clear();
+    menuBarKeys_.clear();
     comboWasOpenAtFrameStart_ = openCombo_ != InvalidWidgetId;
     comboBoundsAtFrameStart_ = comboBounds_;
     comboPopupBoundsAtFrameStart_ = comboPopupBounds_;
@@ -1593,9 +1596,12 @@ void Context::releaseUnsubmittedBlockers()
     // Um submenu que não foi submetido aberto no frame anterior já não está à
     // vista (o popup ou o menu dele fechou): deixa de bloquear o ponteiro, e as
     // bounds dele deixam de comer cliques.
-    if (openSubMenu_ != InvalidWidgetId && openSubMenuFrame_ + 1u < frameNumber_)
-        openSubMenu_ = InvalidWidgetId;
-    if (openSubMenu_ == InvalidWidgetId) subMenuPopupBounds_ = Rect();
+    for (int i = 0; i < kSubMenuLevels; ++i)
+    {
+        if (subMenus_[i].open != InvalidWidgetId && subMenus_[i].frame + 1u < frameNumber_)
+            closeSubMenus(i);
+        if (subMenus_[i].open == InvalidWidgetId) subMenus_[i].bounds = Rect();
+    }
     // frameNumber_ was just advanced: a blocker submitted during the previous
     // frame has frame + 1 == frameNumber_.
     if (activeModal_ != InvalidWidgetId && activeModalFrame_ + 1u < frameNumber_)
@@ -1615,7 +1621,7 @@ void Context::releaseUnsubmittedBlockers()
     {
         openMenu_ = InvalidWidgetId;
         openContextMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
         popupWindow_ = WindowHandle();
     }
     if (openCombo_ != InvalidWidgetId && openComboFrame_ + 1u < frameNumber_)
@@ -1650,6 +1656,7 @@ bool Context::windowSubmittedRecently(const WindowState& window) const
 
 const DrawData& Context::endFrame()
 {
+    navigateMenus();
     // Before the lists are gathered: the ring goes in the list of its item.
     if (navEnabled_)
     {
@@ -1712,6 +1719,22 @@ const DrawData& Context::endFrame()
 
     currentWindow_ = WindowHandle();
     drawData_ = frameDrawList_.data(frame_.displaySize, frame_.dpiScale);
+    frameStats_.vertices = static_cast<uint32_t>(drawData_.vertices.size());
+    frameStats_.indices = static_cast<uint32_t>(drawData_.indices.size());
+    frameStats_.commands = static_cast<uint32_t>(drawData_.commands.size());
+    frameStats_.windows = 0u;
+    for (ct::Vector<WindowHandle>::size_type i = 0; i < windowOrder_.size(); ++i)
+    {
+        const WindowState* window = windows_.get(windowOrder_[i]);
+        if (window && window->open && window->lastFrame == frameNumber_) ++frameStats_.windows;
+    }
+    if (frame_.deltaSeconds > 0.0f)
+    {
+        const float rate = 1.0f / frame_.deltaSeconds;
+        frameStats_.framesPerSecond += frameStats_.framesPerSecond > 0.0f
+                                               ? (rate - frameStats_.framesPerSecond) * 0.05f
+                                               : rate;
+    }
     if (pointerCursor_ != appliedPointerCursor_)
     {
         appliedPointerCursor_ = pointerCursor_;
@@ -1791,6 +1814,7 @@ void Context::popFont(int count)
 
 void Context::clearStyleStacks()
 {
+    buttonRepeat_.clear();
     // O pop repõe sempre o valor de antes; um push sem pop (ou um pop a mais) deixa
     // a pilha como estava, por isso não há aqui nada a corrigir além de a esvaziar.
     while (fontDepth_ > 0)
@@ -2578,6 +2602,40 @@ bool Context::button(StringView labelText, const Rect& bounds)
     return buttonImpl(labelText, bounds, metrics);
 }
 
+void Context::pushButtonRepeat(bool repeat)
+{
+    buttonRepeat_.push_back(repeat);
+}
+
+void Context::popButtonRepeat()
+{
+    if (!buttonRepeat_.empty()) buttonRepeat_.pop_back();
+}
+
+bool Context::repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked)
+{
+    if (buttonRepeat_.empty() || !buttonRepeat_.back()) return clicked;
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    const Rect visible = intersect(rect, clip);
+    bool fires = clicked && !pointer_.released[left];
+    if (pointer_.pressed[left] && !item_.disabled &&
+            contains(visible, pointer_.pressedPosition[left]) &&
+            (activeWidget_ == id || pointer_.released[left]))
+    {
+        // A press and its release inside one frame count once.
+        fires = activeWidget_ == id || clicked;
+        repeatAt_ = elapsedSeconds_ + 0.35;
+    }
+    else if (activeWidget_ == id && pointer_.down[left] && elapsedSeconds_ >= repeatAt_ &&
+             contains(visible, pointer_.position))
+    {
+        fires = true;
+        repeatAt_ = elapsedSeconds_ + 0.05;
+    }
+    item_.clicked = fires;
+    return fires;
+}
+
 bool Context::buttonImpl(StringView labelText, const Rect& bounds, const TextMetrics& metrics)
 {
     WindowState* window = currentWindow();
@@ -2590,7 +2648,8 @@ bool Context::buttonImpl(StringView labelText, const Rect& bounds, const TextMet
     if (!drawList) return false;
     const StringView text = visibleLabel(labelText);
     const bool hovered = itemHovered(rect, clip, id);
-    const bool clicked = itemClicked(rect, clip, id);
+    const bool clicked = repeatClick(id, rect, clip, itemClicked(rect, clip, id));
+    if (outOfView(rect, clip)) return clicked;
     const Color background = hovered ? theme_.buttonHovered : theme_.buttonBackground;
     drawFrame(*drawList, rect, background, hovered ? theme_.inputBorderHover : theme_.buttonBorder,
             theme_.borderRadius, clip);
@@ -2654,6 +2713,11 @@ bool Context::checkboxImpl(StringView labelText, bool& value, const Rect& bounds
     const bool hovered = itemHovered(hit, clip, id);
     const bool clicked = itemClicked(hit, clip, id);
     if (clicked) value = !value;
+    if (outOfView(widget, clip))
+    {
+        if (clicked) item_.edited = true;
+        return clicked;
+    }
 
     /* A square mark with the label beside it, the way the retained-mode CheckBox
        draws it: the box keeps the input colour and the tick is filled inside. */
@@ -2868,6 +2932,8 @@ bool Context::collapsingHeaderImpl(StringView labelText, bool& expanded, bool* o
         item_.toggledOpen = true;
     }
 
+    if (outOfView(rect, clip)) return expanded;
+
     const Color background =
             style.selected ? theme_.selectableSelected
                            : (hovered ? theme_.buttonHovered : theme_.collapsibleHeaderBg);
@@ -2952,6 +3018,7 @@ bool Context::treeNode(StringView labelText, bool& expanded, const TreeStyle& st
         item_.toggledOpen = true;
     }
 
+    if (outOfView(rect, clip)) return expanded;
     if (style.selected)
         drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.selectableSelected, clip);
     else if (hovered)
@@ -3856,7 +3923,8 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
     if (changed) item_.edited = true;
     const ItemStatus headerStatus = item_;
 
-    drawComboHeader(*drawList, rect,
+    if (!outOfView(rect, clip))
+        drawComboHeader(*drawList, rect,
             shown ? items[static_cast<Span<const StringView>::size_type>(currentItem)]
                   : StringView(),
             hovered, clip);
@@ -4228,7 +4296,7 @@ bool Context::beginPopup(StringView idText)
     const bool insideOpenMenu =
             menuWasOpenAtFrameStart_ &&
             (contains(menuPopupBoundsAtFrameStart_, pointer_.pressedPosition[left]) ||
-                    contains(subMenuPopupBoundsAtFrameStart_, pointer_.pressedPosition[left]));
+                    insideSubMenus(pointer_.pressedPosition[left]));
     if ((escapePressed_ && index == popupDepth_ - 1) ||
             (pointer_.pressed[left] && !contains(outside, pointer_.pressedPosition[left]) &&
                     !insideChild && !insideOpenMenu))
@@ -4916,6 +4984,7 @@ bool Context::beginMenuBar(const Rect& bounds)
     menuBarBounds_ = rect;
     menuBarCursorX_ = rect.x;
     menuBarActive_ = true;
+    ++menuBarSerial_;
     drawList->addRectFilled(rect, theme_.menuBarBg, contentClip());
     return true;
 }
@@ -4955,23 +5024,27 @@ bool Context::beginMenu(StringView labelText)
     {
         return pointer_.pressed[index] && !contains(button, pointer_.pressedPosition[index]) &&
                !contains(menuPopupBounds_, pointer_.pressedPosition[index]) &&
-               !contains(subMenuPopupBounds_, pointer_.pressedPosition[index]);
+               !insideSubMenus(pointer_.pressedPosition[index], false);
     };
     if (openMenu_ == id &&
             (pressedOutside(left) || pressedOutside(buttonIndex(PointerButton::Right))))
     {
         openMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
     }
 
-    const bool hovered = itemHovered(button, contentClip(), id);
+    const bool hovered = itemHovered(button, contentClip(), id) && !menuKeyboard_;
+    MenuBarKey barKey;
+    barKey.id = id;
+    barKey.bar = menuBarSerial_;
+    menuBarKeys_.push_back(barKey);
     if (hovered && openMenu_ != InvalidWidgetId && openMenu_ != id &&
             currentWindow_ == focusedWindow_ && !pointer_.pressed[left] && !pointer_.released[left])
     {
         openMenu_ = id;
         openContextMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
-        subMenuPopupBounds_ = Rect();
+        closeSubMenus();
+        subMenus_[0].bounds = Rect();
         menuPopupBounds_ = Rect(popupX, button.bottom(), popupWidth, 0.0f);
         focusedWidget_ = id;
     }
@@ -4979,7 +5052,7 @@ bool Context::beginMenu(StringView labelText)
     {
         openMenu_ = openMenu_ == id ? InvalidWidgetId : id;
         openContextMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
         if (openMenu_ == id)
             menuPopupBounds_ = Rect(popupX, button.y + button.height, popupWidth, 0.0f);
     }
@@ -5066,9 +5139,10 @@ bool Context::menuItemInternal(StringView labelText, bool enabled, bool* checked
                                 : combineIds(idStack_.empty() ? InvalidWidgetId : idStack_.back(),
                                           makeWidgetId(labelText));
     if (!enabled) ++disabledDepth_;
-    const bool hovered = itemHovered(item, clip, id);
+    const bool pointed = itemHovered(item, clip, id);
     const bool clicked = itemClicked(item, clip, id);
     if (!enabled) --disabledDepth_;
+    const bool hovered = menuItemLit(id, pointed, enabled, false);
     popup.addRectFilled(item, hovered ? theme_.menuItemHover : theme_.menuBg, clip);
     const TextMetrics metrics = measureText(theme_.font, visibleLabel(labelText), theme_.fontSize);
     const TextMetrics shortcutMetrics =
@@ -5080,13 +5154,13 @@ bool Context::menuItemInternal(StringView labelText, bool enabled, bool* checked
     const float itemWidth = metrics.width + theme_.menuItemPadX * 2.0f + checkWidth + shortcutWidth;
     if (insideMenu)
     {
-        if (subMenuParent_ == InvalidWidgetId)
+        if (subMenuDepth_ == 0)
         {
             if (itemWidth > menuMeasuredWidth_) menuMeasuredWidth_ = itemWidth;
         }
-        else if (itemWidth > subMenuMeasuredWidth_)
+        else if (itemWidth > subMenus_[subMenuDepth_ - 1].measured)
         {
-            subMenuMeasuredWidth_ = itemWidth;
+            subMenus_[subMenuDepth_ - 1].measured = itemWidth;
         }
     }
     if (checked && *checked)
@@ -5120,7 +5194,7 @@ bool Context::menuItemInternal(StringView labelText, bool enabled, bool* checked
         if (checked) *checked = !*checked;
         openMenu_ = InvalidWidgetId;
         openContextMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
     }
     return clicked;
 }
@@ -5147,8 +5221,10 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
 {
     const bool insideMenu = activeMenu_ != InvalidWidgetId;
     WindowState* window = currentWindow();
-    if (!window || (!insideMenu && popupContentDepth_ == 0) || subMenuParent_ != InvalidWidgetId)
+    if (!window || (!insideMenu && popupContentDepth_ == 0) || subMenuDepth_ >= kSubMenuLevels)
         return false;
+    const int depth = subMenuDepth_;
+    SubMenuLevel& level = subMenus_[depth];
     DrawList* active = insideMenu ? &window->overlayDrawList : currentDrawList();
     if (!active) return false;
     DrawList& popup = *active;
@@ -5173,21 +5249,31 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
                                           combineIds(makeWidgetId(labelText), 0x5355424d454e55ull))
                                 : combineIds(idStack_.empty() ? InvalidWidgetId : idStack_.back(),
                                           combineIds(makeWidgetId(labelText), 0x5355424d454e55ull));
-    // Num popup não há id de menu: o pai do submenu é o próprio item.
-    const WidgetId parentId = insideMenu ? activeMenu_ : id;
-    const bool hovered = enabled && itemHovered(item, clip, id);
+    const bool pointed = enabled && itemHovered(item, clip, id);
     const bool clicked = enabled && itemClicked(item, clip, id);
-    const Rect parent = insideMenu ? menuPopupBounds_ : popupContentClip();
-    const bool overParent = contains(parent, pointer_.position);
-    const bool towardChild =
-            openSubMenu_ != InvalidWidgetId && overParent && movingTowardSubMenu(parent);
-    if (openSubMenu_ == id && !hovered && !clicked && overParent && !towardChild &&
-            activeWidget_ == InvalidWidgetId)
-        openSubMenu_ = InvalidWidgetId;
-    if (enabled && ((hovered && !towardChild) || clicked))
+    const bool hovered = menuItemLit(id, pointed, enabled, true);
+    const bool keyed = menuKeyOpen_ == id || (clicked && enterPressed_);
+    if (keyed)
     {
-        openSubMenu_ = id;
-        const float popupWidth = subMenuWidthId_ == id ? subMenuPopupWidth_ : theme_.menuMinWidth;
+        menuKeyOpen_ = InvalidWidgetId;
+        menuKeyboard_ = true;
+        menuKeyEnter_ = depth + 1;
+    }
+    const Rect parent = depth > 0    ? subMenus_[depth - 1].boundsAtFrameStart
+                        : insideMenu ? menuPopupBounds_
+                                     : popupContentClip();
+    const bool overParent = !menuKeyboard_ && contains(parent, pointer_.position) &&
+                            !insideSubMenus(pointer_.position, true, depth);
+    const bool towardChild = level.open != InvalidWidgetId && overParent &&
+                             movingTowardSubMenu(parent, level.bounds);
+    if (level.open == id && !hovered && !clicked && overParent && !towardChild &&
+            activeWidget_ == InvalidWidgetId)
+        closeSubMenus(depth);
+    if (enabled && ((hovered && !menuKeyboard_ && !towardChild) || clicked || keyed))
+    {
+        if (level.open != id) closeSubMenus(depth);
+        level.open = id;
+        const float popupWidth = level.widthId == id ? level.width : theme_.menuMinWidth;
         const Rect place = popupClipRect();
         float popupX = item.x + item.width;
         const float clipRight = place.x + place.width;
@@ -5197,9 +5283,9 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
             popupX = leftPopupX >= place.x ? leftPopupX : clipRight - popupWidth;
         }
         if (popupX < place.x) popupX = place.x;
-        subMenuPopupBounds_ = Rect(popupX, item.y, popupWidth, 0.0f);
+        level.bounds = Rect(popupX, item.y, popupWidth, 0.0f);
     }
-    popup.addRectFilled(item, openSubMenu_ == id || hovered ? theme_.menuItemHover : theme_.menuBg,
+    popup.addRectFilled(item, level.open == id || hovered ? theme_.menuItemHover : theme_.menuBg,
             clip);
     const TextMetrics metrics = measureText(theme_.font, visibleLabel(labelText), theme_.fontSize);
     drawText(popup, theme_.font, visibleLabel(labelText),
@@ -5211,14 +5297,15 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
     const Vec2 arrow[] = { Vec2(arrowX, arrowY - arrowSize), Vec2(arrowX, arrowY + arrowSize),
         Vec2(arrowX + arrowSize, arrowY) };
     popup.addPolygonFilled(Span<const Vec2>(arrow), theme_.menuSubmenuArrow, clip);
-    if (openSubMenu_ != id) return false;
+    if (level.open != id) return false;
 
-    openSubMenuFrame_ = frameNumber_;
-    subMenuParent_ = parentId;
-    subMenuRestoreMenu_ = activeMenu_;
-    subMenuParentBounds_ = activeMenuBounds_;
+    level.frame = frameNumber_;
+    level.restoreMenu = activeMenu_;
+    level.parentBounds = activeMenuBounds_;
+    level.measured = 0.0f;
+    ++subMenuDepth_;
     activeMenu_ = id;
-    activeMenuBounds_ = subMenuPopupBounds_;
+    activeMenuBounds_ = level.bounds;
     activeMenuBounds_.height = 0.0f;
     beginPopupContent(activeMenuBounds_);
     return true;
@@ -5226,7 +5313,8 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
 
 void Context::endSubMenu()
 {
-    if (subMenuParent_ == InvalidWidgetId) return;
+    if (subMenuDepth_ == 0) return;
+    SubMenuLevel& level = subMenus_[subMenuDepth_ - 1];
     if (popupContentDepth_ > 0 && layout_.hasLastItem)
     {
         const float contentBottom = layout_.lastItem.y + layout_.lastItem.height;
@@ -5237,25 +5325,115 @@ void Context::endSubMenu()
     if (window && activeMenuBounds_.height > 0.0f)
     {
         window->overlayDrawList.addRect(activeMenuBounds_, theme_.menuBorder, popupClipRect());
-        subMenuPopupBounds_ = activeMenuBounds_;
-        if (subMenuMeasuredWidth_ > 0.0f)
+        level.bounds = activeMenuBounds_;
+        if (level.measured > 0.0f)
         {
-            subMenuWidthId_ = activeMenu_;
-            subMenuPopupWidth_ = subMenuMeasuredWidth_ > theme_.menuMinWidth ? subMenuMeasuredWidth_
-                                                                             : theme_.menuMinWidth;
+            level.widthId = activeMenu_;
+            level.width = larger(level.measured, theme_.menuMinWidth);
         }
     }
-    if (popupContentDepth_ > 0 && layout_.hasExtent)
-    {
-        const float contentRight = layout_.contentExtent.x - layout_.baseOriginX;
-        if (contentRight > subMenuMeasuredWidth_) subMenuMeasuredWidth_ = contentRight;
-    }
-    subMenuMeasuredWidth_ = 0.0f;
     endPopupContent();
-    activeMenu_ = subMenuRestoreMenu_;
-    activeMenuBounds_ = subMenuParentBounds_;
-    subMenuRestoreMenu_ = InvalidWidgetId;
-    subMenuParent_ = InvalidWidgetId;
+    activeMenu_ = level.restoreMenu;
+    activeMenuBounds_ = level.parentBounds;
+    --subMenuDepth_;
+}
+
+void Context::closeSubMenus(int level)
+{
+    for (int i = level; i < kSubMenuLevels; ++i) subMenus_[i].open = InvalidWidgetId;
+}
+
+bool Context::insideSubMenus(const Vec2& point, bool atFrameStart, int level) const
+{
+    for (int i = level; i < kSubMenuLevels; ++i)
+        if (contains(atFrameStart ? subMenus_[i].boundsAtFrameStart : subMenus_[i].bounds, point))
+            return true;
+    return false;
+}
+
+bool Context::menuItemLit(WidgetId id, bool hovered, bool enabled, bool subMenu)
+{
+    if (enabled)
+    {
+        MenuKeyItem item;
+        item.id = id;
+        item.layer = popupContentIndex_ + 1;
+        item.level = subMenuDepth_;
+        item.subMenu = subMenu;
+        menuKeys_.push_back(item);
+        if (menuKeyEnter_ == subMenuDepth_)
+        {
+            focusedWidget_ = id;
+            menuKeyEnter_ = -1;
+        }
+    }
+    return menuKeyboard_ ? enabled && focusedWidget_ == id : hovered;
+}
+
+void Context::navigateMenus()
+{
+    if (menuKeys_.empty() || wantsTextInput_ || navKeysUsed_ ||
+            activeWidget_ != InvalidWidgetId ||
+            !(upPressed_ || downPressed_ || leftPressed_ || rightPressed_) ||
+            (navEnabled_ && !menuWasOpenAtFrameStart_))
+        return;
+    int layer = 0;
+    for (const MenuKeyItem& item: menuKeys_) layer = item.layer > layer ? item.layer : layer;
+    int current = -1;
+    int level = 0;
+    const int count = static_cast<int>(menuKeys_.size());
+    for (int i = 0; i < count; ++i)
+        if (menuKeys_[i].id == focusedWidget_ && menuKeys_[i].layer == layer)
+        {
+            current = i;
+            level = menuKeys_[i].level;
+        }
+    // An item left from before the keys took over does not count.
+    if (!menuKeyboard_ && current >= 0 && menuKeys_[current].level == 0) current = -1;
+    const bool inBar = openMenu_ != InvalidWidgetId;
+    menuKeyboard_ = true;
+    navKeysUsed_ = true;
+    if (upPressed_ || downPressed_)
+    {
+        const int step = downPressed_ ? 1 : -1;
+        int at = current >= 0 ? current : (downPressed_ ? count - 1 : 0);
+        for (int i = 0; i < count; ++i)
+        {
+            at = (at + step + count) % count;
+            if (menuKeys_[at].layer == layer && menuKeys_[at].level == level) break;
+        }
+        if (menuKeys_[at].layer != layer || menuKeys_[at].level != level) return;
+        focusedWidget_ = menuKeys_[at].id;
+        textInputWidget_ = InvalidWidgetId;
+        closeSubMenus(level);
+        return;
+    }
+    if (rightPressed_ && current >= 0 && menuKeys_[current].subMenu)
+    {
+        menuKeyOpen_ = menuKeys_[current].id;
+        return;
+    }
+    if (leftPressed_ && level > 0)
+    {
+        focusedWidget_ = subMenus_[level - 1].open;
+        closeSubMenus(level - 1);
+        return;
+    }
+    if (!inBar) return;
+    // The neighbour on the same bar, round the ends.
+    const int bars = static_cast<int>(menuBarKeys_.size());
+    int open = -1;
+    for (int i = 0; i < bars; ++i)
+        if (menuBarKeys_[i].id == openMenu_) open = i;
+    if (open < 0) return;
+    int next = open;
+    do next = (next + (rightPressed_ ? 1 : -1) + bars) % bars;
+    while (menuBarKeys_[next].bar != menuBarKeys_[open].bar);
+    if (next == open) return;
+    openMenu_ = menuBarKeys_[next].id;
+    focusedWidget_ = openMenu_;
+    closeSubMenus();
+    menuKeyEnter_ = 0;
 }
 
 void Context::menuSeparator()
@@ -5312,7 +5490,7 @@ bool Context::beginContextMenu(StringView idText, const Rect& bounds)
     {
         openContextMenu_ = id;
         openMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
         contextMenuAnchor_ = pointer_.pressedPosition[right];
         menuPopupBounds_ = Rect(contextMenuAnchor_.x, contextMenuAnchor_.y, popupWidth, 0.0f);
     }
@@ -5321,12 +5499,12 @@ bool Context::beginContextMenu(StringView idText, const Rect& bounds)
     {
         return pointer_.pressed[index] &&
                !contains(menuPopupBounds_, pointer_.pressedPosition[index]) &&
-               !contains(subMenuPopupBounds_, pointer_.pressedPosition[index]);
+               !insideSubMenus(pointer_.pressedPosition[index], false);
     };
     if (!openedNow && (pressedOutside(left) || pressedOutside(right)))
     {
         openContextMenu_ = InvalidWidgetId;
-        openSubMenu_ = InvalidWidgetId;
+        closeSubMenus();
         return false;
     }
     openMenuFrame_ = frameNumber_;
@@ -5418,8 +5596,9 @@ bool Context::sliderCore(StringView labelText, double& value, double minimum, do
     bool changed = false;
     if (sliderChanged)
         changed = setScalarValue(value, dragged, low, high, integer, true, singlePrecision);
+    const bool visible = !outOfView(rect, clip);
     const double normalized =
-            minimum == maximum
+            minimum == maximum || !visible
                     ? 0.0
                     : clampDouble(sliderNormDouble(clampDouble(value, low, high), minimum, maximum,
                                           sliderLogarithmic(static_cast<float>(minimum),
@@ -5427,19 +5606,22 @@ bool Context::sliderCore(StringView labelText, double& value, double minimum, do
                               0.0, 1.0);
     const float handleX = track.x + handleInset +
                           (track.width - handleInset * 2.0f) * static_cast<float>(normalized);
-    drawText(*drawList, theme_.font, text,
-            Vec2(rect.x, rect.y + (rect.height - metrics.height) * 0.5f), theme_.fontSize,
-            theme_.labelText, clip);
-    const float trackRadius = track.height * 0.5f;
-    drawList->addRectFilledRounded(track, trackRadius,
-            trackHovered ? theme_.sliderTrackHover : theme_.sliderBackground, clip);
-    drawList->addRectFilledRounded(Rect(track.x, track.y, handleX - track.x, track.height),
-            trackRadius, trackHovered ? theme_.sliderFillHover : theme_.sliderFilled, clip);
-    drawList->addCircleFilled(Vec2(handleX, track.y + track.height * 0.5f), handleRadius,
-            activeWidget_ == trackId
-                    ? theme_.sliderThumbPressed
-                    : (trackHovered ? theme_.sliderThumbHover : theme_.sliderHandle),
-            clip);
+    if (visible)
+    {
+        drawText(*drawList, theme_.font, text,
+                Vec2(rect.x, rect.y + (rect.height - metrics.height) * 0.5f), theme_.fontSize,
+                theme_.labelText, clip);
+        const float trackRadius = track.height * 0.5f;
+        drawList->addRectFilledRounded(track, trackRadius,
+                trackHovered ? theme_.sliderTrackHover : theme_.sliderBackground, clip);
+        drawList->addRectFilledRounded(Rect(track.x, track.y, handleX - track.x, track.height),
+                trackRadius, trackHovered ? theme_.sliderFillHover : theme_.sliderFilled, clip);
+        drawList->addCircleFilled(Vec2(handleX, track.y + track.height * 0.5f), handleRadius,
+                activeWidget_ == trackId
+                        ? theme_.sliderThumbPressed
+                        : (trackHovered ? theme_.sliderThumbHover : theme_.sliderHandle),
+                clip);
+    }
 
     bool textChanged = false;
     if (hasValueEditor)
@@ -5685,6 +5867,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                     valueFormat, kind.bits, kind.isSigned);
             edit->text = String(buffer);
             textCursor_ = edit->text.size();
+            textAnchor_ = 0u;
+            textScrollX_ = 0.0f;
             textInputWidget_ = id;
         }
         else if (navEnabled_ && (leftPressed_ || rightPressed_))
@@ -5738,6 +5922,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                         valueFormat, kind.bits, kind.isSigned);
                 edit->text = String(buffer);
                 textCursor_ = edit->text.size();
+                textAnchor_ = 0u;
+                textScrollX_ = 0.0f;
                 textInputWidget_ = id;
             }
         }
@@ -6666,6 +6852,35 @@ String::size_type nextCodePoint(const String& text, String::size_type offset)
     return detail::graphemeNext(text, offset);
 }
 
+// 0 blank, 1 word, 2 punctuation.
+int wordClass(char c)
+{
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u <= ' ') return 0;
+    if (u >= 0x80u || u == '_' || (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') ||
+            (u >= 'a' && u <= 'z'))
+        return 1;
+    return 2;
+}
+
+String::size_type previousWord(const String& text, String::size_type offset)
+{
+    while (offset != 0u && wordClass(text[offset - 1u]) == 0) --offset;
+    if (offset == 0u) return 0u;
+    const int kind = wordClass(text[offset - 1u]);
+    while (offset != 0u && wordClass(text[offset - 1u]) == kind) --offset;
+    return offset;
+}
+
+String::size_type nextWord(const String& text, String::size_type offset)
+{
+    if (offset >= text.size()) return text.size();
+    const int kind = wordClass(text[offset]);
+    while (offset < text.size() && kind != 0 && wordClass(text[offset]) == kind) ++offset;
+    while (offset < text.size() && wordClass(text[offset]) == 0) ++offset;
+    return offset;
+}
+
 String::size_type lineStart(const String& text, String::size_type offset)
 {
     while (offset != 0u && text[offset - 1u] != '\n') --offset;
@@ -6891,16 +7106,20 @@ void Context::releaseTextFocusOutside(WidgetId id, const Rect& bounds)
 }
 
 bool Context::editTextBuffer(String& value, String::size_type& cursor, bool multiline,
-        unsigned flags)
+        unsigned flags, String::size_type* anchor)
 {
     bool changed = false;
     const bool readOnly = (flags & InputTextFlags::ReadOnly) != 0u;
-    textInputTakesTab_ = !readOnly && (flags & InputTextFlags::AllowTabInput) != 0u;
+    textInputTakesTab_ = (!readOnly && (flags & InputTextFlags::AllowTabInput) != 0u) ||
+                         (flags & InputTextFlags::CaptureTab) != 0u;
     const bool filters =
             (flags & (InputTextFlags::CharsDecimal | InputTextFlags::CharsHexadecimal |
                              InputTextFlags::CharsScientific | InputTextFlags::CharsNoBlank |
                              InputTextFlags::CharsUppercase)) != 0u;
     if (cursor > value.size()) cursor = value.size();
+    String::size_type ownAnchor = cursor;
+    String::size_type& mark = anchor ? *anchor : ownAnchor;
+    if (mark > value.size()) mark = value.size();
     if (textHistoryWidget_ != textInputWidget_ || textHistoryValue_ != value)
     {
         textHistory_.clear();
@@ -6909,29 +7128,96 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
     using HistoryKind = detail::TextHistory::Kind;
     const auto recordEdit = [&](HistoryKind kind)
     {
-        if (!textHistory_.merges(kind, static_cast<int64_t>(cursor), false))
-            textHistory_.push({ value, static_cast<int64_t>(cursor), static_cast<int64_t>(cursor) });
+        if (!textHistory_.merges(kind, static_cast<int64_t>(cursor), mark != cursor))
+            textHistory_.push({ value, static_cast<int64_t>(cursor), static_cast<int64_t>(mark) });
     };
     const auto committedEdit = [&](HistoryKind kind)
     {
         textHistory_.committed(kind, static_cast<int64_t>(cursor));
     };
+    const auto eraseSelection = [&]() -> bool
+    {
+        if (mark == cursor) return false;
+        const String::size_type begin = mark < cursor ? mark : cursor;
+        value.erase(begin, (mark < cursor ? cursor : mark) - begin);
+        cursor = mark = begin;
+        return true;
+    };
+    const auto keyIndex = [](KeyCode key) { return static_cast<uint32_t>(key); };
+    // Without Shift a movement drops the selection.
+    const auto moved = [&](KeyCode key)
+    {
+        if (!anchor || !keyShift_[keyIndex(key)]) mark = cursor;
+        textHistory_.breakMerge();
+    };
+    // Typed or pasted text, through the filters, in place of the selection.
+    const auto typeText = [&](const char* text, String::size_type length, HistoryKind kind)
+    {
+        String filtered;
+        if (filters)
+        {
+            filterInputText(text, length, flags, filtered);
+            text = filtered.data();
+            length = filtered.size();
+        }
+        if (length == 0u) return;
+        recordEdit(kind);
+        changed = eraseSelection() || changed;
+        changed = insertText(value, cursor, text, length, multiline) || changed;
+        mark = cursor;
+        committedEdit(kind);
+    };
     if (!readOnly && (undoRequested_ || redoRequested_))
     {
-        detail::TextHistory::State state{ value, static_cast<int64_t>(cursor), static_cast<int64_t>(cursor) };
+        detail::TextHistory::State state{ value, static_cast<int64_t>(cursor),
+            static_cast<int64_t>(mark) };
         if (redoRequested_ ? textHistory_.redo(state) : textHistory_.undo(state))
         {
             value = state.text;
             cursor = static_cast<String::size_type>(state.cursor);
             if (cursor > value.size()) cursor = value.size();
+            mark = anchor ? static_cast<String::size_type>(state.anchor) : cursor;
+            if (mark > value.size()) mark = value.size();
             changed = true;
         }
     }
-    if (leftPressed_ || rightPressed_ || multiline) navKeysUsed_ = true;
-    if (homePressed_) cursor = multiline ? lineStart(value, cursor) : 0u;
-    if (endPressed_) cursor = multiline ? lineEnd(value, cursor) : value.size();
-    if (leftPressed_) cursor = previousCodePoint(value, cursor);
-    if (rightPressed_) cursor = nextCodePoint(value, cursor);
+    if (anchor && keyPressed_[keyIndex(KeyCode::A)] && keyControl_[keyIndex(KeyCode::A)])
+    {
+        mark = 0u;
+        cursor = value.size();
+    }
+    if (leftPressed_ || rightPressed_ || multiline ||
+            ((flags & InputTextFlags::CaptureUpDown) != 0u && (upPressed_ || downPressed_)))
+        navKeysUsed_ = true;
+    if (homePressed_)
+    {
+        cursor = multiline && !keyControl_[keyIndex(KeyCode::Home)] ? lineStart(value, cursor) : 0u;
+        moved(KeyCode::Home);
+    }
+    if (endPressed_)
+    {
+        cursor = multiline && !keyControl_[keyIndex(KeyCode::End)] ? lineEnd(value, cursor)
+                                                                   : value.size();
+        moved(KeyCode::End);
+    }
+    if (leftPressed_)
+    {
+        if (keyControl_[keyIndex(KeyCode::Left)]) cursor = previousWord(value, cursor);
+        else if (mark != cursor && !keyShift_[keyIndex(KeyCode::Left)])
+            cursor = mark < cursor ? mark : cursor;
+        else
+            cursor = previousCodePoint(value, cursor);
+        moved(KeyCode::Left);
+    }
+    if (rightPressed_)
+    {
+        if (keyControl_[keyIndex(KeyCode::Right)]) cursor = nextWord(value, cursor);
+        else if (mark != cursor && !keyShift_[keyIndex(KeyCode::Right)])
+            cursor = mark > cursor ? mark : cursor;
+        else
+            cursor = nextCodePoint(value, cursor);
+        moved(KeyCode::Right);
+    }
     if (multiline && (upPressed_ || downPressed_))
     {
         const int column = columnOf(value, cursor);
@@ -6943,98 +7229,139 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
             const String::size_type end = lineEnd(value, cursor);
             cursor = end == value.size() ? end : offsetAtColumn(value, end + 1u, column);
         }
+        moved(upPressed_ ? KeyCode::Up : KeyCode::Down);
     }
     // Uma palavra-passe não se copia (o ImGui também desliga o copiar nela).
-    if (copyRequested_ && (flags & InputTextFlags::Password) == 0u)
-        backend_.setClipboardText(value);
+    // Without a selection it is the whole text that is copied or cut.
+    const bool cut = keyPressed_[keyIndex(KeyCode::X)] && keyControl_[keyIndex(KeyCode::X)] &&
+                     (!multiline || mark != cursor);
+    if ((copyRequested_ || cut) && (flags & InputTextFlags::Password) == 0u)
+    {
+        const String::size_type begin = mark < cursor ? mark : cursor;
+        const String::size_type end = mark < cursor ? cursor : mark;
+        backend_.setClipboardText(begin == end ? value : String(value.data() + begin, end - begin));
+        if (cut && !readOnly && value.size() != 0u)
+        {
+            recordEdit(HistoryKind::Other);
+            if (begin == end)
+            {
+                mark = 0u;
+                cursor = value.size();
+            }
+            changed = eraseSelection() || changed;
+            committedEdit(HistoryKind::Other);
+        }
+    }
     // O Tab de um campo que o aceita é um tab escrito; sem isso, o Tab passa o
     // foco ao item seguinte (o advanceFocus do fim do frame) e o campo não o vê.
     if (!readOnly && (flags & InputTextFlags::AllowTabInput) != 0u && tabPressed_)
-    {
-        if (filters)
-        {
-            String filtered;
-            filterInputText("\t", 1u, flags, filtered);
-            if (filtered.size() != 0u) recordEdit(HistoryKind::Other);
-            changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
-                      changed;
-        }
-        else
-        {
-            recordEdit(HistoryKind::Other);
-            changed = insertText(value, cursor, "\t", 1u, multiline) || changed;
-        }
-        committedEdit(HistoryKind::Other);
-        // Consumido: o foco fica onde está.
-        tabPressed_ = false;
-        tabShiftPressed_ = false;
-    }
+        typeText("\t", 1u, HistoryKind::Other);
+    // Consumido: o foco fica onde está.
+    if (textInputTakesTab_) tabPressed_ = tabShiftPressed_ = false;
     if (!readOnly && pasteRequested_)
     {
         const String clipboard = backend_.clipboardText();
-        if (filters)
-        {
-            String filtered;
-            filterInputText(clipboard.data(), clipboard.size(), flags, filtered);
-            if (filtered.size() != 0u) recordEdit(HistoryKind::Other);
-            changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
-                      changed;
-        }
-        else
-        {
-            if (clipboard.size() != 0u) recordEdit(HistoryKind::Other);
-            changed = insertText(value, cursor, clipboard.data(), clipboard.size(), multiline) ||
-                      changed;
-        }
-        committedEdit(HistoryKind::Other);
+        typeText(clipboard.data(), clipboard.size(), HistoryKind::Other);
     }
-    if (multiline && !readOnly && enterPressed_)
-    {
-        recordEdit(HistoryKind::Other);
-        value.insert(cursor, "\n", 1u);
-        ++cursor;
-        changed = true;
-        committedEdit(HistoryKind::Other);
-    }
-    for (ct::Vector<Event>::size_type i = 0; i < textEvents_.size(); ++i)
-    {
-        const Event& event = textEvents_[i];
-        if (readOnly) continue;
-        if (filters)
-        {
-            String filtered;
-            filterInputText(event.text, event.textLength, flags, filtered);
-            if (filtered.size() != 0u) recordEdit(HistoryKind::Type);
-            changed = insertText(value, cursor, filtered.data(), filtered.size(), multiline) ||
-                      changed;
-        }
-        else
-        {
-            if (event.textLength != 0u) recordEdit(HistoryKind::Type);
-            changed = insertText(value, cursor, event.text, event.textLength, multiline) || changed;
-        }
-        committedEdit(HistoryKind::Type);
-    }
+    if (multiline && !readOnly && enterPressed_) typeText("\n", 1u, HistoryKind::Other);
+    for (ct::Vector<Event>::size_type i = 0; i < textEvents_.size() && !readOnly; ++i)
+        typeText(textEvents_[i].text, textEvents_[i].textLength, HistoryKind::Type);
     textEvents_.clear();
-    if (!readOnly && backspacePressed_ && cursor != 0u)
+    const auto eraseTo = [&](String::size_type target, HistoryKind kind)
     {
-        recordEdit(HistoryKind::Backspace);
-        const String::size_type eraseBegin = previousCodePoint(value, cursor);
-        value.erase(eraseBegin, cursor - eraseBegin);
-        cursor = eraseBegin;
-        changed = true;
-        committedEdit(HistoryKind::Backspace);
-    }
-    if (!readOnly && keyPressed_[static_cast<uint32_t>(KeyCode::Delete)] && cursor < value.size())
-    {
-        recordEdit(HistoryKind::Delete);
-        value.erase(cursor, nextCodePoint(value, cursor) - cursor);
-        changed = true;
-        committedEdit(HistoryKind::Delete);
-    }
+        if (mark == cursor && target == cursor) return;
+        recordEdit(kind);
+        if (mark == cursor) mark = target;
+        changed = eraseSelection() || changed;
+        committedEdit(kind);
+    };
+    if (!readOnly && backspacePressed_)
+        eraseTo(keyControl_[keyIndex(KeyCode::Backspace)] ? previousWord(value, cursor)
+                                                         : previousCodePoint(value, cursor),
+                HistoryKind::Backspace);
+    if (!readOnly && keyPressed_[keyIndex(KeyCode::Delete)])
+        eraseTo(keyControl_[keyIndex(KeyCode::Delete)] ? nextWord(value, cursor)
+                                                      : nextCodePoint(value, cursor),
+                HistoryKind::Delete);
     textHistoryValue_ = value;
     if (changed) item_.edited = true;
     return changed;
+}
+
+String::size_type Context::textOffsetAt(const String& value, String::size_type begin,
+        String::size_type end, float x, bool password) const
+{
+    const float dot = password ? measureText(theme_.font, StringView("*"), theme_.fontSize).width
+                               : 0.0f;
+    float left = 0.0f;
+    String::size_type at = begin;
+    while (at < end)
+    {
+        const String::size_type next = nextCodePoint(value, at);
+        const float right =
+                password ? left + dot
+                         : measureText(theme_.font, StringView(value.data() + begin, next - begin),
+                                   theme_.fontSize)
+                                   .width;
+        if (x < (left + right) * 0.5f) return at;
+        left = right;
+        at = next;
+    }
+    return end;
+}
+
+void Context::selectTextWithPointer(const String& value, WidgetId id, String::size_type atPress,
+        String::size_type atPointer)
+{
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    if (activeWidget_ != id && !pointer_.pressed[left]) return;
+    if (pointer_.pressed[left])
+    {
+        textHistory_.breakMerge();
+        textWordPress_ = doubleClicked_[left];
+        textCursor_ = atPress;
+        if (textWordPress_)
+        {
+            // The run under the pointer: a word, blanks or punctuation.
+            String::size_type begin = atPress;
+            String::size_type end = atPress;
+            const int kind = wordClass(begin < value.size() ? value[begin] : ' ');
+            while (begin != 0u && wordClass(value[begin - 1u]) == kind && value[begin - 1u] != '\n')
+                --begin;
+            while (end < value.size() && wordClass(value[end]) == kind && value[end] != '\n') ++end;
+            textAnchor_ = begin;
+            textCursor_ = end;
+        }
+        else if (!keyDown_[static_cast<uint32_t>(KeyCode::Shift)])
+            textAnchor_ = textCursor_;
+    }
+    if (!textWordPress_ && (pointer_.position.x != pointer_.pressedPosition[left].x ||
+                                   pointer_.position.y != pointer_.pressedPosition[left].y))
+        textCursor_ = atPointer;
+}
+
+size_t Context::inputTextCursor() const
+{
+    return textInputWidget_ != InvalidWidgetId ? textCursor_ : 0u;
+}
+
+size_t Context::inputTextSelectionStart() const
+{
+    if (textInputWidget_ == InvalidWidgetId) return 0u;
+    return textAnchor_ < textCursor_ ? textAnchor_ : textCursor_;
+}
+
+size_t Context::inputTextSelectionEnd() const
+{
+    if (textInputWidget_ == InvalidWidgetId) return 0u;
+    return textAnchor_ < textCursor_ ? textCursor_ : textAnchor_;
+}
+
+void Context::setInputTextSelection(size_t anchor, size_t cursor)
+{
+    if (textInputWidget_ == InvalidWidgetId) return;
+    textAnchor_ = anchor;
+    textCursor_ = cursor;
 }
 
 bool Context::inputText(StringView labelText, String& value, const Rect& bounds, unsigned flags)
@@ -7058,18 +7385,52 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     const bool hovered = itemHovered(rect, clip, id);
     itemClicked(rect, clip, id);
     const bool focused = hasKeyboardFocus(id);
+    const bool password = (flags & InputTextFlags::Password) != 0u;
+    const float leftPadding = theme_.windowPadding * 0.5f;
+    const float availableWidth = rect.width - theme_.windowPadding;
     bool changed = false;
     if (focused)
     {
-        if (textInputWidget_ != id)
+        const uint32_t left = buttonIndex(PointerButton::Left);
+        const bool pressed = pointer_.pressed[left] && activeWidget_ == id;
+        const bool entered = textInputWidget_ != id;
+        if (entered)
         {
             textCursor_ = value.size();
+            textAnchor_ = (flags & InputTextFlags::AutoSelectAll) != 0u ? 0u : textCursor_;
+            textScrollX_ = -FLT_MAX;
             preEdit_.clear();
         }
         textInputWidget_ = id;
         wantsKeyboard_ = true;
         wantsTextInput_ = (flags & InputTextFlags::ReadOnly) == 0u;
-        changed = editTextBuffer(value, textCursor_, false, flags);
+        if ((activeWidget_ == id || pressed) &&
+                !(entered && (flags & InputTextFlags::AutoSelectAll) != 0u))
+        {
+            // The view the pointer sees is the last frame's; an unfocused field shows its end.
+            float offset = textScrollX_;
+            if (offset == -FLT_MAX)
+            {
+                const float dots =
+                        password ? measureText(theme_.font, StringView("*"), theme_.fontSize).width
+                                 : 0.0f;
+                float width = 0.0f;
+                if (password)
+                    for (String::size_type at = 0u; at < value.size();
+                            at = nextCodePoint(value, at))
+                        width += dots;
+                else
+                    width = measureText(theme_.font, StringView(value), theme_.fontSize).width;
+                offset = width > availableWidth ? availableWidth - width : 0.0f;
+                textScrollX_ = offset;
+            }
+            const float origin = rect.x + leftPadding + offset;
+            selectTextWithPointer(value, id,
+                    textOffsetAt(value, 0u, value.size(), pointer_.pressedPosition[left].x - origin,
+                            password),
+                    textOffsetAt(value, 0u, value.size(), pointer_.position.x - origin, password));
+        }
+        changed = editTextBuffer(value, textCursor_, false, flags, &textAnchor_);
     }
     // O Enter de um campo que o devolve é consumido aqui: quem escreveu espera pelo
     // Enter, e não pelo item seguinte a ser ativado por ele.
@@ -7078,6 +7439,7 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     const bool enterReturnsTrue = (flags & InputTextFlags::EnterReturnsTrue) != 0u;
     const bool enterReturns = enterReturnsTrue && focused && enterPressed_;
     if (enterReturns) enterPressed_ = false;
+    if (!focused && outOfView(rect, clip)) return false;
 
     const Color background = focused ? theme_.buttonHovered
                                      : (hovered ? theme_.buttonHovered : theme_.buttonBackground);
@@ -7087,7 +7449,7 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     // Uma palavra-passe vê-se como pontos: o que se desenha (e o que dá as medidas
     // do cursor) é uma cópia disfarçada, e o valor fica como está.
     String masked;
-    if ((flags & InputTextFlags::Password) != 0u)
+    if (password)
     {
         // Um ponto por carácter (não por byte): um acento não vira dois pontos.
         String::size_type at = 0u;
@@ -7129,9 +7491,10 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     }
     const StringView shown = composing ? StringView(composed) : StringView(plain);
     const TextMetrics metrics = measureText(theme_.font, shown, theme_.fontSize);
-    const float leftPadding = theme_.windowPadding * 0.5f;
-    const float availableWidth = rect.width - theme_.windowPadding;
     float horizontalOffset = metrics.width > availableWidth ? availableWidth - metrics.width : 0.0f;
+    // The focused field keeps its view and moves it only to follow the caret.
+    if (focused && textScrollX_ > horizontalOffset && metrics.width > availableWidth)
+        horizontalOffset = textScrollX_ < 0.0f ? textScrollX_ : 0.0f;
     const StringView prefix(shown.data(), drawnCaret);
     const TextMetrics prefixMetrics = measureText(theme_.font, prefix, theme_.fontSize);
     float caretWidth = prefixMetrics.width;
@@ -7146,8 +7509,27 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
         horizontalOffset = -caretWidth;
     else if (focused && caretWidth + horizontalOffset > availableWidth)
         horizontalOffset = availableWidth - caretWidth;
+    if (focused) textScrollX_ = horizontalOffset;
     const Vec2 textPosition(rect.x + leftPadding + horizontalOffset,
             rect.y + (rect.height - metrics.height) * 0.5f);
+    if (focused && !composing && textAnchor_ != textCursor_)
+    {
+        const auto widthTo = [&](String::size_type offset) -> float
+        {
+            String::size_type drawn = offset;
+            if (password)
+            {
+                drawn = 0u;
+                for (String::size_type at = 0u; at < offset; at = nextCodePoint(value, at)) ++drawn;
+            }
+            return measureText(theme_.font, StringView(plain.data(), drawn), theme_.fontSize).width;
+        };
+        const float from = widthTo(inputTextSelectionStart());
+        const float to = widthTo(inputTextSelectionEnd());
+        drawList->addRectFilled(Rect(textPosition.x + from, rect.y + 4.0f, to - from,
+                                        rect.height > 8.0f ? rect.height - 8.0f : rect.height),
+                theme_.selectionColor, textClip);
+    }
     if (value.size() == 0u && hint.size() > 0u && !composing)
         drawText(*drawList, theme_.font, hint, textPosition, theme_.fontSize, theme_.textDisabled,
                 textClip);
@@ -7273,20 +7655,47 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
 
     const bool focused = hasKeyboardFocus(id);
     bool changed = false;
+    bool followCaret = false;
     if (focused)
     {
-        if (textInputWidget_ != id)
+        const bool entered = textInputWidget_ != id;
+        if (entered)
         {
-            textCursor_ = value.size();
+            textCursor_ = textAnchor_ = value.size();
             preEdit_.clear();
         }
         textInputWidget_ = id;
         wantsKeyboard_ = true;
         wantsTextInput_ = true;
-        changed = editTextBuffer(value, textCursor_, true);
+        const String::size_type before = textCursor_;
+        const uint32_t left = buttonIndex(PointerButton::Left);
+        const bool pressed = pointer_.pressed[left] && activeWidget_ == id;
+        if (activeWidget_ == id)
+        {
+            const auto offsetAt = [&](const Vec2& point) -> String::size_type
+            {
+                const float row = (point.y - textArea.y - padding) / lineHeight;
+                int line = *scroll + static_cast<int>(row < 0.0f ? row - 1.0f : row);
+                if (line < 0) line = 0;
+                String::size_type begin = 0u;
+                for (; line > 0; --line)
+                {
+                    const String::size_type end = lineEnd(value, begin);
+                    if (end == value.size()) break;
+                    begin = end + 1u;
+                }
+                return textOffsetAt(value, begin, lineEnd(value, begin),
+                        point.x - textArea.x - padding, false);
+            };
+            selectTextWithPointer(value, id, offsetAt(pointer_.pressedPosition[left]),
+                    offsetAt(pointer_.position));
+        }
+        changed = editTextBuffer(value, textCursor_, true, 0u, &textAnchor_);
+        // The wheel may leave the caret behind; moving it brings the view back.
+        followCaret = changed || textCursor_ != before || (entered && !pressed);
     }
 
-    if (focused)
+    if (followCaret)
     {
         uint32_t cursorLine = 0u;
         for (String::size_type i = 0u; i < textCursor_; ++i)
@@ -7334,6 +7743,33 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
         composed.append(value.data() + textCursor_, value.size() - textCursor_);
     }
     const Vec2 textPosition(textArea.x + padding, textArea.y + padding - static_cast<float>(*scroll) * lineHeight);
+    if (focused && !composing && textAnchor_ != textCursor_)
+    {
+        const String::size_type from = inputTextSelectionStart();
+        const String::size_type to = inputTextSelectionEnd();
+        String::size_type begin = 0u;
+        float y = textPosition.y;
+        while (begin <= to && y < textClip.bottom())
+        {
+            const String::size_type end = lineEnd(value, begin);
+            if (end >= from && y + lineHeight > textClip.y)
+            {
+                const String::size_type a = from > begin ? from : begin;
+                const String::size_type b = to < end ? to : end;
+                const float x0 = measureText(theme_.font, StringView(value.data() + begin, a - begin),
+                        theme_.fontSize).width;
+                float x1 = measureText(theme_.font, StringView(value.data() + begin, b - begin),
+                        theme_.fontSize).width;
+                // A selected line break shows as a thin tail.
+                if (to > end) x1 += theme_.fontSize * 0.35f;
+                drawList->addRectFilled(Rect(textPosition.x + x0, y, x1 - x0, lineHeight),
+                        theme_.selectionColor, textClip);
+            }
+            if (end >= value.size()) break;
+            begin = end + 1u;
+            y += lineHeight;
+        }
+    }
     drawText(*drawList, theme_.font, composing ? StringView(composed) : StringView(value),
             textPosition, theme_.fontSize, theme_.buttonText, textClip);
     if (hasScrollbar)
@@ -7435,7 +7871,7 @@ bool Context::editNumericText(StringView labelText, String& text, double value, 
     // then the field shows the new value, with the caret at its end.
     if (numericEditId_ == id && numericEditValue_ == value) text = numericEditText_;
     else if (numericEditId_ == id && textInputWidget_ == id)
-        textCursor_ = text.size();
+        textCursor_ = textAnchor_ = text.size();
     const bool edited = inputText(labelText, text, bounds, flags);
     if (focusedWidget_ == id)
     {
@@ -7455,6 +7891,19 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
 {
     const bool integer = kind.integer;
     const bool singlePrecision = kind.singlePrecision;
+    const WidgetId id = makeWidgetId(labelText);
+    if (currentWindow() && focusedWidget_ != id && numericEditId_ != id)
+    {
+        // Out of view there is no text to format; it still takes its turn at Tab.
+        const Rect rect = contentRect(bounds);
+        const Rect clip = contentClip();
+        if (outOfView(rect, clip))
+        {
+            itemHovered(rect, clip, id);
+            itemClicked(rect, clip, id);
+            return false;
+        }
+    }
     char buffer[64];
     formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, integer, format, kind.bits,
             kind.isSigned);
@@ -7566,9 +8015,14 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds)
 
     const StringView text = visibleLabel(labelText);
     const TextMetrics titleMetrics = measureText(theme_.font, text, theme_.fontSize);
-    const float contentY = rect.y + titleMetrics.height + theme_.itemSpacing;
-    const float availableHeight = rect.y + rect.height - contentY - theme_.windowPadding * 0.5f;
-    const float maximumPickerWidth = (rect.width - 48.0f) * 0.55f;
+    // Without a visible label the picker takes the whole rect.
+    const bool titled = text.size() != 0u;
+    const float contentY = titled ? rect.y + titleMetrics.height + theme_.itemSpacing : rect.y;
+    const float availableHeight =
+            rect.y + rect.height - contentY - (titled ? theme_.windowPadding * 0.5f : 0.0f);
+    const float bars = (14.0f + theme_.windowPadding) * (pickerAlpha_ ? 2.0f : 1.0f);
+    const float maximumPickerWidth =
+            titled ? (rect.width - 48.0f) * 0.55f : rect.width - bars - 2.0f;
     const float pickerSize =
             availableHeight < maximumPickerWidth ? availableHeight : maximumPickerWidth;
     if (pickerSize <= 0.0f) return false;
@@ -7578,7 +8032,8 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds)
     const Rect saturationValue(rect.x, contentY, pickerSize, pickerSize);
     const Rect hueBar(saturationValue.x + saturationValue.width + spacing, contentY, hueWidth,
             pickerSize);
-    const Rect alphaBar(hueBar.x + hueBar.width + spacing, contentY, hueWidth, pickerSize);
+    const Rect alphaBar(hueBar.x + hueBar.width + spacing, contentY,
+            pickerAlpha_ ? hueWidth : 0.0f, pickerSize);
     ColorPickerState* picker = colorPickers_.find(id);
     if (!picker)
     {
@@ -7750,7 +8205,7 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds)
     drawList->addRectFilled(Rect(hueBar.x - 2.0f, hueCursorY - 1.0f, hueBar.width + 4.0f, 2.0f),
             Color(255u, 255u, 255u, 255u), clip);
     const float alphaCursorY = alphaBar.y + alpha * alphaBar.height;
-    drawList->addRectFilled(
+    if (pickerAlpha_) drawList->addRectFilled(
             Rect(alphaBar.x - 2.0f, alphaCursorY - 1.0f, alphaBar.width + 4.0f, 2.0f),
             Color(255u, 255u, 255u, 255u), clip);
     if (changed) item_.edited = true;
@@ -8519,6 +8974,7 @@ void Context::progressBar(float value, float maximum, const Rect& bounds, String
 
     const Rect rect = contentRect(bounds);
     const Rect clip = contentClip();
+    if (outOfView(rect, clip)) return;
     drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.progressBackground, clip);
 
     if (value < 0.0f)
@@ -10093,20 +10549,288 @@ bool Context::dragScalar(StringView labelText, ScalarType type, void* data, floa
 }
 
 bool Context::inputScalar(StringView labelText, ScalarType type, void* data, const char* format,
-        float width, unsigned flags)
+        float width, unsigned flags, const void* step, const void* fastStep)
 {
     if (!data) return false;
     double working = scalarToDouble(type, data);
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth, theme_.widgetHeight);
-    const bool changed = numericField(labelText, working, scalarKind(type),
-            Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
-                    bounds.height),
+    const float gap = theme_.itemSpacing * 0.5f;
+    const float buttons = step ? (bounds.height + gap) * 2.0f : 0.0f;
+    const Rect field(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y,
+            bounds.width > buttons + bounds.height ? bounds.width - buttons : bounds.height,
+            bounds.height);
+    bool changed = numericField(labelText, working, scalarKind(type), field,
             format ? format : scalarDefaultFormat(type), flags);
+    if (step && (flags & InputTextFlags::ReadOnly) == 0u)
+    {
+        const ItemStatus primary = item_;
+        const Rect whole(item_.bounds.x, item_.bounds.y, field.width + buttons, field.height);
+        const bool fast = fastStep && keyDown_[static_cast<uint32_t>(KeyCode::Control)];
+        const double amount = scalarToDouble(type, fast ? fastStep : step);
+        pushId(labelText);
+        pushButtonRepeat(true);
+        const Rect minus(field.x + field.width + gap, field.y, field.height, field.height);
+        const Rect plus(minus.x + minus.width + gap, field.y, field.height, field.height);
+        const double before = working;
+        if (button("-", minus)) working -= amount;
+        if (button("+", plus)) working += amount;
+        popButtonRepeat();
+        popId();
+        keepItemStatus(primary, whole);
+        changed = changed || working != before;
+    }
     if (working != scalarToDouble(type, data)) scalarFromDouble(type, data, working);
-    advanceLayout(bounds);
+    advanceLayout(Rect(bounds.x, bounds.y, field.width + buttons, bounds.height));
     if (changed) item_.edited = true;
     return changed;
+}
+
+namespace
+{
+
+size_t scalarSize(Context::ScalarType type)
+{
+    switch (type)
+    {
+        case Context::ScalarType::S8:
+        case Context::ScalarType::U8:
+            return 1u;
+        case Context::ScalarType::S16:
+        case Context::ScalarType::U16:
+            return 2u;
+        case Context::ScalarType::S32:
+        case Context::ScalarType::U32:
+        case Context::ScalarType::Float:
+            return 4u;
+        case Context::ScalarType::S64:
+        case Context::ScalarType::U64:
+        case Context::ScalarType::Double:
+            return 8u;
+    }
+    return 0u;
+}
+
+} // namespace
+
+bool Context::sliderScalarN(StringView labelText, ScalarType type, void* data, int count,
+        const void* minimum, const void* maximum, const char* format, float width, unsigned flags)
+{
+    const float cell =
+            componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, count);
+    if (!data || count <= 0 || cell <= 0.0f) return false;
+    pushId(labelText);
+    bool changed = false;
+    for (int i = 0; i < count; ++i)
+    {
+        if (i > 0) sameLine();
+        pushId(static_cast<uint64_t>(i));
+        changed = sliderScalar("##v", type, static_cast<char*>(data) + scalarSize(type) * i,
+                          minimum, maximum, format, cell, flags) ||
+                  changed;
+        popId();
+    }
+    popId();
+    if (changed) item_.edited = true;
+    return changed;
+}
+
+bool Context::dragScalarN(StringView labelText, ScalarType type, void* data, int count, float speed,
+        const void* minimum, const void* maximum, const char* format, float width, unsigned flags)
+{
+    const float cell =
+            componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, count);
+    if (!data || count <= 0 || cell <= 0.0f) return false;
+    pushId(labelText);
+    bool changed = false;
+    for (int i = 0; i < count; ++i)
+    {
+        if (i > 0) sameLine();
+        pushId(static_cast<uint64_t>(i));
+        changed = dragScalar("##v", type, static_cast<char*>(data) + scalarSize(type) * i, speed,
+                          minimum, maximum, format, cell, flags) ||
+                  changed;
+        popId();
+    }
+    popId();
+    if (changed) item_.edited = true;
+    return changed;
+}
+
+bool Context::inputScalarN(StringView labelText, ScalarType type, void* data, int count,
+        const char* format, float width, unsigned flags)
+{
+    const float cell =
+            componentWidth(width > 0.0f ? width : calcItemWidth(), theme_.itemSpacing, count);
+    if (!data || count <= 0 || cell <= 0.0f) return false;
+    pushId(labelText);
+    bool changed = false;
+    for (int i = 0; i < count; ++i)
+    {
+        if (i > 0) sameLine();
+        pushId(static_cast<uint64_t>(i));
+        changed = inputScalar("##v", type, static_cast<char*>(data) + scalarSize(type) * i, format,
+                          cell, flags) ||
+                  changed;
+        popId();
+    }
+    popId();
+    if (changed) item_.edited = true;
+    return changed;
+}
+
+bool Context::colorEditN(StringView labelText, float* channels, int count, float width,
+        unsigned flags)
+{
+    if (!channels || !currentWindow()) return false;
+    static const char* const IntegerFormats[4] = { "R:%d", "G:%d", "B:%d", "A:%d" };
+    static const char* const RealFormats[4] = { "R:%.3f", "G:%.3f", "B:%.3f", "A:%.3f" };
+    const bool hdr = (flags & ColorEditFlags::Hdr) != 0u;
+    const bool real = hdr || (flags & ColorEditFlags::Float) != 0u;
+    const float total = width > 0.0f ? width : calcItemWidth();
+    const float swatch = theme_.widgetHeight;
+    const float pickerSide = 170.0f;
+    const auto toByte = [](float channel) -> int
+    { return static_cast<int>(clamp(channel, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    // A bright colour is picked as its hue at full strength and scaled back.
+    float strength = 1.0f;
+    if (hdr)
+        for (int i = 0; i < 3; ++i) strength = channels[i] > strength ? channels[i] : strength;
+
+    bool changed = false;
+    pushId(labelText);
+    if ((flags & ColorEditFlags::NoInputs) == 0u)
+    {
+        const float cell = componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing,
+                count);
+        for (int i = 0; i < count && cell > 0.0f; ++i)
+        {
+            pushId(static_cast<uint64_t>(i));
+            if (real)
+                changed = dragFloat("##c", channels[i], 0.0f, hdr && i < 3 ? 65504.0f : 1.0f,
+                                  0.005f, cell, SliderFlags::None, RealFormats[i]) ||
+                          changed;
+            else
+            {
+                int byte = toByte(channels[i]);
+                if (dragInt("##c", byte, 0, 255, 1, cell, SliderFlags::None, IntegerFormats[i]))
+                {
+                    channels[i] = static_cast<float>(byte) / 255.0f;
+                    changed = true;
+                }
+            }
+            popId();
+            sameLine();
+        }
+    }
+    const Color shown(static_cast<uint8_t>(toByte(channels[0] / strength)),
+            static_cast<uint8_t>(toByte(channels[1] / strength)),
+            static_cast<uint8_t>(toByte(channels[2] / strength)),
+            static_cast<uint8_t>(count > 3 ? toByte(channels[3]) : 255));
+    char popup[40];
+    snprintf(popup, sizeof(popup), "##color%llx",
+            static_cast<unsigned long long>(makeWidgetId(labelText)));
+    if (colorButton(labelText, shown, swatch, swatch) && (flags & ColorEditFlags::NoPicker) == 0u)
+        openPopupSized(popup, Vec2(item_.bounds.x, item_.bounds.y + swatch + theme_.itemSpacing),
+                Vec2(pickerSide + (14.0f + theme_.windowPadding) * (count > 3 ? 2.0f : 1.0f) + 2.0f +
+                                theme_.windowPadding * 2.0f,
+                        0.0f));
+    const ItemStatus primary = item_;
+    if (beginPopup(popup))
+    {
+        Color picked = shown;
+        pickerAlpha_ = count > 3;
+        const bool edited = colorEdit("##picker", picked, availableWidth(), pickerSide);
+        pickerAlpha_ = true;
+        if (edited)
+        {
+            channels[0] = static_cast<float>(picked.r) / 255.0f * strength;
+            channels[1] = static_cast<float>(picked.g) / 255.0f * strength;
+            channels[2] = static_cast<float>(picked.b) / 255.0f * strength;
+            if (count > 3) channels[3] = static_cast<float>(picked.a) / 255.0f;
+            changed = true;
+        }
+        endPopup();
+    }
+    item_ = primary;
+    item_.edited = changed;
+    popId();
+    return changed;
+}
+
+bool Context::colorEdit3(StringView labelText, float* rgb, float width, unsigned flags)
+{
+    return colorEditN(labelText, rgb, 3, width, flags);
+}
+
+bool Context::colorEdit4(StringView labelText, float* rgba, float width, unsigned flags)
+{
+    return colorEditN(labelText, rgba, 4, width, flags);
+}
+
+bool Context::colorEdit4(StringView labelText, Color& value, float width, unsigned flags)
+{
+    float channels[4] = { static_cast<float>(value.r) / 255.0f, static_cast<float>(value.g) / 255.0f,
+        static_cast<float>(value.b) / 255.0f, static_cast<float>(value.a) / 255.0f };
+    if (!colorEditN(labelText, channels, 4, width, flags & ~unsigned(ColorEditFlags::Hdr)))
+        return false;
+    value = Color(static_cast<uint8_t>(channels[0] * 255.0f + 0.5f),
+            static_cast<uint8_t>(channels[1] * 255.0f + 0.5f),
+            static_cast<uint8_t>(channels[2] * 255.0f + 0.5f),
+            static_cast<uint8_t>(channels[3] * 255.0f + 0.5f));
+    return true;
+}
+
+DrawList& Context::windowDrawList()
+{
+    DrawList* list = currentDrawList();
+    return list ? *list : foregroundDrawList_;
+}
+
+Rect Context::windowDrawClip() const
+{
+    return currentWindow() ? contentClip()
+                           : Rect(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+}
+
+void Context::metricsWindow(bool* open)
+{
+    if (open && !*open) return;
+    WindowOptions options;
+    options.autoResize = true;
+    const auto line = [this](const char* format, auto... values)
+    {
+        char text[160];
+        snprintf(text, sizeof(text), format, values...);
+        label(text);
+    };
+    const FrameStats stats = frameStats_;
+    if (beginWindow("Metrics", Rect(40.0f, 40.0f, 0.0f, 0.0f), options, open))
+    {
+        const float rate = stats.framesPerSecond;
+        line("%.2f ms/frame (%.1f FPS)", static_cast<double>(rate > 0.0f ? 1000.0f / rate : 0.0f),
+                static_cast<double>(rate));
+        line("%u vertices, %u indices (%u triangles)", stats.vertices, stats.indices,
+                stats.indices / 3u);
+        line("%u draw commands, %u windows", stats.commands, stats.windows);
+        separator();
+        line("pointer %.0f, %.0f   captured: %s", static_cast<double>(pointer_.position.x),
+                static_cast<double>(pointer_.position.y), capturesPointer() ? "yes" : "no");
+        line("hovered %llx", static_cast<unsigned long long>(hotWidget_));
+        line("active  %llx", static_cast<unsigned long long>(activeWidget_));
+        line("focused %llx", static_cast<unsigned long long>(focusedWidget_));
+        separator();
+        for (ct::Vector<WindowHandle>::size_type i = 0; i < windowOrder_.size(); ++i)
+        {
+            const WindowState* window = windows_.get(windowOrder_[i]);
+            if (!window || !window->open || !windowSubmittedRecently(*window)) continue;
+            line("%llx  %.0f, %.0f  %.0f x %.0f", static_cast<unsigned long long>(window->id),
+                    static_cast<double>(window->bounds.x), static_cast<double>(window->bounds.y),
+                    static_cast<double>(window->bounds.width),
+                    static_cast<double>(window->bounds.height));
+        }
+    }
+    endWindow();
 }
 
 bool Context::inputText(StringView labelText, String& value, float width, unsigned flags)
@@ -12769,6 +13493,9 @@ void Context::consumeEvents()
                 if (pointer_.down[left] && (event.position.x != pointer_.position.x ||
                             event.position.y != pointer_.position.y))
                     splitterPointerMoved_ = true;
+                if (pointer_.position.x != event.position.x ||
+                        pointer_.position.y != event.position.y)
+                    menuKeyboard_ = false;
                 pointer_.position = event.position;
                 break;
             case EventType::PointerDown:
@@ -12779,6 +13506,7 @@ void Context::consumeEvents()
                 if (index == left) splitterPointerMoved_ = false;
                 pointer_.down[index] = true;
                 pointer_.pressed[index] = true;
+                menuKeyboard_ = false;
                 // Os modificadores do clique ficam presos ao clique: é o que a escolha
                 // múltipla lê quando o item é carregado (ver beginMultiSelect).
                 pointer_.pressedControl[index] = event.control;
@@ -12864,7 +13592,7 @@ void Context::consumeEvents()
                     openCombo_ = InvalidWidgetId;
                     openMenu_ = InvalidWidgetId;
                     openContextMenu_ = InvalidWidgetId;
-                    openSubMenu_ = InvalidWidgetId;
+                    closeSubMenus();
                     focusedWidget_ = InvalidWidgetId;
                     textInputWidget_ = InvalidWidgetId;
                     preEdit_.clear();
@@ -13020,6 +13748,10 @@ TextMetrics Context::measureText(FontId font, StringView text, float logicalSize
 void Context::drawText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
         float logicalSize, const Color& color, const Rect& clip)
 {
+    // Text only goes down and right from its position.
+    if (position.y > clip.y + clip.height + logicalSize ||
+            position.x > clip.x + clip.width + logicalSize)
+        return;
     if (!textProvider_ ||
             !textProvider_->appendText(drawList, font, text, position, logicalSize, color, clip))
         drawList.addText(text, position, font, logicalSize, color, clip);
@@ -14371,7 +15103,7 @@ bool Context::windowBlockedByModal() const
 // While a menu is open, any point outside its popup rect (and any open
 // submenu's) is blocked here; itemHovered/itemClicked call this so every
 // widget gets the guard for free. The menu's own items are unaffected:
-// their rects live inside menuPopupBounds_/subMenuPopupBounds_ by
+// their rects live inside menuPopupBounds_ and subMenus_ by
 // construction, so they never hit this early return - this used to also
 // short-circuit on activeMenu_ != InvalidWidgetId ("submitting the open
 // menu's own items right now"), but activeMenu_ is only set once
@@ -14384,7 +15116,7 @@ bool Context::windowBlockedByModal() const
 // menu's own items on its own, so the shortcut added nothing but this gap.
 //
 // Uses the frame-start snapshot (menuWasOpenAtFrameStart_/
-// menuPopupBoundsAtFrameStart_/subMenuPopupBoundsAtFrameStart_), not the
+// menuPopupBoundsAtFrameStart_ and subMenus_), not the
 // live openMenu_/menuPopupBounds_: beginMenu's "clicked outside the menu"
 // branch clears openMenu_ the instant that click is processed, which runs
 // well before later widgets (a symbol tree, further down the same frame)
@@ -14409,7 +15141,7 @@ bool Context::pointerBlockedByOpenPopup(const Vec2& point) const
             comboWasOpenAtFrameStart_ && contains(comboPopupBoundsAtFrameStart_, point);
     const bool insideMenuPopup =
             menuWasOpenAtFrameStart_ && (contains(menuPopupBoundsAtFrameStart_, point) ||
-                                                contains(subMenuPopupBoundsAtFrameStart_, point));
+                                                insideSubMenus(point));
     // Os popups abertos (a pilha toda: um clique em qualquer um deles pertence-lhe).
     bool anyPopup = false;
     bool insidePopup = false;
@@ -14480,14 +15212,13 @@ WindowHandle Context::popupOwnerAt(const Vec2& point) const
     if (comboWasOpenAtFrameStart_ && contains(comboPopupBoundsAtFrameStart_, point))
         return popupWindow_;
     if (menuWasOpenAtFrameStart_ && (contains(menuPopupBoundsAtFrameStart_, point) ||
-                                            contains(subMenuPopupBoundsAtFrameStart_, point)))
+                                            insideSubMenus(point)))
         return popupWindow_;
     return WindowHandle();
 }
 
-bool Context::movingTowardSubMenu(const Rect& parent) const
+bool Context::movingTowardSubMenu(const Rect& parent, const Rect& child) const
 {
-    const Rect child = subMenuPopupBounds_;
     if (child.height <= 0.0f) return false;
     const float unit = theme_.fontSize;
     const float direction = parent.x < child.x ? 1.0f : -1.0f;

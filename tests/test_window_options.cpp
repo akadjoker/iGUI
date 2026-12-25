@@ -482,9 +482,9 @@ void test_enter_edits_a_drag()
     scene.harness.frame(build);
     scene.key(ig::KeyCode::Enter);
     scene.harness.frame(build);
-    scene.context.pushEvent(ig::Event::textInput("2"));
+    scene.context.pushEvent(ig::Event::textInput("12"));
     scene.harness.frame(build);
-    check(value == 12.0f, "Enter on a focused drag does not open its field");
+    check(value == 12.0f, "Enter on a focused drag does not open its field with the number selected");
     scene.key(ig::KeyCode::Enter);
     scene.harness.frame(build);
     scene.context.pushEvent(ig::Event::textInput("9"));

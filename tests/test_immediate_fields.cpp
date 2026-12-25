@@ -1,0 +1,543 @@
+// Text selection (pointer, keys, clipboard), captured keys, stepped and vector
+// inputs, colour rows, button repeat and frame statistics.
+
+#include "InteractionHarness.hpp"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace
+{
+
+int gFailures = 0;
+
+void check(bool condition, const char* what)
+{
+    if (!condition)
+    {
+        ++gFailures;
+        printf("FAIL %s\n", what);
+    }
+}
+
+using ig::KeyCode;
+using Flags = ig::Context::InputTextFlags;
+
+const float FieldX = 20.0f;
+const float FieldY = 40.0f;
+
+struct ClipboardBackend : ig::TestBackend
+{
+    ig::String clipboard;
+
+    ig::String clipboardText() override
+    {
+        return clipboard;
+    }
+    bool setClipboardText(ig::StringView text) override
+    {
+        clipboard = ig::String(text);
+        return true;
+    }
+};
+
+struct Scene
+{
+    ClipboardBackend backend;
+    ig::Context context;
+    ig::Harness harness;
+    ig::String text;
+    unsigned flags = 0u;
+    float width = 300.0f;
+    bool multiline = false;
+    bool returned = false;
+    ig::Rect rect;
+
+    Scene()
+            : backend(),
+              context(backend),
+              harness(context)
+    {
+    }
+
+    void frame()
+    {
+        harness.frame(
+                [this](ig::Context& c)
+                {
+                    if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 600.0f, 400.0f)))
+                    {
+                        returned = multiline ? c.inputTextMultiline("##t", text, width, 120.0f)
+                                             : c.inputText("##t", text, width, flags);
+                        rect = c.itemRect();
+                    }
+                    c.endWindow();
+                });
+    }
+
+    // The test font is half the size wide per byte.
+    float glyph() const
+    {
+        return context.theme().fontSize * 0.5f;
+    }
+
+    float xAt(int column) const
+    {
+        const float padding = multiline ? context.theme().textEditPadding
+                                        : context.theme().windowPadding * 0.5f;
+        return rect.x + padding + glyph() * static_cast<float>(column) + 1.0f;
+    }
+
+    float yAt(int line) const
+    {
+        if (!multiline) return rect.y + rect.height * 0.5f;
+        return rect.y + context.theme().textEditPadding +
+               context.theme().fontSize * (static_cast<float>(line) + 0.5f);
+    }
+
+    void press(int column, int line = 0)
+    {
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, xAt(column), yAt(line)));
+        frame();
+    }
+
+    void move(int column, int line = 0)
+    {
+        context.pushEvent(ig::Event::pointerMove(xAt(column), yAt(line)));
+        frame();
+    }
+
+    void release(int column, int line = 0)
+    {
+        context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, xAt(column), yAt(line)));
+        frame();
+    }
+
+    void key(KeyCode code, bool control = false, bool shift = false)
+    {
+        context.pushEvent(ig::Event::keyDown(code, control, shift));
+        context.pushEvent(ig::Event::keyUp(code, control, shift));
+        frame();
+    }
+
+    void type(const char* what)
+    {
+        context.pushEvent(ig::Event::textInput(what));
+        frame();
+    }
+
+    bool is(const char* expected) const
+    {
+        return text == ig::String(expected);
+    }
+};
+
+void test_click_places_the_caret()
+{
+    Scene s;
+    s.text = "hello world";
+    s.frame();
+    s.press(5);
+    s.release(5);
+    check(s.context.inputTextCursor() == 5u, "a click puts the caret where it lands");
+    s.type(",");
+    check(s.is("hello, world"), "typing goes in at the clicked place");
+}
+
+void test_drag_selects_and_typing_replaces()
+{
+    Scene s;
+    s.text = "hello world";
+    s.frame();
+    s.press(6);
+    s.move(8);
+    s.move(11);
+    s.release(11);
+    check(s.context.inputTextSelectionStart() == 6u && s.context.inputTextSelectionEnd() == 11u,
+            "a drag selects");
+    s.type("you");
+    check(s.is("hello you"), "typing replaces the selection");
+    s.key(KeyCode::Z, true);
+    check(s.is("hello world"), "one undo brings it back");
+    check(s.context.inputTextSelectionStart() == 6u && s.context.inputTextSelectionEnd() == 11u,
+            "undo restores the selection");
+}
+
+void test_double_click_selects_a_word()
+{
+    Scene s;
+    s.text = "one two_2 three";
+    s.frame();
+    s.press(6);
+    s.release(6);
+    s.press(6);
+    s.release(6);
+    check(s.context.inputTextSelectionStart() == 4u && s.context.inputTextSelectionEnd() == 9u,
+            "a double click takes the word");
+    s.key(KeyCode::Backspace);
+    check(s.is("one  three"), "Backspace erases the selection");
+}
+
+void test_keyboard_selection_and_clipboard()
+{
+    Scene s;
+    s.text = "alpha beta gamma";
+    s.frame();
+    s.press(0);
+    s.release(0);
+    s.key(KeyCode::Right, true, true);
+    check(s.context.inputTextSelectionEnd() == 6u, "Ctrl+Shift+Right selects a word");
+    s.key(KeyCode::X, true);
+    check(s.is("beta gamma"), "Ctrl+X cuts the selection");
+    check(s.backend.clipboardText() == ig::String("alpha "), "the cut text is in the clipboard");
+    s.key(KeyCode::End);
+    s.key(KeyCode::V, true);
+    check(s.is("beta gammaalpha "), "Ctrl+V pastes at the caret");
+    s.key(KeyCode::A, true);
+    s.key(KeyCode::C, true);
+    check(s.backend.clipboardText() == ig::String("beta gammaalpha "), "Ctrl+A, Ctrl+C");
+    s.key(KeyCode::Left);
+    check(s.context.inputTextCursor() == 0u && s.context.inputTextSelectionEnd() == 0u,
+            "Left leaves the selection at its start");
+    s.key(KeyCode::Delete, true);
+    check(s.is("gammaalpha "), "Ctrl+Delete erases the next word");
+    s.key(KeyCode::End);
+    s.key(KeyCode::Backspace, true);
+    check(s.is(""), "Ctrl+Backspace erases the word before");
+}
+
+void test_read_only_and_password()
+{
+    Scene s;
+    s.flags = Flags::ReadOnly;
+    s.text = "fixed text";
+    s.frame();
+    s.press(0);
+    s.move(5);
+    s.release(5);
+    s.key(KeyCode::C, true);
+    check(s.backend.clipboardText() == ig::String("fixed"), "a read-only field copies its selection");
+    s.key(KeyCode::X, true);
+    s.key(KeyCode::Backspace);
+    s.type("no");
+    check(s.is("fixed text"), "and is never changed");
+
+    Scene p;
+    p.flags = Flags::Password;
+    p.text = "s\xC3\xA3o"; // three characters in four bytes
+    p.backend.setClipboardText("before");
+    p.frame();
+    p.press(2);
+    p.release(2);
+    check(p.context.inputTextCursor() == 3u, "a dot is a character for the pointer");
+    p.key(KeyCode::A, true);
+    p.key(KeyCode::X, true);
+    check(p.text.size() == 4u && p.backend.clipboardText() == ig::String("before"),
+            "a password is not cut or copied");
+}
+
+void test_long_text_keeps_its_view()
+{
+    Scene s;
+    s.width = 100.0f;
+    s.text = "0123456789012345678901234567890123456789";
+    s.frame();
+    s.press(3);
+    s.release(3);
+    s.key(KeyCode::Home);
+    s.press(4);
+    s.release(4);
+    check(s.context.inputTextCursor() == 4u, "after Home the start is what the pointer sees");
+    s.press(2);
+    s.release(2);
+    check(s.context.inputTextCursor() == 2u, "a click does not move the view");
+    s.key(KeyCode::End);
+    check(s.context.inputTextCursor() == 40u, "End");
+}
+
+void test_select_all_on_focus_and_captured_keys()
+{
+    Scene s;
+    s.flags = Flags::AutoSelectAll;
+    s.text = "old";
+    s.frame();
+    s.press(1);
+    s.release(1);
+    s.type("new");
+    check(s.is("new"), "AutoSelectAll: the first key replaces the text");
+
+    // A console: Tab completes, Up brings the previous command.
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    context.setKeyboardNavigation(true);
+    ig::String line("sp");
+    bool other = false;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("Console", ig::Rect(0.0f, 0.0f, 400.0f, 300.0f)))
+        {
+            c.setKeyboardFocusHere();
+            c.inputText("##cmd", line, 200.0f,
+                    Flags::EnterReturnsTrue | Flags::CaptureTab | Flags::CaptureUpDown);
+            if (c.isItemFocused() && c.isKeyPressed(KeyCode::Tab))
+            {
+                line = "spawn ";
+                c.setInputTextSelection(line.size(), line.size());
+            }
+            if (c.isItemFocused() && c.isKeyPressed(KeyCode::Up))
+            {
+                line = "last command";
+                c.setInputTextSelection(line.size(), line.size());
+            }
+            c.button("Other");
+            other = other || c.isItemFocused();
+        }
+        c.endWindow();
+    };
+    harness.frame(build);
+    context.pushEvent(ig::Event::keyDown(KeyCode::Tab));
+    harness.frame(build);
+    context.pushEvent(ig::Event::textInput("box"));
+    harness.frame(build);
+    check(line == ig::String("spawn box"), "Tab completes and typing goes on after it");
+    context.pushEvent(ig::Event::keyDown(KeyCode::Up));
+    harness.frame(build);
+    harness.frame(build);
+    check(line == ig::String("last command") && !other, "Up stays with the field");
+}
+
+void test_multiline_selection()
+{
+    Scene s;
+    s.multiline = true;
+    s.text = "first\nsecond\nthird";
+    s.frame();
+    s.press(2, 0);
+    check(s.context.inputTextCursor() == 2u, "a click in the first line");
+    s.move(3, 1);
+    s.release(3, 1);
+    check(s.context.inputTextSelectionStart() == 2u && s.context.inputTextSelectionEnd() == 9u,
+            "a drag over two lines");
+    s.key(KeyCode::Delete);
+    check(s.is("fiond\nthird"), "Delete joins them");
+    s.key(KeyCode::Down, false, true);
+    check(s.context.inputTextSelectionEnd() == 8u, "Shift+Down extends to the next line");
+    s.key(KeyCode::Home, true);
+    check(s.context.inputTextCursor() == 0u, "Ctrl+Home goes to the start");
+    s.key(KeyCode::End, true);
+    check(s.context.inputTextCursor() == s.text.size(), "Ctrl+End goes to the end");
+}
+
+void test_multiline_wheel_leaves_the_caret()
+{
+    Scene s;
+    s.multiline = true;
+    for (int i = 0; i < 40; ++i) s.text.append("line\n", 5u);
+    s.frame();
+    s.press(0, 0);
+    s.release(0, 0);
+    s.key(KeyCode::Home, true);
+    for (int i = 0; i < 5; ++i)
+    {
+        ig::Event wheel;
+        wheel.type = ig::EventType::PointerWheel;
+        wheel.wheelY = -1.0f;
+        s.context.pushEvent(wheel);
+        s.frame();
+    }
+    s.press(2, 0);
+    s.release(2, 0);
+    check(s.context.inputTextCursor() == 27u, "the wheel scrolls a focused field away from the caret");
+}
+
+template<typename Build>
+void clickAt(ig::Harness& harness, const ig::Rect& r, Build build)
+{
+    harness.click(r.x + r.width * 0.5f, r.y + r.height * 0.5f, build);
+}
+
+void test_steps_and_vectors()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    int value = 5;
+    const int step = 2;
+    const int fast = 10;
+    uint8_t bytes[3] = { 1u, 2u, 3u };
+    ig::Rect field;
+    ig::Rect row;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 600.0f, 400.0f)))
+        {
+            c.inputScalar("n", ig::Context::ScalarType::S32, &value, nullptr, 200.0f, 0u, &step,
+                    &fast);
+            field = c.itemRect();
+            c.inputScalarN("v", ig::Context::ScalarType::U8, bytes, 3, nullptr, 300.0f);
+            row = c.itemRect();
+            c.dragScalarN("d", ig::Context::ScalarType::U8, bytes, 3, 1.0f, nullptr, nullptr,
+                    nullptr, 300.0f);
+            c.sliderScalarN("s", ig::Context::ScalarType::U8, bytes, 3, bytes, bytes + 2, nullptr,
+                    300.0f);
+        }
+        c.endWindow();
+    };
+    harness.frame(build);
+    check(fabsf(field.width - 200.0f) < 0.1f, "the buttons are part of the width");
+    const ig::Rect plus(field.right() - field.height, field.y, field.height, field.height);
+    const ig::Rect minus(plus.x - plus.width - context.theme().itemSpacing * 0.5f, plus.y,
+            plus.width, plus.height);
+    clickAt(harness, plus, build);
+    check(value == 7, "+ adds the step");
+    clickAt(harness, minus, build);
+    clickAt(harness, minus, build);
+    check(value == 3, "- takes it away");
+    context.pushEvent(ig::Event::keyDown(KeyCode::Control));
+    clickAt(harness, plus, build);
+    context.pushEvent(ig::Event::keyUp(KeyCode::Control));
+    check(value == 13, "Control uses the fast step");
+    // The last field of the row holds the third byte.
+    clickAt(harness, row, build);
+    context.pushEvent(ig::Event::keyDown(KeyCode::A, true));
+    harness.frame(build);
+    context.pushEvent(ig::Event::textInput("77"));
+    harness.frame(build);
+    check(bytes[0] == 1u && bytes[1] == 2u && bytes[2] == 77u, "each field edits its own value");
+}
+
+void test_button_repeat()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Rect rect;
+    int clicks = 0;
+    bool repeat = true;
+    const auto frame = [&](float delta)
+    {
+        context.beginFrame(ig::FrameInfo(800.0f, 600.0f, 1.0f, delta));
+        if (context.beginWindow("W", ig::Rect(0.0f, 0.0f, 300.0f, 200.0f)))
+        {
+            context.pushButtonRepeat(repeat);
+            if (context.button("Hold")) ++clicks;
+            rect = context.itemRect();
+            context.popButtonRepeat();
+        }
+        context.endWindow();
+        context.endFrame();
+    };
+    frame(0.01f);
+    const float x = rect.x + 4.0f;
+    const float y = rect.y + 4.0f;
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+    frame(0.01f);
+    check(clicks == 1, "the press counts");
+    for (int i = 0; i < 10; ++i) frame(0.02f);
+    check(clicks == 1, "nothing more before the delay");
+    for (int i = 0; i < 10; ++i) frame(0.06f);
+    check(clicks >= 6, "held, it repeats");
+    const int held = clicks;
+    context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x, y));
+    frame(0.01f);
+    check(clicks == held, "the release is not a click");
+    repeat = false;
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+    frame(0.01f);
+    check(clicks == held, "without repeat the press is not a click");
+    context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x, y));
+    frame(0.01f);
+    check(clicks == held + 1, "the release is");
+}
+
+void test_colour_row()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    float colour[4] = { 1.0f, 0.5f, 0.0f, 1.0f };
+    float light[3] = { 4.0f, 2.0f, 1.0f };
+    ig::Rect swatch;
+    ig::Rect lightSwatch;
+    bool changed = false;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 600.0f, 500.0f)))
+        {
+            changed = c.colorEdit4("Tint", colour, 300.0f) || changed;
+            swatch = c.itemRect();
+            c.colorEdit3("Light", light, 300.0f, ig::Context::ColorEditFlags::Hdr);
+            lightSwatch = c.itemRect();
+        }
+        c.endWindow();
+    };
+    for (int i = 0; i < 3; ++i) harness.frame(build);
+    check(!changed && colour[1] == 0.5f, "drawing it changes nothing");
+    const float half = context.theme().widgetHeight * 0.5f;
+    harness.click(swatch.x + half, swatch.y + half, build);
+    harness.frame(build);
+    check(context.isPopupOpen("", ig::Context::PopupFlags::AnyPopupId), "the swatch opens the picker");
+    // Somewhere inside the saturation square of the picker.
+    harness.click(swatch.x + 60.0f, swatch.y + half * 2.0f + 90.0f, build);
+    check(changed && colour[1] != 0.5f && colour[3] == 1.0f, "the picker writes the channels");
+    check(light[0] == 4.0f && light[1] == 2.0f, "a bright colour is left alone");
+}
+
+void test_statistics_and_draw_list()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    bool open = true;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(400.0f, 0.0f, 300.0f, 300.0f)))
+        {
+            const ig::Rect clip = c.windowDrawClip();
+            c.windowDrawList().addRectFilled(ig::Rect(clip.x + 10.0f, clip.y + 10.0f, 20.0f, 20.0f),
+                    ig::Color(9, 8, 7, 255), clip);
+            check(clip.x >= 400.0f && clip.right() <= 700.0f, "the clip is the window's");
+        }
+        c.endWindow();
+        c.metricsWindow(&open);
+    };
+    const ig::DrawData& data = harness.frame(build);
+    const ig::Context::FrameStats& stats = context.frameStats();
+    check(stats.vertices == data.vertices.size() && stats.indices == data.indices.size() &&
+                    stats.commands == data.commands.size() && stats.windows == 2u,
+            "the statistics are the frame's");
+    bool found = false;
+    for (size_t i = 0; i < data.vertices.size(); ++i)
+        found = found || data.vertices[i].color == ig::Color(9, 8, 7, 255);
+    check(found, "the window's list is drawn");
+    open = false;
+    harness.frame(build);
+    check(context.frameStats().windows == 1u, "a closed metrics window is not submitted");
+}
+
+} // namespace
+
+int main()
+{
+    test_click_places_the_caret();
+    test_drag_selects_and_typing_replaces();
+    test_double_click_selects_a_word();
+    test_keyboard_selection_and_clipboard();
+    test_read_only_and_password();
+    test_long_text_keeps_its_view();
+    test_select_all_on_focus_and_captured_keys();
+    test_multiline_selection();
+    test_multiline_wheel_leaves_the_caret();
+    test_steps_and_vectors();
+    test_button_repeat();
+    test_colour_row();
+    test_statistics_and_draw_list();
+    if (gFailures != 0)
+    {
+        printf("test_immediate_fields: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    printf("test_immediate_fields: all tests passed\n");
+    return 0;
+}

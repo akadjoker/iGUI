@@ -158,6 +158,8 @@ if(IGUI_BUILD_TESTS)
         igui_text_editing_tests
         igui_windows_tests
         igui_window_options_tests
+        igui_immediate_fields_tests
+        igui_menu_levels_tests
         igui_code_editor_tests
         igui_symbols_tests
         igui_code_outline_tests
@@ -227,6 +229,12 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_window_options_tests tests/test_window_options.cpp)
         target_link_libraries(igui_window_options_tests PRIVATE igui)
         add_test(NAME igui_window_options COMMAND igui_window_options_tests)
+        add_executable(igui_immediate_fields_tests tests/test_immediate_fields.cpp)
+        target_link_libraries(igui_immediate_fields_tests PRIVATE igui)
+        add_test(NAME igui_immediate_fields COMMAND igui_immediate_fields_tests)
+        add_executable(igui_menu_levels_tests tests/test_menu_levels.cpp)
+        target_link_libraries(igui_menu_levels_tests PRIVATE igui)
+        add_test(NAME igui_menu_levels COMMAND igui_menu_levels_tests)
 
         add_executable(igui_code_editor_tests tests/test_code_editor.cpp)
         target_link_libraries(igui_code_editor_tests PRIVATE igui)

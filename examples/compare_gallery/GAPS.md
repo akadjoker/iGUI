@@ -80,7 +80,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `DragFloat` / `DragInt` | `dragFloat` / `dragInt` | existe |
 | `DragFloat2/3/4` | `dragFloat2/3/4` | existe |
 | `DragInt2/3/4` | `dragInt2/3/4` | existe |
-| `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O que falta: os botões de passo do `InputScalar` |
+| `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O `inputScalar` tem botões de passo (`step`, e `fastStep` com o Control), que repetem enquanto se carrega |
 | `DragFloatRange2` / `DragIntRange2` | `dragFloatRange2` / `dragIntRange2` | existe: duas caixas (mínimo e máximo) com o rótulo no fim, cada uma limitada pela outra e pelo tecto/fundo da gama |
 | Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange` | parcial: existem estes quatro (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). Faltam o `ClampZeroRange` e o `NoRoundToFormat`/`NoSpeedTweak` (não há arredondamento ao formato nem escalas de teclado) |
 | `ImGuiSliderFlags_ClampOnInput` / `AlwaysClamp` (o Ctrl+clique pode sair do intervalo) | `AllowOutOfRange` | existe, com outro nome: no ImGui é o comportamento por omissão e o flag é o que limita |
@@ -88,7 +88,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `InputInt` | `inputInt` | existe |
 | `InputInt2/3/4` | `inputInt2/3/4` | existe |
 | `InputDouble` | `inputDouble` | existe |
-| `InputScalar(N)` | — | **não existe** (a versão vetorial para os tipos que não são float/int: o `inputScalar` é de um valor) |
+| `SliderScalarN`/`DragScalarN`/`InputScalarN` | `sliderScalarN`/`dragScalarN`/`inputScalarN` | existe: um vetor de qualquer tipo numa linha |
 | `SliderFloat`/`DragFloat`/`InputFloat` com formato próprio (`%.3f`, `"%.10f grams"`, `"%04X"`) | `format` (o do printf) em todas as numéricas | existe: vale para o valor desenhado e para o que se escreve no campo (o `%04X` mostra e lê em hexadecimal), com o parse a recusar o que não é um número (`nan`, `inf`) e a aceitar a legenda do formato (o `1.5 grams`) |
 | — | `stepperInt` | (extra do iGUI) |
 
@@ -99,9 +99,10 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `InputText` | `inputText` | existe |
 | `InputTextMultiline` | `inputTextMultiline` | existe |
 | `InputTextWithHint` | `inputTextWithHint` (a dica sai na cor do texto desativado enquanto o campo está vazio) | existe |
-| `CallbackCharFilter`, `CallbackCompletion`, `CallbackHistory`, `CallbackResize` | — | **não existe** |
-| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`) | parcial: existem estes nove - os Chars* filtram o que se escreve e o que se cola (o valor que já lá estava não é mexido), o `Password` esconde o que lá está e o `EnterReturnsTrue` devolve o Enter. Faltam o `NoUndoRedo`/`AutoSelectAll` (não há seleção dentro do campo, só o cursor) e o `ParseEmptyRefVal`/`DisplayEmptyRefVal` |
-| `InputText` com `Hint` e seleção por teclado | parcial | o caret/seleção existem; a navegação por teclado completa não |
+| `CallbackCompletion`, `CallbackHistory` | `InputTextFlags::CaptureTab`/`CaptureUpDown` + `isKeyPressed` + `setInputTextSelection` | existe, sem callback: o campo fica com a tecla, o chamador muda o texto e põe o cursor |
+| `CallbackCharFilter`, `CallbackResize` | os `Chars*` / — | parcial: só os filtros dos flags; o texto é um `String`, que cresce sozinho |
+| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`) | parcial: existem estes doze - os Chars* filtram o que se escreve e o que se cola (o valor que já lá estava não é mexido), o `Password` esconde o que lá está e o `EnterReturnsTrue` devolve o Enter. Faltam o `NoUndoRedo` e o `ParseEmptyRefVal`/`DisplayEmptyRefVal` |
+| Seleção dentro do `InputText` (rato, Shift+setas, Ctrl+setas, duplo clique, Ctrl+A/C/X/V, desfazer) | `inputText`/`inputTextMultiline` | existe |
 
 ## Combos, listas e seleção
 
@@ -165,9 +166,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
-| `ColorEdit3` | `colorEdit` (sempre RGBA) | parcial: só 4 componentes |
-| `ColorEdit4` | `colorEdit` | existe |
-| `ColorPicker4` | `colorEdit` com altura grande | parcial |
+| `ColorEdit3`/`ColorEdit4` numa linha (campos, amostra que abre o seletor, HDR) | `colorEdit3`/`colorEdit4` (`ColorEditFlags`: `Float`, `Hdr`, `NoInputs`, `NoPicker`) | existe |
+| `ColorPicker4` aberto na janela | `colorEdit` | existe; sem rótulo visível enche o rect |
 | `ColorButton` | `colorButton` (com o rótulo ao lado, como o `colorEdit`) | existe |
 | Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | — | **não existe** |
 | `SetColorEditOptions` | — | **não existe** |
@@ -208,7 +208,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | --- | --- | --- |
 | `BeginMenuBar` (dentro da janela) | `beginMenuBar(rect)` | existe: a barra é um item do layout (o cursor fica abaixo dela, como no grupo que o ImGui abre lá dentro), com rect e hover do item e sem id |
 | `BeginMainMenuBar` (barra da aplicação) | `beginMainMenuBar`/`endMainMenuBar` | existe: uma janela sem nada à volta no topo do ecrã, com a ordem de cima (é o que a desenha por cima das outras e lhe dá o ponteiro antes delas), e com os `beginMenu`/`menuItem` de sempre lá dentro. A altura que ocupa é o `mainMenuBarHeight()` (a aplicação tem de deixá-la livre, como o work area do ImGui) |
-| `BeginMenu`/`EndMenu`/`BeginSubMenu` | `beginMenu`/`endMenu`/`beginSubMenu` | existe |
+| `BeginMenu`/`EndMenu`/`BeginSubMenu` | `beginMenu`/`endMenu`/`beginSubMenu` | existe: até seis níveis de submenus, com rato e com as setas e o Enter |
+| `PushItemFlag(ButtonRepeat)` | `pushButtonRepeat`/`popButtonRepeat` | existe |
 | Um menu com widgets lá dentro (o "Options" do menu de ficheiros do demo: um child a rolar, um slider, um input e um combo dentro do menu) | `beginMenu`/`beginSubMenu` | existe: o corpo de um menu aberto é um contentor de layout (o cursor, a largura e o clip são os do popup), por isso um slider, um child ou um combo lá dentro ficam no menu e o item seguinte cai por baixo deles. Como no ImGui, o id do menu entra na pilha de ids (o mesmo rótulo em dois menus são widgets diferentes) |
 | `MenuItem` com atalho (`"Open", "Ctrl+O"`) e checkbox/selected | `menuItem(label, shortcut, enabled, selected)` / `menuCheckbox` | existe: o atalho é desenhado à direita, em baixo-relevo, e conta para a largura do popup; quem o trata é a aplicação (é texto) |
 | `MenuItem` com enabled/disabled | `menuItem(label, enabled)` | existe |
@@ -291,7 +292,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `IsItemHovered` com flags (`Delay`, `Stationary`, `AllowWhenBlockedBy*`, `AllowWhenDisabled`, `RectOnly`) | `isItemHovered(ItemHoverFlags)` | existe: `Delay`, `Stationary`, `AllowWhenBlockedByActiveItem`, `AllowWhenBlockedByPopup` e `RectOnly` (falta o `AllowWhenDisabled`, que aqui é o `beginDisabled` a cortar tudo) |
 | `IsItemHoverable`, `SetItemAllowOverlap`, `SetNextItemAllowOverlap` | — | **não existe** |
 | `IsWindowFocused/Hovered/Appearing/Collapsed`, `IsAnyItemHovered/Active` | `isWindowFocused`/`isWindowHovered`/`isWindowAppearing`, `wantsPointer`/`wantsKeyboard`/`isMenuOpen` | parcial: as três consultas de janela existem (`appearing` é "não estava no frame anterior"); falta o `Collapsed` (o iGUI não tem janelas recolhidas, tem minimizadas) e o `IsAnyItemHovered/Active` |
-| `IsRectVisible`, `GetWindowDrawList`, `ImDrawList` público | `draw*` do `Context` | parcial: o `DrawList` existe, mas a aplicação só desenha pelo Context |
+| `GetWindowDrawList`, `ImDrawList` público, `IsRectVisible` | `windowDrawList()` + `windowDrawClip()`, `foregroundDrawList()` e os `draw*` do `Context` | existe, menos o `IsRectVisible` |
 | `SetItemTooltip` | `tooltip` | parcial |
 
 ## Teclado, rato e navegação
@@ -309,7 +310,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
-| `ShowMetricsWindow` (Debugger) | a janela `metricsWindow` do espelho (menu Tools) | existe: tempos, itens, vértices e draw calls do frame e a lista das lacunas - não tem a lista por janela | 
+| `ShowMetricsWindow` (Debugger) | `metricsWindow(&open)` e `frameStats()` | existe: tempo, vértices, comandos, item sob o rato/ativo/com foco e a lista das janelas; sem a inspeção por comando |
 | `ShowStyleEditor` | a janela `styleEditorWindow` do espelho (menu Tools) | existe: os 15 tamanhos e as 20 cores do `Theme` por slider/botão de cor, com picker, mais o "Revert" |
 | `ShowAboutWindow` | a janela `aboutWindow` do espelho (menu Tools) | existe |
 | `ShowUserGuide` (tabelas de atalhos) | — | **não existe** |
