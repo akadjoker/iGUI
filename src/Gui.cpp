@@ -11933,6 +11933,70 @@ bool Context::listBox(StringView labelText, Span<bool> selected, Span<const Stri
     return changed;
 }
 
+bool Context::styleSelector(StringView label, float width)
+{
+    static const ThemePreset presets[] = {
+            ThemePreset::Dark, ThemePreset::Light, ThemePreset::Blender, ThemePreset::VSCode};
+    const StringView names[] = {"Dark", "Light", "Blender", "VS Code"};
+    int current = -1;
+    for (int i = 0; i < 4 && current < 0; ++i)
+    {
+        const Theme preset = makeTheme(presets[i]);
+        if (preset.windowBackground == theme_.windowBackground &&
+                preset.buttonBackground == theme_.buttonBackground &&
+                preset.textColor == theme_.textColor)
+            current = i;
+    }
+    const int before = current;
+    comboBox(label, current, Span<const StringView>(names, 4u), width);
+    if (current == before || current < 0) return false;
+
+    Theme next = makeTheme(presets[current]);
+    static float Theme::*const metrics[] = {&Theme::fontSize, &Theme::titleBarHeight,
+            &Theme::windowPadding, &Theme::widgetHeight, &Theme::sliderHeight,
+            &Theme::itemSpacing, &Theme::padding, &Theme::borderRadius, &Theme::buttonHeight,
+            &Theme::sliderTrackWidth, &Theme::inputHeight, &Theme::scrollbarWidth,
+            &Theme::scrollbarMinThumb, &Theme::textEditPadding, &Theme::gutterPadding,
+            &Theme::lineSpacing, &Theme::tooltipPadX, &Theme::tooltipPadY,
+            &Theme::menuBarHeight, &Theme::menuItemHeight, &Theme::menuItemPadX,
+            &Theme::menuMinWidth, &Theme::menuShadowSize, &Theme::selectableTextAlign,
+            &Theme::scrollbarRounding, &Theme::scrollbarPadding, &Theme::splitAnimationSeconds};
+    for (float Theme::*metric : metrics) next.*metric = theme_.*metric;
+    next.font = theme_.font;
+    // Not setTheme(): that drops the style and font stacks of an enclosing block.
+    theme_ = next;
+    return true;
+}
+
+bool Context::fontSelector(StringView label, float width)
+{
+    if (!textProvider_) return false;
+    char text[32][24];
+    StringView names[32];
+    uint32_t count = textProvider_->faceCount();
+    if (count > 32u) count = 32u;
+    if (count == 0u) return false;
+    const FontId base = fontDepth_ > 0 ? fonts_[0].font : theme_.font;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        snprintf(text[i], sizeof(text[i]), "Font %u, %.0f px", static_cast<unsigned>(i + 1u),
+                textProvider_->bakedSize(FontId(i + 1u)));
+        names[i] = StringView(text[i]);
+    }
+    int current = base.value >= 1u && base.value <= count ? static_cast<int>(base.value) - 1 : -1;
+    const int before = current;
+    comboBox(label, current, Span<const StringView>(names, count), width);
+    if (current == before || current < 0) return false;
+
+    const FontId chosen(static_cast<uint32_t>(current) + 1u);
+    const float baked = textProvider_->bakedSize(chosen);
+    FontId& font = fontDepth_ > 0 ? fonts_[0].font : theme_.font;
+    float& size = fontDepth_ > 0 ? fonts_[0].size : theme_.fontSize;
+    font = chosen;
+    if (baked > 0.0f) size = baked;
+    return true;
+}
+
 bool Context::comboBox(StringView labelText, int& currentItem, Span<const StringView> items,
         float width, unsigned flags)
 {

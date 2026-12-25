@@ -393,6 +393,97 @@ void testSpeedTweaks()
 
 } // namespace
 
+// Lists three faces and leaves the drawing to text commands.
+struct Faces : ig::TextProvider
+{
+    uint32_t count = 3u;
+    ig::TextMetrics measureText(ig::FontId, ig::StringView text, float size) const override
+    {
+        ig::TextMetrics metrics;
+        metrics.width = static_cast<float>(text.size()) * size * 0.5f;
+        metrics.height = size;
+        return metrics;
+    }
+    bool appendText(ig::DrawList&, ig::FontId, ig::StringView, const ig::Vec2&, float,
+            const ig::Color&, const ig::Rect&) const override
+    {
+        return false;
+    }
+    float bakedSize(ig::FontId font) const override
+    {
+        return 10.0f + 4.0f * static_cast<float>(font.value);
+    }
+    uint32_t faceCount() const override
+    {
+        return count;
+    }
+};
+
+void testSelectors()
+{
+    Backend backend;
+    Faces faces;
+    ig::Context context(backend, &faces);
+    ig::Harness harness(context);
+    context.theme().borderRadius = 9.0f;
+    context.theme().fontSize = 14.0f;
+    int styles = 0, fonts = 0;
+    bool pushed = false;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        if (pushed) c.pushFont(ig::FontId(3u));
+        if (c.styleSelector("style", 250.0f)) ++styles;
+        if (c.fontSelector("font", 250.0f)) ++fonts;
+        if (pushed) c.popFont();
+        c.endWindow();
+    };
+    const auto click = [&](const char* wanted)
+    {
+        const ig::TextCommand* text = drawn(harness.frame(build), wanted);
+        if (!text) return false;
+        const float x = text->position.x + 2.0f, y = text->position.y + 2.0f;
+        context.pushEvent(ig::Event::pointerMove(x, y));
+        harness.frame(build);
+        harness.click(x, y, build, ig::PointerButton::Left);
+        harness.frame(build);
+        harness.frame(build);
+        return true;
+    };
+
+    check(click("Dark"), "the preview names the theme in use");
+    check(click("Light"), "the presets are listed");
+    const ig::Theme light = ig::makeTheme(ig::ThemePreset::Light);
+    check(styles == 1 && context.theme().windowBackground == light.windowBackground,
+            "a preset replaces the colours");
+    check(context.theme().borderRadius == 9.0f && context.theme().fontSize == 14.0f,
+            "the sizes are kept");
+    check(drawn(harness.frame(build), "Light") != nullptr, "the preview follows");
+    context.theme().textColor = ig::Color(1u, 2u, 3u, 255u);
+    check(drawn(harness.frame(build), "Light") == nullptr, "an edited theme names no preset");
+
+    check(click("Font 1, 14 px"), "the preview names the face in use");
+    check(click("Font 2, 18 px"), "the faces are listed");
+    check(fonts == 1 && context.theme().font == ig::FontId(2u) &&
+                    context.theme().fontSize == 18.0f,
+            "a face becomes the font at its own size");
+
+    pushed = true;
+    check(click("Font 2, 18 px"), "the base face is shown under a push");
+    check(click("Font 1, 14 px"), "another face is chosen under a push");
+    harness.frame(build);
+    check(fonts == 2 && context.theme().font == ig::FontId(1u) &&
+                    context.theme().fontSize == 14.0f,
+            "the choice survives the pop");
+
+    pushed = false;
+    faces.count = 0u;
+    check(drawn(harness.frame(build), "Font 1, 14 px") == nullptr, "no faces, no combo");
+    faces.count = 1000u;
+    harness.frame(build);
+    check(fonts == 2, "a long list of faces is cut and tolerated");
+}
+
 int main()
 {
     testReference();
@@ -401,6 +492,7 @@ int main()
     testRows();
     testOptionsMenu();
     testSpeedTweaks();
+    testSelectors();
     if (gFailures == 0) printf("all colour and tools checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }

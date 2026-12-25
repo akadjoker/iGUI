@@ -2062,6 +2062,14 @@ public:
             float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f, unsigned flags = ComboFlags::None);
+    /// @brief A combo of the ready-made themes (ThemePreset). Choosing one replaces the
+    ///        colours and keeps the font and every size. Empty preview for a theme that
+    ///        matches none. True when the theme changed.
+    bool styleSelector(StringView label, float width = 0.0f);
+    /// @brief A combo of the faces of the text provider (the first 32), by number and
+    ///        baked size. Choosing one makes it the base font, under any pushFont().
+    ///        Draws nothing and returns false when the provider lists no faces.
+    bool fontSelector(StringView label, float width = 0.0f);
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
     bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,

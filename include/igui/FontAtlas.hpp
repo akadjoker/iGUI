@@ -82,7 +82,7 @@ public:
     // aplicação faz uma vez, ao carregar as fontes, antes de criar a textura.
     FontId loadFont(Span<const uint8_t> fontData, float bakedSize = 0.0f,
             Span<const FontRange> ranges = Span<const FontRange>());
-    uint32_t faceCount() const;
+    uint32_t faceCount() const override;
     // As métricas de uma face (as sem argumento são as da primeira).
     float bakedSize(FontId font) const override;
     float lineHeight(FontId font) const;
