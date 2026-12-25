@@ -58,6 +58,9 @@ struct WindowState
     bool autoResize = false;
     bool inputs = true;
     bool raiseOnFocus = true;
+    bool scrollWithMouse = true;
+    bool navigation = true;
+    bool focusOnAppearing = true;
     float backgroundAlpha = 1.0f;
     Vec2 minimumSize = Vec2();
     Vec2 maximumSize = Vec2();
@@ -669,6 +672,14 @@ public:
         // Limits for autoResize and for the resize grip; 0 is no limit.
         Vec2 minimumSize = Vec2(0.0f, 0.0f);
         Vec2 maximumSize = Vec2(0.0f, 0.0f);
+        // false: the wheel does not scroll the window; children inside still take
+        // it, and as in ImGui it does not reach the windows underneath.
+        bool scrollWithMouse = true;
+        // false: its items are left out of arrow and Tab navigation, and Ctrl+Tab
+        // skips it. Popups and menus opened from it navigate as usual.
+        bool navigation = true;
+        // false: appearing does not give it the focus; a click still does.
+        bool focusOnAppearing = true;
     };
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
@@ -1123,14 +1134,18 @@ public:
     void menuSeparator();
     // Opens a popup at the pointer on a right click over bounds. Use menuItem()
     // and menuSeparator(), then close it with endContextMenu().
-    bool beginContextMenu(StringView id, const Rect& bounds);
+    bool beginContextMenu(StringView id, const Rect& bounds, unsigned flags = 0u);
     /// @brief The context menu of the last item, after its widget. Without an id it
     ///        takes the item's own; a label has none, so give it one.
-    bool beginItemContextMenu(StringView id = StringView());
+    bool beginItemContextMenu(StringView id = StringView(), unsigned flags = 0u);
     /// @brief The context menu of the current window, at the end of its content. It
     ///        gives way to the menus of the items; overItems false also leaves out
     ///        the widgets that have none, so it is the menu of the empty space.
-    bool beginWindowContextMenu(StringView id = "window", bool overItems = true);
+    bool beginWindowContextMenu(StringView id = "window", bool overItems = true,
+            unsigned flags = 0u);
+    /// @brief Context menu for a press outside every window. Call it between windows
+    ///        (false inside one); close it with endContextMenu(). flags are PopupFlags.
+    bool beginVoidContextMenu(StringView id = "void", unsigned flags = 0u);
     void endContextMenu();
     // ── Popups ───────────────────────────────────────────────────────────────
     // Um popup de conteúdo livre, preso a um id (o OpenPopup/BeginPopup do ImGui):
@@ -1179,7 +1194,10 @@ public:
             NoOpenOverExistingPopup = 1u << 1,
             /// Só no isPopupOpen: pergunta "há algum popup aberto?" em vez de "é
             /// este que está aberto?".
-            AnyPopupId = 1u << 2
+            AnyPopupId = 1u << 2,
+            /// Context menus only: open with this button instead of the right one.
+            MouseButtonLeft = 1u << 3,
+            MouseButtonMiddle = 1u << 4
         };
     };
     void openPopup(StringView id, unsigned flags);
@@ -1224,7 +1242,10 @@ public:
             NoInput = 1u << 2,
             /// O número escrito à mão pode sair do intervalo (por omissão é
             /// limitado a ele).
-            AllowOutOfRange = 1u << 3
+            AllowOutOfRange = 1u << 3,
+            /// A dragged value is rounded to what the format shows (ImGui does it
+            /// by default; here it is asked for). Typed values are kept as typed.
+            RoundToFormat = 1u << 4
         };
     };
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
@@ -1316,7 +1337,13 @@ public:
             /// asks isKeyPressed(KeyCode::Tab) and completes the text.
             CaptureTab = 1u << 10,
             /// The same for Up and Down, which navigation would take (a history).
-            CaptureUpDown = 1u << 11
+            CaptureUpDown = 1u << 11,
+            /// No undo history: Ctrl+Z and Ctrl+Y do nothing in the field.
+            NoUndoRedo = 1u << 12,
+            /// Numeric inputs: a field left empty writes zero.
+            ParseEmptyRefVal = 1u << 13,
+            /// Numeric inputs: zero shows as an empty field.
+            DisplayEmptyRefVal = 1u << 14
         };
     };
     // O tipo do valor de um *Scalar (o ImGuiDataType do ImGui): é o que permite ter
@@ -1384,6 +1411,11 @@ public:
     // and CaptureTab. EnterReturnsTrue and Password are ignored, and so is
     // CaptureUpDown: the arrows are always the field's. followTail comes first,
     // so pass it before the flags.
+    /// Keeps (true) or drops one code point typed or pasted into a text field.
+    using InputTextCharFilter = bool (*)(uint32_t codepoint, void* user);
+    /// @brief Filter of the next inputText or inputTextMultiline submitted, after
+    ///        its flags. In several lines the breaks and tabs are not filtered.
+    void setNextInputTextFilter(InputTextCharFilter filter, void* user = nullptr);
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
             bool followTail = false, unsigned flags = InputTextFlags::None);
     // Syntax-highlighted source editor: line buffer, (line, column) cursor
@@ -1406,11 +1438,14 @@ public:
     // escreve no campo: "%.10f grams" mostra e lê o número com a legenda, "%04X"
     // mostra e lê em hexadecimal. Sem ele, o inteiro sai como sempre saiu e o
     // real com a precisão pedida.
-    bool inputInt(StringView label, int& value, const Rect& bounds, const char* format = nullptr);
+    bool inputInt(StringView label, int& value, const Rect& bounds, const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputFloat(StringView label, float& value, const Rect& bounds, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputDouble(StringView label, double& value, const Rect& bounds, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
     bool colorEdit(StringView label, Color& value, const Rect& bounds);
     // A colour swatch with the label next to it, for a widget that opens the
@@ -1438,6 +1473,9 @@ public:
     bool imageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
+    /// @brief The same over a background of the caller's colour.
+    bool imageButton(StringView label, TextureId texture, const Rect& bounds, const Vec2& uvMin,
+            const Vec2& uvMax, const Color& tint, const Color& background);
     // Compact icon-only button. label is an identifier, not rendered text.
     bool smallImageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
@@ -1547,6 +1585,18 @@ public:
     ///        the one frame the second press is in. A custom widget that renames on
     ///        a double click asks this, and an item uses isItemDoubleClicked below.
     bool isPointerDoubleClicked(PointerButton button = PointerButton::Left) const;
+    /// @brief The button went down this frame, wherever the pointer is.
+    bool isPointerClicked(PointerButton button = PointerButton::Left) const;
+    /// @brief The button came up this frame, wherever the pointer is.
+    bool isPointerReleased(PointerButton button = PointerButton::Left) const;
+    /// @brief The button is down and the pointer has been at least threshold pixels
+    ///        from where it was pressed. A negative or NaN threshold is 6 pixels.
+    bool isPointerDragging(PointerButton button = PointerButton::Left,
+            float threshold = -1.0f) const;
+    /// @brief From the press to the pointer, while dragging and on the release
+    ///        frame; zero before the threshold is passed.
+    Vec2 pointerDragDelta(PointerButton button = PointerButton::Left,
+            float threshold = -1.0f) const;
     /// @brief The last item was double clicked (the same second press, seen from
     ///        the item): the PressedOnDoubleClick of a selectable that a file list
     ///        renames with.
@@ -1577,6 +1627,12 @@ public:
     // Segundos que o ponteiro tem de estar parado sobre o item para o flag Delay
     // (o style.HoverDelay do ImGui; o tooltip tem o seu, este é para consultas).
     void setHoverDelay(float seconds);
+    /// @brief Hover delay of the next item alone, for its tooltip and for
+    ///        ItemHoverFlags::Delay, over the global ones.
+    void setNextItemHoverDelay(float seconds);
+    /// @brief Items submitted after the next one may be drawn over it and take the
+    ///        pointer from it (one frame after the pointer arrives).
+    void setNextItemAllowOverlap();
     float hoverDelay() const
     {
         return hoverDelay_;
@@ -1704,6 +1760,9 @@ public:
     bool isKeyDown(KeyCode key) const;
     bool isKeyReleased(KeyCode key) const;
     bool shortcut(KeyCode key, bool control = true, bool shift = false) const;
+    /// @brief The same, with all four modifiers matched exactly (the form above
+    ///        does not look at Alt and Super).
+    bool shortcut(KeyCode key, bool control, bool shift, bool alt, bool super = false) const;
     // True for every frame the given button is held down, from the press
     // through the frame it's released (inclusive) - not just the one frame
     // it went down. For a caller that needs to tell "the user is actively
@@ -1922,7 +1981,8 @@ public:
     // Dupla precisão, para um campo que não se pode dar ao luxo de arredondar a
     // um float (o do ImGui é um campo de texto que faz o parse a double).
     bool inputDouble(StringView label, double& value, float width = 0.0f, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     // O DragFloatRange2 do ImGui: o mínimo e o máximo numa só widget, duas caixas
     // lado a lado (como os drags de N componentes) com o rótulo no fim. Cada caixa
     // fica limitada pela outra - o que se arrasta não passa para o lado do outro -
@@ -1953,9 +2013,11 @@ public:
     bool inputTextFilter(StringView label, TextFilter& filter, float width = 0.0f);
     bool inputTextMultiline(StringView label, String& value, float width = 0.0f,
             float height = 120.0f, bool followTail = false, unsigned flags = InputTextFlags::None);
-    bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr);
+    bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputFloat(StringView label, float& value, float width = 0.0f, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
     struct ColorEditFlags
@@ -1986,6 +2048,8 @@ public:
     bool imageButton(StringView label, TextureId texture, float width, float height,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
+    bool imageButton(StringView label, TextureId texture, float width, float height,
+            const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color& background);
     bool smallImageButton(StringView label, TextureId texture, float size = 0.0f,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
@@ -2154,6 +2218,12 @@ public:
     // Wraps at wrapWidth (0 is the remaining width of the enclosing region), at
     // spaces, and inside a word when a single word is wider than the line.
     void textWrapped(StringView text, float wrapWidth = 0.0f);
+    /// @brief Where textWrapped() without a width wraps, in pixels from the left of
+    ///        the content; 0 or less is the right edge of it.
+    void pushTextWrapPos(float wrapX = 0.0f);
+    void popTextWrapPos();
+    /// @brief A value with a label after it, as one item.
+    void labelText(StringView label, StringView value);
     // A bullet and its text, the text indented next to it.
     void bulletText(StringView text, float wrapWidth = 0.0f);
     void sameLine(float spacing = -1.0f);
@@ -3213,7 +3283,8 @@ private:
     DebugState* debug_ = nullptr;
     bool debugClashesOnly_ = false;
     void debugNote(DebugEvent kind, WidgetId id);
-    bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus);
+    bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus,
+            PointerButton button, bool forceOpen = false);
     bool pressedPastMenu(const Rect& visible, uint32_t button) const;
     void debugSubmit(WidgetId id, unsigned role);
     void debugLabel(StringView text) const;
@@ -3528,6 +3599,22 @@ private:
     double repeatAt_ = 0.0;
     WidgetId hotLastFrame_ = InvalidWidgetId;
     bool selectableOverlap_ = false;
+    // setNextItemAllowOverlap / setNextItemHoverDelay, and the item that took them.
+    bool overlapNext_ = false;
+    WidgetId overlapId_ = InvalidWidgetId;
+    float nextHoverDelay_ = -1.0f;
+    float itemHoverDelay_ = -1.0f;
+    WidgetId hoverDelayItem_ = InvalidWidgetId;
+    ct::Vector<float> textWrapStack_;
+    InputTextCharFilter nextCharFilter_ = nullptr;
+    void* nextCharFilterUser_ = nullptr;
+    InputTextCharFilter charFilter_ = nullptr;
+    void* charFilterUser_ = nullptr;
+    // The window behind beginVoidContextMenu, while its menu is being submitted.
+    WindowHandle voidMenuWindow_;
+    bool voidMenuOpen_ = false;
+    // Farthest the pointer got from each press, squared.
+    float dragDistanceSquared_[3] = {};
     // False while colorEdit3 draws the picker: no opacity bar.
     bool pickerAlpha_ = true;
     float textScrollX_ = 0.0f;
@@ -3667,6 +3754,8 @@ private:
     bool keyPressed_[KeyCodeLimit];
     bool keyControl_[KeyCodeLimit];
     bool keyShift_[KeyCodeLimit];
+    bool keyAlt_[KeyCodeLimit] = {};
+    bool keySuper_[KeyCodeLimit] = {};
     bool keyDown_[KeyCodeLimit] = {};
     bool keyReleased_[KeyCodeLimit] = {};
     // Where a press began, per button (see capturesPointer).
@@ -3811,6 +3900,15 @@ private:
     StringView::size_type wrapLongWord(StringView text, StringView::size_type wordEnd,
             StringView::size_type from, float wrapWidth, ct::Vector<StringView>& lines) const;
     bool itemHovered(const Rect& rect, const Rect& clip, WidgetId id);
+    // True when an item allowed to be overlapped has another one over it.
+    bool overlapCovered(WidgetId id);
+    float tooltipDelayFor(WidgetId id) const;
+    // Keyboard navigation is on for what is being submitted.
+    bool navigationHere() const;
+    void trackDrag(uint32_t index);
+    static PointerButton contextMenuButton(unsigned flags);
+    bool imageButtonImpl(StringView label, TextureId texture, const Rect& bounds,
+            const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color* background);
     bool itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool focusable = true);
     bool subItemHovered(const Rect& rect, const Rect& clip, WidgetId id);
     // Um widget composto (o slider com o editor de valor ao lado, o drag com o
@@ -3831,7 +3929,8 @@ private:
     // the centre of a handle stops; the rect stays whole for the press.
     bool sliderValue(const Rect& rect, const Rect& clip, WidgetId id, double& value, double minimum,
             double maximum, bool vertical = false, unsigned flags = SliderFlags::None,
-            bool integer = false, bool singlePrecision = false, float inset = 0.0f);
+            bool integer = false, bool singlePrecision = false, float inset = 0.0f,
+            const char* format = nullptr);
     // O tipo do valor de um widget numérico por dentro: real (float ou double) ou
     // inteiro, e de um inteiro a largura e o sinal - é o que faz o -1 de um int sair
     // "FFFFFFFF" num "%X" e voltar a -1 quando se lê.

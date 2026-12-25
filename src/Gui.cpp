@@ -478,6 +478,44 @@ bool parseNumericValue(const String& text, double& out, bool integer, bool singl
     return true;
 }
 
+// The code point at text and how many bytes it takes; a bad sequence is U+FFFD, one byte.
+// The font module has a decoder, but it is optional.
+StringView::size_type readCodePoint(const char* text, StringView::size_type size,
+        uint32_t& codepoint)
+{
+    const unsigned char first = static_cast<unsigned char>(text[0]);
+    codepoint = first;
+    if (first < 0x80u) return 1u;
+    const StringView::size_type length =
+            first >= 0xC2u && first < 0xE0u ? 2u
+            : (first & 0xF0u) == 0xE0u      ? 3u
+            : first >= 0xF0u && first < 0xF5u ? 4u
+                                              : 0u;
+    uint32_t value = first & (0x7Fu >> length);
+    bool valid = length != 0u && length <= size;
+    for (StringView::size_type i = 1u; valid && i < length; ++i)
+    {
+        const unsigned char next = static_cast<unsigned char>(text[i]);
+        valid = (next & 0xC0u) == 0x80u;
+        value = (value << 6) | (next & 0x3Fu);
+    }
+    if (valid && length == 3u) valid = value >= 0x800u && (value < 0xD800u || value > 0xDFFFu);
+    if (valid && length == 4u) valid = value >= 0x10000u && value <= 0x10FFFFu;
+    codepoint = valid ? value : 0xFFFDu;
+    return valid ? length : 1u;
+}
+
+// The value as the format writes it, so what is kept is what is shown.
+double roundToFormat(double value, const char* format)
+{
+    char buffer[64];
+    const int length = formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, false,
+            format);
+    if (length <= 0 || length >= static_cast<int>(sizeof(buffer))) return value;
+    double parsed = value;
+    return parseNumericValue(String(buffer), parsed, false, false, format) ? parsed : value;
+}
+
 
 // A one pixel border drawn as two nested rounded fills: cheaper than stroking
 // the outline segment by segment, and both silhouettes are anti-aliased.
@@ -1606,9 +1644,18 @@ void Context::beginFrame(const FrameInfo& frame)
         keyPressed_[i] = false;
         keyControl_[i] = false;
         keyShift_[i] = false;
+        keyAlt_[i] = false;
+        keySuper_[i] = false;
         keyReleased_[i] = false;
     }
     textEvents_.clear();
+    overlapNext_ = false;
+    overlapId_ = InvalidWidgetId;
+    nextHoverDelay_ = -1.0f;
+    hoverDelayItem_ = InvalidWidgetId;
+    nextCharFilter_ = nullptr;
+    charFilter_ = nullptr;
+    voidMenuOpen_ = false;
     consumeEvents();
     focusOrder_.clear();
     focusWindows_.clear();
@@ -1880,6 +1927,7 @@ void Context::popFont(int count)
 void Context::clearStyleStacks()
 {
     buttonRepeat_.clear();
+    textWrapStack_.clear();
     // O pop repõe sempre o valor de antes; um push sem pop (ou um pop a mais) deixa
     // a pilha como estava, por isso não há aqui nada a corrigir além de a esvaziar.
     while (fontDepth_ > 0)
@@ -1931,6 +1979,9 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->autoResize = options.autoResize;
     window->inputs = options.inputs;
     window->raiseOnFocus = options.raiseOnFocus;
+    window->scrollWithMouse = options.scrollWithMouse;
+    window->navigation = options.navigation;
+    window->focusOnAppearing = options.focusOnAppearing;
     window->backgroundAlpha = options.backgroundAlpha;
     window->minimumSize = options.minimumSize;
     window->maximumSize = options.maximumSize;
@@ -1979,8 +2030,15 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->appeared = window->lastFrame == 0u || window->lastFrame + 1u < frameNumber_;
     window->lastFrame = frameNumber_;
     const WindowState* focused = windows_.get(focusedWindow_);
-    if (window->inputs && (!focused || !focused->open || !windowSubmittedRecently(*focused)))
+    if (window->inputs && window->focusOnAppearing &&
+            (!focused || !focused->open || !windowSubmittedRecently(*focused)))
         focusWindow(currentWindow_);
+    // One that comes back does not keep the focus it left with.
+    if (window->appeared && !window->focusOnAppearing && focusedWindow_ == currentWindow_)
+    {
+        focusedWindow_ = WindowHandle();
+        window->focused = false;
+    }
     drawWindow(*window);
     if (open) *open = window->open;
     if (!window->open || window->minimized)
@@ -2263,8 +2321,8 @@ void Context::beginWindowScroll(WindowState& window)
     const float viewHeight = area.height - (horizontal ? strip : 0.0f);
     float* sideways = horizontal ? sidewaysWheel() : nullptr;
     const bool wheel = ownWheelArea(combineIds(window.id, 0x5748454c4cull), body, 0u,
-                               vertical || sideways) &&
-                       pointerOver(intersect(body, viewport));
+                               window.scrollWithMouse && (vertical || sideways)) &&
+                       window.scrollWithMouse && pointerOver(intersect(body, viewport));
     if (horizontal)
     {
         const Rect bar(area.x, area.y + area.height - barWidth, viewWidth, barWidth);
@@ -2748,6 +2806,44 @@ bool Context::shortcut(KeyCode key, bool control, bool shift) const
     const uint32_t index = static_cast<uint32_t>(key);
     return index < KeyCodeLimit && keyPressed_[index] && keyControl_[index] == control &&
            keyShift_[index] == shift;
+}
+
+bool Context::shortcut(KeyCode key, bool control, bool shift, bool alt, bool super) const
+{
+    if (!shortcut(key, control, shift)) return false;
+    const uint32_t index = static_cast<uint32_t>(key);
+    return keyAlt_[index] == alt && keySuper_[index] == super;
+}
+
+bool Context::isPointerClicked(PointerButton button) const
+{
+    return pointer_.pressed[buttonIndex(button)];
+}
+
+bool Context::isPointerReleased(PointerButton button) const
+{
+    return pointer_.released[buttonIndex(button)];
+}
+
+bool Context::isPointerDragging(PointerButton button, float threshold) const
+{
+    const uint32_t index = buttonIndex(button);
+    const float distance = threshold >= 0.0f ? threshold : 6.0f;
+    return pointer_.down[index] && dragDistanceSquared_[index] >= distance * distance;
+}
+
+Vec2 Context::pointerDragDelta(PointerButton button, float threshold) const
+{
+    const uint32_t index = buttonIndex(button);
+    const float distance = threshold >= 0.0f ? threshold : 6.0f;
+    if ((!pointer_.down[index] && !pointer_.released[index]) ||
+            dragDistanceSquared_[index] < distance * distance)
+        return Vec2();
+    const Vec2& end = pointer_.released[index] && !pointer_.down[index]
+                              ? pointer_.releasedPosition[index]
+                              : pointer_.position;
+    return Vec2(end.x - pointer_.pressedPosition[index].x,
+            end.y - pointer_.pressedPosition[index].y);
 }
 
 bool Context::button(StringView labelText, const Rect& bounds)
@@ -3948,7 +4044,7 @@ bool Context::tabBar(StringView labelText, int& currentItem, Span<const StringVi
     if (hasKeyboardFocus(id))
     {
         const int previous = currentItem;
-        const bool vertical = !navEnabled_;
+        const bool vertical = !navigationHere();
         if ((leftPressed_ || (vertical && upPressed_)) && currentItem > 0) --currentItem;
         if ((rightPressed_ || (vertical && downPressed_)) &&
                 currentItem + 1 < static_cast<int>(items.size()))
@@ -4285,7 +4381,7 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
     bool changed = false;
     // With navigation the arrows walk past a closed combo; Enter opens it.
     if (hasKeyboardFocus(id) && (upPressed_ || downPressed_ || homePressed_ || endPressed_) &&
-            (!navEnabled_ || openCombo_ == id))
+            (!navigationHere() || openCombo_ == id))
     {
         navKeysUsed_ = true;
         const int previous = currentItem;
@@ -6102,28 +6198,84 @@ void Context::menuSeparator()
             theme_.menuSeparator, clip);
 }
 
-bool Context::beginContextMenu(StringView idText, const Rect& bounds)
+bool Context::beginContextMenu(StringView idText, const Rect& bounds, unsigned flags)
 {
     WindowState* window = currentWindow();
     if (!window) return false;
-    return contextMenu(combineIds(makeWidgetId(idText), 0x434f4e54455854ull), contentRect(bounds), true, false);
+    return contextMenu(combineIds(makeWidgetId(idText), 0x434f4e54455854ull), contentRect(bounds),
+            true, false, contextMenuButton(flags));
 }
 
-bool Context::beginItemContextMenu(StringView idText)
+bool Context::beginItemContextMenu(StringView idText, unsigned flags)
 {
     if (!currentWindow()) return false;
     const WidgetId id = idText.empty() ? item_.id : makeWidgetId(idText);
     if (id == InvalidWidgetId) return false;
-    return contextMenu(combineIds(id, 0x4954454d435458ull), item_.bounds, true, true);
+    return contextMenu(combineIds(id, 0x4954454d435458ull), item_.bounds, true, true,
+            contextMenuButton(flags));
 }
 
-bool Context::beginWindowContextMenu(StringView idText, bool overItems)
+bool Context::beginWindowContextMenu(StringView idText, bool overItems, unsigned flags)
 {
     if (!currentWindow()) return false;
     // A menu submitted this frame and still open belongs to an item, or has the press inside it.
     const bool taken = openContextMenu_ != InvalidWidgetId && openMenuFrame_ == frameNumber_;
     return contextMenu(combineIds(makeWidgetId(idText), 0x57494e435458ull), contentClip(),
-            !taken && (overItems || (!menuWasOpenAtFrameStart_ && !isAnyItemHovered())), true);
+            !taken && (overItems || (!menuWasOpenAtFrameStart_ && !isAnyItemHovered())), true,
+            contextMenuButton(flags));
+}
+
+PointerButton Context::contextMenuButton(unsigned flags)
+{
+    if ((flags & PopupFlags::MouseButtonLeft) != 0u) return PointerButton::Left;
+    if ((flags & PopupFlags::MouseButtonMiddle) != 0u) return PointerButton::Middle;
+    return PointerButton::Right;
+}
+
+bool Context::beginVoidContextMenu(StringView idText, unsigned flags)
+{
+    if (!enabled_ || currentWindow()) return false;
+    const WidgetId id = combineIds(hashText(idText), 0x564f4944435458ull);
+    const PointerButton button = contextMenuButton(flags);
+    const uint32_t index = buttonIndex(button);
+    const Vec2& position = pointer_.pressedPosition[index];
+    bool wantsOpen = pointer_.pressed[index] && !inputBlockedByModal() &&
+                     modalWindowId_ == InvalidWidgetId && !modalPopupWasOpenAtFrameStart_ &&
+                     disabledDepth_ == 0u && !topWindowAt(position) &&
+                     !contains(menuBarBounds_, position);
+    if (wantsOpen && menuWasOpenAtFrameStart_)
+    {
+        wantsOpen = !comboWasOpenAtFrameStart_ && !dockTabListWasOpenAtFrameStart_ &&
+                    !contains(menuPopupBoundsAtFrameStart_, position) && !insideSubMenus(position);
+        for (int i = 0; i < popupDepth_; ++i)
+            if (popups_[i].wasOpenAtFrameStart) wantsOpen = false;
+    }
+    else if (wantsOpen)
+        wantsOpen = !pointerBlockedByOpenPopup(position);
+    if (!wantsOpen && openContextMenu_ != id) return false;
+
+    // The menu needs a window to be drawn in: one that is nothing else.
+    WindowOptions options;
+    options.titleBar = false;
+    options.move = false;
+    options.resize = false;
+    options.saveSettings = false;
+    options.scroll = false;
+    options.inputs = false;
+    options.navigation = false;
+    options.fixedBounds = true;
+    options.raiseOnFocus = false;
+    options.backgroundAlpha = 0.0f;
+    if (!beginWindow("##igui.voidmenu", Rect(0.0f, 0.0f, 1.0f, 1.0f), options)) return false;
+    currentWindow()->drawList.clearCommands();
+    voidMenuWindow_ = currentWindow_;
+    if (!contextMenu(id, Rect(), true, false, button, wantsOpen))
+    {
+        endWindow();
+        return false;
+    }
+    voidMenuOpen_ = true;
+    return true;
 }
 
 // A press outside an open menu, with nothing else open: it closes that menu and may open another.
@@ -6141,20 +6293,23 @@ bool Context::pressedPastMenu(const Rect& visible, uint32_t button) const
 
 // target in absolute coordinates; canOpen false only keeps a menu already open; pastMenus also
 // opens on the press that closes another menu.
-bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus)
+bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus,
+        PointerButton button, bool forceOpen)
 {
     const float popupWidth = menuWidthId_ == id ? menuPopupWidth_ : theme_.menuMinWidth;
     const Rect visible = intersect(target, contentClip());
+    const uint32_t opener = buttonIndex(button);
     const uint32_t right = buttonIndex(PointerButton::Right);
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const bool openedNow = canOpen && (pointerPressedIn(visible, right) ||
-                                              (pastMenus && pressedPastMenu(visible, right)));
+    const bool openedNow = forceOpen ||
+                           (canOpen && (pointerPressedIn(visible, opener) ||
+                                               (pastMenus && pressedPastMenu(visible, opener))));
     if (openedNow)
     {
         openContextMenu_ = id;
         openMenu_ = InvalidWidgetId;
         closeSubMenus();
-        contextMenuAnchor_ = pointer_.pressedPosition[right];
+        contextMenuAnchor_ = pointer_.pressedPosition[opener];
         menuPopupBounds_ = Rect(contextMenuAnchor_.x, contextMenuAnchor_.y, popupWidth, 0.0f);
     }
     if (openContextMenu_ != id) return false;
@@ -6164,7 +6319,7 @@ bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pa
                !contains(menuPopupBounds_, pointer_.pressedPosition[index]) &&
                !insideSubMenus(pointer_.pressedPosition[index], false);
     };
-    if (!openedNow && (pressedOutside(left) || pressedOutside(right)))
+    if (!openedNow && (pressedOutside(left) || pressedOutside(right) || pressedOutside(opener)))
     {
         openContextMenu_ = InvalidWidgetId;
         closeSubMenus();
@@ -6195,6 +6350,11 @@ bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pa
 void Context::endContextMenu()
 {
     endMenu();
+    if (voidMenuOpen_ && currentWindow_ == voidMenuWindow_)
+    {
+        voidMenuOpen_ = false;
+        endWindow();
+    }
 }
 
 // ── O slider e o drag, um só caminho para todos os tipos ─────────────────────
@@ -6252,7 +6412,7 @@ bool Context::sliderCore(StringView labelText, double& value, double minimum, do
     double dragged = clampDouble(value, low, high);
     const bool singlePrecision = kind.singlePrecision;
     const bool sliderChanged = sliderValue(grab, clip, trackId, dragged, minimum, maximum, false,
-            flags, integer, singlePrecision, handleInset);
+            flags, integer, singlePrecision, handleInset, format);
     // O editor de valor que o slider desenha à parte não pode ser o item que
     // isItemHovered devolve (ver keepItemStatus).
     const ItemStatus trackStatus = item_;
@@ -6389,7 +6549,7 @@ bool Context::vSliderImpl(StringView labelText, float& value, float minimum, flo
     const bool hovered = itemHovered(rect, clip, id);
     double dragged = static_cast<double>(value);
     const bool changed = sliderValue(rect, clip, id, dragged, static_cast<double>(minimum),
-            static_cast<double>(maximum), true, flags, false, true);
+            static_cast<double>(maximum), true, flags, false, true, 0.0f, format);
     value = static_cast<float>(dragged);
     // O item é a faixa: o texto do valor e o rótulo são desenho, não sub-itens.
     const ItemStatus trackStatus = item_;
@@ -6506,8 +6666,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
     }
     if (!edit) return false;
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const Rect visible = intersect(rect, clip);
     const bool hovered = itemHovered(rect, clip, id);
+    const Rect visible = overlapCovered(id) ? Rect() : intersect(rect, clip);
     // No modo de edição o drag abre um campo de texto por cima: o item continua
     // a ser o drag (ver keepItemStatus).
     const ItemStatus fieldStatus = item_;
@@ -6545,11 +6705,19 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
             textScrollX_ = 0.0f;
             textInputWidget_ = id;
         }
-        else if (navEnabled_ && (leftPressed_ || rightPressed_))
+        else if (navigationHere() && (leftPressed_ || rightPressed_))
         {
             const double step = integer && speed < 1.0 ? 1.0 : speed;
-            changed = setScalarValue(value, value + (rightPressed_ ? step : -step), minimum,
-                    maximum, integer, true, singlePrecision);
+            double next = value + (rightPressed_ ? step : -step);
+            if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
+                for (int steps = 1; steps <= 100; ++steps)
+                {
+                    next = roundToFormat(value + (rightPressed_ ? step : -step) * steps,
+                            valueFormat);
+                    if ((singlePrecision ? roundedToFloat(next) : next) != value) break;
+                }
+            changed = setScalarValue(value, next, minimum, maximum, integer, true,
+                    singlePrecision);
             navKeysUsed_ = true;
         }
     }
@@ -6571,6 +6739,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                         clampDouble(dragStartNorm_ + delta * speed / (maximum - minimum), 0.0, 1.0);
                 next = sliderValueFromNormDouble(norm, minimum, maximum, true);
             }
+            if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
+                next = roundToFormat(next, valueFormat);
             if ((flags & SliderFlags::WrapAround) != 0u)
             {
                 const double limited = clampDouble(next, minimum, maximum);
@@ -7803,15 +7973,18 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         textHistory_.clear();
         textHistoryWidget_ = textInputWidget_;
     }
+    const bool history = (flags & InputTextFlags::NoUndoRedo) == 0u;
+    if (!history) textHistory_.clear();
     using HistoryKind = detail::TextHistory::Kind;
     const auto recordEdit = [&](HistoryKind kind)
     {
+        if (!history) return;
         if (!textHistory_.merges(kind, static_cast<int64_t>(cursor), mark != cursor))
             textHistory_.push({ value, static_cast<int64_t>(cursor), static_cast<int64_t>(mark) });
     };
     const auto committedEdit = [&](HistoryKind kind)
     {
-        textHistory_.committed(kind, static_cast<int64_t>(cursor));
+        if (history) textHistory_.committed(kind, static_cast<int64_t>(cursor));
     };
     const auto eraseSelection = [&]() -> bool
     {
@@ -7846,6 +8019,26 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
             text = filtered.data();
             length = filtered.size();
         }
+        String accepted;
+        if (charFilter_)
+        {
+            const StringView input(text, length);
+            StringView::size_type offset = 0u;
+            while (offset < input.size())
+            {
+                const StringView::size_type begin = offset;
+                uint32_t codepoint = 0u;
+                offset += readCodePoint(input.data() + begin, input.size() - begin, codepoint);
+                // The breaks and tabs of a text of several lines are not filtered.
+                if ((multiline && (text[begin] == '\n' || (text[begin] == '\t' &&
+                                          (flags & InputTextFlags::AllowTabInput) != 0u))) ||
+                        charFilter_(codepoint, charFilterUser_))
+                    for (StringView::size_type i = begin; i < offset; ++i)
+                        accepted.push_back(text[i]);
+            }
+            text = accepted.data();
+            length = accepted.size();
+        }
         if (length == 0u) return;
         recordEdit(kind);
         changed = eraseSelection() || changed;
@@ -7853,7 +8046,7 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         mark = cursor;
         committedEdit(kind);
     };
-    if (!readOnly && (undoRequested_ || redoRequested_))
+    if (!readOnly && history && (undoRequested_ || redoRequested_))
     {
         detail::TextHistory::State state{ value, static_cast<int64_t>(cursor),
             static_cast<int64_t>(mark) };
@@ -8058,6 +8251,9 @@ bool Context::inputText(StringView labelText, String& value, const Rect& bounds,
 bool Context::inputTextWithHint(StringView labelText, StringView hint, String& value,
         const Rect& bounds, unsigned flags)
 {
+    // Taken here, so it never passes to a field other than the next one.
+    const InputTextCharFilter filter = nextCharFilter_;
+    nextCharFilter_ = nullptr;
     WindowState* window = currentWindow();
     if (!window) return false;
 
@@ -8116,7 +8312,10 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
                             password),
                     textOffsetAt(value, 0u, value.size(), pointer_.position.x - origin, password));
         }
+        charFilter_ = filter;
+        charFilterUser_ = nextCharFilterUser_;
         changed = editTextBuffer(value, textCursor_, false, flags, &textAnchor_);
+        charFilter_ = nullptr;
     }
     // O Enter de um campo que o devolve é consumido aqui: quem escreveu espera pelo
     // Enter, e não pelo item seguinte a ser ativado por ele.
@@ -8244,6 +8443,8 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
 bool Context::inputTextMultiline(StringView labelText, String& value, const Rect& bounds,
         bool followTail, unsigned flags)
 {
+    const InputTextCharFilter filter = nextCharFilter_;
+    nextCharFilter_ = nullptr;
     WindowState* window = currentWindow();
     if (!window) return false;
 
@@ -8378,7 +8579,10 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
             selectTextWithPointer(value, id, offsetAt(pointer_.pressedPosition[left]),
                     offsetAt(pointer_.position));
         }
+        charFilter_ = filter;
+        charFilterUser_ = nextCharFilterUser_;
         changed = editTextBuffer(value, textCursor_, true, flags, &textAnchor_);
+        charFilter_ = nullptr;
         // The wheel may leave the caret behind; moving it brings the view back.
         followCaret = changed || textCursor_ != before || (entered && !pressed);
     }
@@ -8597,15 +8801,25 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, integer, format, kind.bits,
             kind.isSigned);
     String text(buffer);
+    if ((flags & InputTextFlags::DisplayEmptyRefVal) != 0u && value == 0.0) text.clear();
     // O valor é o que o campo tinha quando o texto foi escrito: é o que faz o
     // campo mostrar o que o utilizador escreveu enquanto o escreve, e o valor novo
     // quando a aplicação o muda por fora (ver editNumericText).
     const bool edited = editNumericText(labelText, text, value, bounds, flags);
     double parsed = value;
-    const bool changed = edited &&
-                         parseNumericValue(text, parsed, integer, singlePrecision, format,
-                                 kind.bits, kind.isSigned) &&
-                         parsed != value;
+    bool valid = edited && parseNumericValue(text, parsed, integer, singlePrecision, format,
+                                   kind.bits, kind.isSigned);
+    if (edited && !valid && (flags & InputTextFlags::ParseEmptyRefVal) != 0u)
+    {
+        String::size_type at = 0u;
+        while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) ++at;
+        if (at == text.size())
+        {
+            parsed = 0.0;
+            valid = true;
+        }
+    }
+    const bool changed = valid && parsed != value;
     if (changed) value = parsed;
     // A referência é o valor que o chamador vai guardar: um float guarda o double
     // arredondado, e sem isto o frame seguinte já não batia com ela e o texto
@@ -8616,10 +8830,12 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     return changed;
 }
 
-bool Context::inputInt(StringView labelText, int& value, const Rect& bounds, const char* format)
+bool Context::inputInt(StringView labelText, int& value, const Rect& bounds, const char* format,
+        unsigned flags)
 {
     double field = static_cast<double>(value);
-    if (!numericField(labelText, field, intKind(), bounds, format ? format : "%lld")) return false;
+    if (!numericField(labelText, field, intKind(), bounds, format ? format : "%lld", flags))
+        return false;
     // O que se escreveu pode sair do intervalo de um int: fica no limite.
     const double limited =
             clampDouble(field, static_cast<double>(INT_MIN), static_cast<double>(INT_MAX));
@@ -8631,7 +8847,7 @@ bool Context::inputInt(StringView labelText, int& value, const Rect& bounds, con
 }
 
 bool Context::inputFloat(StringView labelText, float& value, const Rect& bounds, int precision,
-        const char* format)
+        const char* format, unsigned flags)
 {
     char spec[16];
     if (!format)
@@ -8643,7 +8859,7 @@ bool Context::inputFloat(StringView labelText, float& value, const Rect& bounds,
         format = spec;
     }
     double field = static_cast<double>(value);
-    if (!numericField(labelText, field, realKind(true), bounds, format)) return false;
+    if (!numericField(labelText, field, realKind(true), bounds, format, flags)) return false;
     // O valor guardado é o do float, e é ele que o campo volta a mostrar no frame
     // seguinte: o valor de referência do campo (numericEditValue_) é o que ficou
     // guardado, senão o texto escrito à mão era perdido por uma diferença de
@@ -9522,6 +9738,18 @@ void Context::image(TextureId texture, const Rect& bounds, const Vec2& uvMin, co
 bool Context::imageButton(StringView labelText, TextureId texture, const Rect& bounds,
         const Vec2& uvMin, const Vec2& uvMax, const Color& tint)
 {
+    return imageButtonImpl(labelText, texture, bounds, uvMin, uvMax, tint, nullptr);
+}
+
+bool Context::imageButton(StringView labelText, TextureId texture, const Rect& bounds,
+        const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color& background)
+{
+    return imageButtonImpl(labelText, texture, bounds, uvMin, uvMax, tint, &background);
+}
+
+bool Context::imageButtonImpl(StringView labelText, TextureId texture, const Rect& bounds,
+        const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color* background)
+{
     WindowState* window = currentWindow();
     if (!window || texture.value == 0u) return false;
 
@@ -9536,7 +9764,10 @@ bool Context::imageButton(StringView labelText, TextureId texture, const Rect& b
     const float inset = rect.width < rect.height ? rect.width * 0.08f : rect.height * 0.08f;
     const Rect imageRect(rect.x + inset, rect.y + inset, rect.width - inset * 2.0f,
             rect.height - inset * 2.0f);
-    drawList->addRectFilled(rect, hovered ? theme_.buttonHovered : theme_.buttonBackground, clip);
+    drawList->addRectFilled(rect,
+            background ? *background
+                       : hovered ? theme_.buttonHovered : theme_.buttonBackground,
+            clip);
     drawList->addImage(texture, imageRect, uvMin, uvMax, tint, clip);
     if (hovered) drawList->addRectFilled(imageRect, Color(255u, 255u, 255u, 24u), clip);
     return clicked;
@@ -10322,7 +10553,7 @@ bool Context::beginTooltip()
         return false;
     }
     tooltipHoverSeconds_ += frame_.deltaSeconds;
-    if (tooltipHoverSeconds_ < tooltipDelay_) return false;
+    if (tooltipHoverSeconds_ < tooltipDelayFor(lastItemId_)) return false;
 
     // A caixa é a medida do frame anterior: o tamanho do que a aplicação vai
     // submeter só se sabe depois de submeter, e o sítio tem de estar decidido
@@ -10409,7 +10640,7 @@ void Context::tooltip(StringView text)
         return;
     }
     tooltipHoverSeconds_ += frame_.deltaSeconds;
-    if (tooltipHoverSeconds_ < tooltipDelay_) return;
+    if (tooltipHoverSeconds_ < tooltipDelayFor(lastItemId_)) return;
 
     const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
     const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
@@ -11172,21 +11403,21 @@ bool Context::inputInt4(StringView labelText, int& x, int& y, int& z, int& w, fl
 }
 
 bool Context::inputDouble(StringView labelText, double& value, float width, int precision,
-        const char* format)
+        const char* format, unsigned flags)
 {
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth, theme_.widgetHeight);
     const bool changed = inputDouble(labelText, value,
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
-            precision, format);
+            precision, format, flags);
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::inputDouble(StringView labelText, double& value, const Rect& bounds, int precision,
-        const char* format)
+        const char* format, unsigned flags)
 {
     char spec[16];
     if (!format)
@@ -11197,7 +11428,7 @@ bool Context::inputDouble(StringView labelText, double& value, const Rect& bound
     // O parse é o do campo de texto dos números; a diferença é não passar por um
     // float no meio, que é o que estraga um número com mais dígitos do que o float
     // tem.
-    return numericField(labelText, value, realKind(false), bounds, format);
+    return numericField(labelText, value, realKind(false), bounds, format, flags);
 }
 
 bool Context::inputFloat2(StringView labelText, float& x, float& y, float width, int precision,
@@ -11760,28 +11991,29 @@ bool Context::inputTextMultiline(StringView labelText, String& value, float widt
     return changed;
 }
 
-bool Context::inputInt(StringView labelText, int& value, float width, const char* format)
+bool Context::inputInt(StringView labelText, int& value, float width, const char* format,
+        unsigned flags)
 {
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth, theme_.widgetHeight);
     const bool changed = inputInt(labelText, value,
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
-            format);
+            format, flags);
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
 }
 
 bool Context::inputFloat(StringView labelText, float& value, float width, int precision,
-        const char* format)
+        const char* format, unsigned flags)
 {
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth, theme_.widgetHeight);
     const bool changed = inputFloat(labelText, value,
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
-            precision, format);
+            precision, format, flags);
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
@@ -11838,6 +12070,19 @@ bool Context::imageButton(StringView labelText, TextureId texture, float width, 
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
             uvMin, uvMax, tint);
+    advanceLayout(bounds);
+    return clicked;
+}
+
+bool Context::imageButton(StringView labelText, TextureId texture, float width, float height,
+        const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color& background)
+{
+    if (width <= 0.0f || height <= 0.0f) return false;
+    const Rect bounds(layout_.cursor.x, layout_.cursor.y, width, height);
+    const bool clicked = imageButton(labelText, texture,
+            Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
+                    bounds.height),
+            uvMin, uvMax, tint, background);
     advanceLayout(bounds);
     return clicked;
 }
@@ -14510,7 +14755,18 @@ void Context::textWrapped(StringView text, float wrapWidth)
     WindowState* window = currentWindow();
     DrawList* drawList = currentDrawList();
     if (!window || !drawList) return;
-    const float resolvedWrap = wrapWidth > 0.0f ? wrapWidth : availableWidth();
+    float resolvedWrap = wrapWidth;
+    if (!(resolvedWrap > 0.0f))
+    {
+        const float position = textWrapStack_.empty() ? 0.0f : textWrapStack_.back();
+        if (position > 0.0f)
+        {
+            resolvedWrap = position - (layout_.cursor.x - layout_.origin.x);
+            if (!(resolvedWrap > theme_.fontSize)) resolvedWrap = theme_.fontSize;
+        }
+        else
+            resolvedWrap = availableWidth();
+    }
     ct::Vector<StringView> lines;
     wrapText(text, resolvedWrap, lines);
 
@@ -14528,6 +14784,41 @@ void Context::textWrapped(StringView text, float wrapWidth)
     }
     advanceLayout(Rect(layout_.cursor.x, layout_.cursor.y, widest,
             lineHeight * static_cast<float>(lines.size())));
+}
+
+void Context::pushTextWrapPos(float wrapX)
+{
+    textWrapStack_.push_back(wrapX > 0.0f && wrapX < 1.0e30f ? wrapX : 0.0f);
+}
+
+void Context::popTextWrapPos()
+{
+    if (!textWrapStack_.empty()) textWrapStack_.pop_back();
+}
+
+void Context::labelText(StringView label, StringView value)
+{
+    DrawList* drawList = currentDrawList();
+    if (!currentWindow() || !drawList) return;
+    const StringView text = visibleLabel(label);
+    const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
+    const float beside = text.empty() ? 0.0f : theme_.itemSpacing + metrics.width;
+    float width = calcItemWidth();
+    // An item that fills the row leaves room for its own label.
+    if (width + beside > availableWidth())
+        width = larger(availableWidth() - beside, theme_.fontSize);
+    const Rect bounds(layout_.cursor.x, layout_.cursor.y, width + beside, theme_.widgetHeight);
+    const Rect rect = contentRect(Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y,
+            bounds.width, bounds.height));
+    const Rect clip = contentClip();
+    itemHovered(rect, clip, makeWidgetId(label));
+    const float textY = rect.y + (rect.height - theme_.fontSize) * 0.5f;
+    drawText(*drawList, theme_.font, value, Vec2(rect.x, textY), theme_.fontSize,
+            theme_.labelText, intersect(Rect(rect.x, rect.y, width, rect.height), clip));
+    if (!text.empty())
+        drawText(*drawList, theme_.font, text, Vec2(rect.x + width + theme_.itemSpacing, textY),
+                theme_.fontSize, theme_.labelText, clip);
+    advanceLayout(bounds);
 }
 
 void Context::bulletText(StringView text, float wrapWidth)
@@ -14990,6 +15281,8 @@ void Context::consumeEvents()
                         pointer_.position.y != event.position.y)
                     menuKeyboard_ = false;
                 pointer_.position = event.position;
+                for (uint32_t index = 0u; index < 3u; ++index)
+                    if (pointer_.down[index]) trackDrag(index);
                 break;
             case EventType::PointerDown:
             {
@@ -14999,6 +15292,7 @@ void Context::consumeEvents()
                 if (index == left) splitterPointerMoved_ = false;
                 pointer_.down[index] = true;
                 pointer_.pressed[index] = true;
+                dragDistanceSquared_[index] = 0.0f;
                 menuKeyboard_ = false;
                 // Os modificadores do clique ficam presos ao clique: é o que a escolha
                 // múltipla lê quando o item é carregado (ver beginMultiSelect).
@@ -15036,6 +15330,7 @@ void Context::consumeEvents()
                 const uint32_t index = buttonIndex(event.button);
                 pointer_.position = event.position;
                 pointer_.releasedPosition[index] = event.position;
+                if (pointer_.down[index]) trackDrag(index);
                 pointer_.down[index] = false;
                 pointer_.released[index] = true;
                 break;
@@ -15054,6 +15349,8 @@ void Context::consumeEvents()
                     keyDown_[keyIndex] = true;
                     keyControl_[keyIndex] = event.control;
                     keyShift_[keyIndex] = event.shift;
+                    keyAlt_[keyIndex] = event.alt;
+                    keySuper_[keyIndex] = event.super;
                 }
                 if (event.key == KeyCode::Backspace) backspacePressed_ = true;
                 else if (event.key == KeyCode::Enter)
@@ -15746,10 +16043,37 @@ Rect Context::tableFrameClip() const
     return clip;
 }
 
+void Context::trackDrag(uint32_t index)
+{
+    const float dx = pointer_.position.x - pointer_.pressedPosition[index].x;
+    const float dy = pointer_.position.y - pointer_.pressedPosition[index].y;
+    const float squared = dx * dx + dy * dy;
+    if (squared > dragDistanceSquared_[index]) dragDistanceSquared_[index] = squared;
+}
+
+bool Context::navigationHere() const
+{
+    if (!navEnabled_) return false;
+    const WindowState* window = currentWindow();
+    return !window || window->navigation || popupContentDepth_ > 0;
+}
+
+void Context::setNextInputTextFilter(InputTextCharFilter filter, void* user)
+{
+    nextCharFilter_ = filter;
+    nextCharFilterUser_ = user;
+}
+
 bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
 {
     if (debug_) debugSubmit(id, 1u);
     lastItemId_ = id;
+    if (nextHoverDelay_ >= 0.0f)
+    {
+        hoverDelayItem_ = id;
+        itemHoverDelay_ = nextHoverDelay_;
+        nextHoverDelay_ = -1.0f;
+    }
     // Um item novo limpa o estado do anterior: o que é do item (hover, clique,
     // edição) é dele, e as consultas do item (isItemHovered e companhia) só
     // fazem sentido enquanto ele for o último. Os bounds e o id ficam já postos,
@@ -15802,7 +16126,8 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
     item_.hoveredBlockedByActive = blockedByActive;
     item_.hoveredBlockedByPopup = pointerBlockedByOpenPopup(pointer_.position);
     item_.hoveredInRect = contains(rect, pointer_.position);
-    item_.hoveredInClip = contains(intersect(rect, clip), pointer_.position);
+    item_.hoveredInClip =
+            !overlapCovered(id) && contains(intersect(rect, clip), pointer_.position);
     if (blockedByActive || item_.hoveredBlockedByPopup)
     {
         item_.hovered = false;
@@ -15841,8 +16166,9 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
     }
     if (hovered)
     {
-        item_.hoveredDelayed = hoverSeconds_ >= hoverDelay_;
-        item_.hoveredStationary = hoverStationarySeconds_ >= hoverDelay_;
+        const float delay = id == hoverDelayItem_ ? itemHoverDelay_ : hoverDelay_;
+        item_.hoveredDelayed = hoverSeconds_ >= delay;
+        item_.hoveredStationary = hoverStationarySeconds_ >= delay;
     }
     else
     {
@@ -15855,6 +16181,35 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
 void Context::setHoverDelay(float seconds)
 {
     hoverDelay_ = seconds > 0.0f ? seconds : 0.0f;
+}
+
+void Context::setNextItemHoverDelay(float seconds)
+{
+    nextHoverDelay_ = seconds > 0.0f ? seconds : 0.0f;
+}
+
+float Context::tooltipDelayFor(WidgetId id) const
+{
+    if (hoverDelayItem_ != InvalidWidgetId &&
+            (hoverDelayItem_ == id || hoverDelayItem_ == item_.id))
+        return itemHoverDelay_;
+    return tooltipDelay_;
+}
+
+void Context::setNextItemAllowOverlap()
+{
+    overlapNext_ = true;
+}
+
+bool Context::overlapCovered(WidgetId id)
+{
+    if (overlapNext_)
+    {
+        overlapNext_ = false;
+        overlapId_ = id;
+    }
+    return id != InvalidWidgetId && id == overlapId_ && hotLastFrame_ != InvalidWidgetId &&
+           hotLastFrame_ != id && activeWidget_ != id;
 }
 
 bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool focusable)
@@ -15877,7 +16232,11 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     if (inputBlockedByModal()) return false;
     if (windowBlockedByModal()) return false;
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const Rect visible = intersect(rect, clip);
+    const Rect visible = overlapCovered(id) ? Rect() : intersect(rect, clip);
+    // An item drawn over the one that allows it has to count as hovered, whatever it is.
+    if (overlapId_ != InvalidWidgetId && id != overlapId_ && currentWindowReceivesPointer() &&
+            !pointerBlockedByOpenPopup(pointer_.position) && contains(visible, pointer_.position))
+        hotWidget_ = id;
     const bool doubleClicked = doubleClicked_[left];
     const bool pressedHere = pointerPressedIn(visible, left);
     if (pressedHere)
@@ -15959,7 +16318,10 @@ void Context::registerFocusable(WidgetId id, const Rect& rect)
     focusSeen_.insert(id);
     focusOrder_.push_back(id);
     focusWindows_.push_back(currentWindow_);
-    focusTabs_.push_back(tabOrderStack_.empty() ? 0 : tabOrderStack_.back());
+    // Out of navigation is also out of the Tab order.
+    const WindowState* owner = currentWindow();
+    focusTabs_.push_back(owner && !owner->navigation && popupContentDepth_ == 0 ? -1
+                         : tabOrderStack_.empty() ? 0 : tabOrderStack_.back());
     if (focusNextItem_ && disabledDepth_ == 0u)
     {
         focusNextItem_ = false;
@@ -15967,9 +16329,9 @@ void Context::registerFocusable(WidgetId id, const Rect& rect)
         activateNextItem_ = false;
         focusedWidget_ = id;
         textInputWidget_ = InvalidWidgetId;
-        navVisible_ = navEnabled_;
+        navVisible_ = navigationHere();
     }
-    if (!navEnabled_ || disabledDepth_ > 0u) return;
+    if (!navigationHere() || disabledDepth_ > 0u) return;
     NavItem item;
     item.id = id;
     item.window = currentWindow_;
@@ -16009,7 +16371,8 @@ void Context::focusNextWindow(int direction)
             passed = true;
             continue;
         }
-        if (!it->open || it->minimized || !it->inputs || !windowSubmittedRecently(*it) ||
+        if (!it->open || it->minimized || !it->inputs || !it->navigation ||
+                !windowSubmittedRecently(*it) ||
                 *handle == mainMenuBarWindow_)
             continue;
         if (!first) first = *handle;
@@ -16192,7 +16555,7 @@ void Context::advanceFocus()
 
 bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, double& value,
         double minimum, double maximum, bool vertical, unsigned flags, bool integer,
-        bool singlePrecision, float inset)
+        bool singlePrecision, float inset, const char* format)
 {
     if (rect.width <= 0.0f || rect.height <= 0.0f) return false;
     // O item atualiza-se à mão: este caminho não passa pelo itemClicked (faz o
@@ -16214,7 +16577,8 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
     if (activeWidget_ != InvalidWidgetId && activeWidget_ != id) return false;
 
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const bool pressedHere = pointerPressedIn(intersect(rect, clip), left);
+    const bool pressedHere =
+            !overlapCovered(id) && pointerPressedIn(intersect(rect, clip), left);
     if (pressedHere)
     {
         if (activeWidget_ != id) activeWidgetEdited_ = false;
@@ -16242,6 +16606,9 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
         if ((flags & SliderFlags::WrapAround) != 0u)
             nextValue = wrapSliderValueDouble(nextValue, value,
                     minimum < maximum ? minimum : maximum, minimum < maximum ? maximum : minimum);
+        if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
+            nextValue = clampDouble(roundToFormat(nextValue, format),
+                    minimum < maximum ? minimum : maximum, minimum < maximum ? maximum : minimum);
         // O valor que o chamador vai guardar: um ponteiro parado não é uma mudança.
         if (integer)
             nextValue = nextValue < 0.0 ? -floor(-nextValue + 0.5) : floor(nextValue + 0.5);
@@ -16250,7 +16617,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
         changed = nextValue != value;
         value = nextValue;
     }
-    else if (navEnabled_ && hasKeyboardFocus(id) && minimum != maximum &&
+    else if (navigationHere() && hasKeyboardFocus(id) && minimum != maximum &&
              (vertical ? upPressed_ || downPressed_ : leftPressed_ || rightPressed_))
     {
         const double direction = (vertical ? upPressed_ : rightPressed_) ? 1.0 : -1.0;
@@ -16267,6 +16634,20 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
             const double sign = minimum < maximum ? direction : -direction;
             nextValue = floor(nextValue + 0.5);
             if (nextValue == held) nextValue = clampDouble(held + sign, low, high);
+        }
+        else if ((flags & SliderFlags::RoundToFormat) != 0u)
+        {
+            // A step smaller than the format shows would never move: take more of them.
+            for (int steps = 1; steps <= 100; ++steps)
+            {
+                const double at = clampDouble(norm + direction * 0.01 * (steps - 1), 0.0, 1.0);
+                nextValue = clampDouble(roundToFormat(sliderValueFromNormDouble(at, minimum,
+                                                              maximum, logarithmic),
+                                                format),
+                        low, high);
+                if (singlePrecision) nextValue = roundedToFloat(nextValue);
+                if (nextValue != held) break;
+            }
         }
         else if (singlePrecision)
             nextValue = roundedToFloat(nextValue);
