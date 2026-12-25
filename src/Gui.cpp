@@ -5617,7 +5617,7 @@ void Context::endMenuBar()
     setItemHoverRect(menuBarBounds_);
 }
 
-bool Context::beginMenu(StringView labelText)
+bool Context::beginMenu(StringView labelText, bool enabled)
 {
     WindowState* window = currentWindow();
     DrawList* drawList = currentDrawList();
@@ -5642,18 +5642,25 @@ bool Context::beginMenu(StringView labelText)
                !contains(menuPopupBounds_, pointer_.pressedPosition[index]) &&
                !insideSubMenus(pointer_.pressedPosition[index], false);
     };
-    if (openMenu_ == id &&
-            (pressedOutside(left) || pressedOutside(buttonIndex(PointerButton::Right))))
+    if (openMenu_ == id && (!enabled || pressedOutside(left) ||
+                                   pressedOutside(buttonIndex(PointerButton::Right))))
     {
         openMenu_ = InvalidWidgetId;
         closeSubMenus();
     }
 
+    if (!enabled) ++disabledDepth_;
     const bool hovered = itemHovered(button, contentClip(), id) && !menuKeyboard_;
-    MenuBarKey barKey;
-    barKey.id = id;
-    barKey.bar = menuBarSerial_;
-    menuBarKeys_.push_back(barKey);
+    const bool clicked = itemClicked(button, contentClip(), id);
+    if (!enabled) --disabledDepth_;
+    // The arrow keys skip a disabled title.
+    if (enabled)
+    {
+        MenuBarKey barKey;
+        barKey.id = id;
+        barKey.bar = menuBarSerial_;
+        menuBarKeys_.push_back(barKey);
+    }
     if (hovered && openMenu_ != InvalidWidgetId && openMenu_ != id &&
             currentWindow_ == focusedWindow_ && !pointer_.pressed[left] && !pointer_.released[left])
     {
@@ -5664,7 +5671,7 @@ bool Context::beginMenu(StringView labelText)
         menuPopupBounds_ = Rect(popupX, button.bottom(), popupWidth, 0.0f);
         focusedWidget_ = id;
     }
-    if (itemClicked(button, contentClip(), id))
+    if (clicked)
     {
         openMenu_ = openMenu_ == id ? InvalidWidgetId : id;
         openContextMenu_ = InvalidWidgetId;
@@ -5677,7 +5684,7 @@ bool Context::beginMenu(StringView labelText)
     drawText(*drawList, theme_.font, text,
             Vec2(button.x + theme_.menuItemPadX,
                     button.y + (button.height - metrics.height) * 0.5f),
-            theme_.fontSize, theme_.menuItemText, contentClip());
+            theme_.fontSize, enabled ? theme_.menuItemText : theme_.menuItemDisabled, contentClip());
 
     if (openMenu_ != id) return false;
     openMenuFrame_ = frameNumber_;

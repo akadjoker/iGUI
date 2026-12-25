@@ -1106,8 +1106,8 @@ public:
     // A horizontal menu strip. Call beginMenu()/endMenu() between these calls.
     bool beginMenuBar(const Rect& bounds);
     void endMenuBar();
-    // Opens a popup menu from the current menu bar.
-    bool beginMenu(StringView label);
+    /// @brief Opens a popup menu from the current menu bar. A disabled one never opens.
+    bool beginMenu(StringView label, bool enabled = true);
     void endMenu();
     bool menuItem(StringView label, bool enabled = true);
     // Um item com o atalho desenhado à direita, como o MenuItem(label, shortcut)
