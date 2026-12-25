@@ -1404,6 +1404,11 @@ public:
     size_t inputTextSelectionStart() const;
     size_t inputTextSelectionEnd() const;
     void setInputTextSelection(size_t anchor, size_t cursor);
+    /// Keeps (true) or drops one code point typed or pasted into a text field.
+    using InputTextCharFilter = bool (*)(uint32_t codepoint, void* user);
+    /// @brief Filter of the next inputText or inputTextMultiline submitted, after
+    ///        its flags. In several lines the breaks and tabs are not filtered.
+    void setNextInputTextFilter(InputTextCharFilter filter, void* user = nullptr);
     // followTail keeps the view pinned to the last line as value grows (a
     // console/log), unless the user scrolled up to read back.
     // Of the InputTextFlags it takes ReadOnly (selecting and copying still work),
@@ -1411,11 +1416,6 @@ public:
     // and CaptureTab. EnterReturnsTrue and Password are ignored, and so is
     // CaptureUpDown: the arrows are always the field's. followTail comes first,
     // so pass it before the flags.
-    /// Keeps (true) or drops one code point typed or pasted into a text field.
-    using InputTextCharFilter = bool (*)(uint32_t codepoint, void* user);
-    /// @brief Filter of the next inputText or inputTextMultiline submitted, after
-    ///        its flags. In several lines the breaks and tabs are not filtered.
-    void setNextInputTextFilter(InputTextCharFilter filter, void* user = nullptr);
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
             bool followTail = false, unsigned flags = InputTextFlags::None);
     // Syntax-highlighted source editor: line buffer, (line, column) cursor
