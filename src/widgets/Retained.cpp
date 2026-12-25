@@ -3,6 +3,7 @@
 #include "stb/DejaVuSans_embedded.h"
 #include "stb_truetype.h"
 #include "FontColor.hpp"
+#include <atomic>
 
 namespace ig
 {
@@ -34,6 +35,25 @@ Context& current()
 {
     if (!gCurrentContext) gCurrentContext = CreateContext();
     return *gCurrentContext;
+}
+
+// The vertical metrics of a face, in its units: those of hhea, or the typographic ones of OS/2 when the font asks for them
+// (fsSelection bit 7), as the browsers take them (Skia: SkScalerContext_FreeType::generateFontMetrics).
+void verticalMetrics(const stbtt_fontinfo& info, int& ascent, int& descent, int& lineGap)
+{
+    stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
+    const unsigned char* const face = info.data + info.fontstart;
+    const auto two = [](const unsigned char* at) { return static_cast<unsigned>(at[0] << 8 | at[1]); };
+    for (unsigned index = 0, tables = two(face + 4); index < tables; ++index)
+    {
+        const unsigned char* const entry = face + 12 + index * 16;
+        if (entry[0] != 'O' || entry[1] != 'S' || entry[2] != '/' || entry[3] != '2')
+            continue;
+        const size_t offset = static_cast<size_t>(two(entry + 8)) << 16 | two(entry + 10), length = static_cast<size_t>(two(entry + 12)) << 16 | two(entry + 14);
+        if (length >= 74 && two(info.data + offset) != 0xFFFF && (two(info.data + offset + 62) & 0x80))
+            stbtt_GetFontVMetricsOS2(&info, &ascent, &descent, &lineGap);
+        return;
+    }
 }
 
 int saneSegments(int segments)
@@ -224,10 +244,29 @@ uint32_t decodeUtf8(const char*& text)
 // page again whenever it changed. A page that fills up is cleared and its
 // glyphs are baked again as they are needed (rare: it holds many sizes).
 
+namespace
+{
+uint64_t nextFaceSerial()
+{
+    static std::atomic<uint64_t> last{ 0 }; // (atlases are baked on threads of their own)
+    return ++last;
+}
+
+// The glyph of a code point, or the one Font::GlyphIndexBase names.
+int glyphOf(const stbtt_fontinfo& info, uint32_t codepoint)
+{
+    if (codepoint < Font::GlyphIndexBase) return stbtt_FindGlyphIndex(&info, static_cast<int>(codepoint));
+    const uint32_t glyph = codepoint - Font::GlyphIndexBase;
+    return glyph < static_cast<uint32_t>(info.numGlyphs) ? static_cast<int>(glyph) : 0;
+}
+} // namespace
+
 struct FontAtlas::Face
 {
     const unsigned char* data = nullptr;
     size_t size = 0;
+    int index = 0; // of a collection
+    uint64_t serial = nextFaceSerial();
     stbtt_fontinfo info = {};
     fontcolor::Tables tables;
     bool ok = false;
@@ -571,7 +610,7 @@ const Font* FontAtlas::fontAtHeight(int face, float pixelHeight)
     f->pixelScale_ = impl_->pixelScale;
     const float scale = stbtt_ScaleForPixelHeight(&fc.info, h);
     int ascent = 0, descent = 0, lineGap = 0;
-    stbtt_GetFontVMetrics(&fc.info, &ascent, &descent, &lineGap);
+    verticalMetrics(fc.info, ascent, descent, lineGap);
     f->lineHeight_ = static_cast<float>(ascent - descent + lineGap) * scale;
     f->ascender_ = static_cast<float>(ascent) * scale;
     impl_->sized.push_back(f);
@@ -630,8 +669,8 @@ bool FontAtlas::bakeGlyph(const Font& font, uint32_t codepoint, int quarter)
 {
     if (!impl_ || !impl_->enabled || font.face_ < 0) return false;
     const Face& own = *impl_->faces[static_cast<size_t>(font.face_)];
-    const int ownGlyph = stbtt_FindGlyphIndex(&own.info, static_cast<int>(codepoint));
-    if (ownGlyph == 0 && codepoint != '?')
+    const int ownGlyph = glyphOf(own.info, codepoint);
+    if (ownGlyph == 0 && codepoint != '?' && codepoint < Font::GlyphIndexBase)
     {
         if (bakeFallback(font, codepoint, quarter)) return true;
         // Not in any face: what was always drawn, a question mark.
@@ -780,8 +819,8 @@ bool FontAtlas::measureGlyph(const Font& font, uint32_t codepoint) const
 {
     if (!impl_ || font.face_ < 0 || font.face_ >= static_cast<int>(impl_->faces.size())) return false;
     const Face& fc = *impl_->faces[static_cast<size_t>(font.face_)];
-    const int glyph = fc.ok ? stbtt_FindGlyphIndex(&fc.info, static_cast<int>(codepoint)) : 0;
-    if (glyph == 0 && codepoint != '?') return false;
+    const int glyph = fc.ok ? glyphOf(fc.info, codepoint) : 0;
+    if (glyph == 0 && codepoint != '?' && codepoint < Font::GlyphIndexBase) return false;
     int advance = 0, bearing = 0;
     stbtt_GetGlyphHMetrics(&fc.info, glyph, &advance, &bearing);
     FontGlyph out;
@@ -812,8 +851,8 @@ const FontAtlas::Face* FontAtlas::faceOf(const Font& font, uint32_t codepoint, i
     if (!impl_ || font.face_ < 0 || font.face_ >= static_cast<int>(impl_->faces.size())) return nullptr;
     const Face* own = impl_->faces[static_cast<size_t>(font.face_)];
     if (!own->ok) return nullptr;
-    glyph = stbtt_FindGlyphIndex(&own->info, static_cast<int>(codepoint));
-    if (glyph != 0) return own;
+    glyph = glyphOf(own->info, codepoint);
+    if (glyph != 0 || codepoint >= Font::GlyphIndexBase) return own;
     if (impl_->enabled)
     {
         if (impl_->systemEmoji == 1) impl_->loadSystemEmoji();
@@ -853,6 +892,28 @@ bool Font::glyphOutline(uint32_t codepoint, float scale, ct::Vector<GlyphStep>& 
     }
     stbtt_FreeShape(&face->info, vertices);
     return true;
+}
+
+bool Font::underline(float& top, float& thickness) const
+{
+    int glyph = 0;
+    const FontAtlas::Face* face = atlas_ ? atlas_->faceOf(*this, 'x', glyph) : nullptr;
+    if (!face || face->tables.bitmapOnly) return false;
+    const unsigned char* const data = face->info.data;
+    const unsigned char* const directory = data + face->info.fontstart;
+    const auto two = [](const unsigned char* at) { return static_cast<unsigned>(at[0] << 8 | at[1]); };
+    for (unsigned index = 0, tables = two(directory + 4); index < tables; ++index)
+    {
+        const unsigned char* const entry = directory + 12 + index * 16;
+        if (memcmp(entry, "post", 4) != 0) continue;
+        const size_t offset = static_cast<size_t>(two(entry + 8)) << 16 | two(entry + 10), length = static_cast<size_t>(two(entry + 12)) << 16 | two(entry + 14);
+        if (length < 12) return false;
+        const float unit = stbtt_ScaleForMappingEmToPixels(&face->info, 1.0f);
+        top = -static_cast<float>(static_cast<int16_t>(two(data + offset + 8))) * unit;
+        thickness = static_cast<float>(static_cast<int16_t>(two(data + offset + 10))) * unit;
+        return true;
+    }
+    return false;
 }
 
 bool Font::glyphPicture(uint32_t codepoint, float scale, GlyphPicture& out) const
@@ -907,6 +968,25 @@ bool FontAtlas::fallbackHasGlyph(uint32_t codepoint) const
     for (const Face* fc: impl_->fallbacks)
         if (stbtt_FindGlyphIndex(&fc->info, static_cast<int>(codepoint)) != 0) return true;
     return false;
+}
+
+bool Font::faceFile(const unsigned char*& data, size_t& size, int& faceIndex, uint64_t& serial) const
+{
+    if (!atlas_ || !atlas_->impl_ || face_ < 0 || face_ >= static_cast<int>(atlas_->impl_->faces.size())) return false;
+    const FontAtlas::Face& face = *atlas_->impl_->faces[static_cast<size_t>(face_)];
+    if (!face.ok || !face.data) return false;
+    data = face.data;
+    size = face.size;
+    faceIndex = face.index;
+    serial = face.serial;
+    return true;
+}
+
+float Font::unitScale() const
+{
+    if (!atlas_ || !atlas_->impl_ || face_ < 0 || face_ >= static_cast<int>(atlas_->impl_->faces.size())) return 0.0f;
+    const FontAtlas::Face& face = *atlas_->impl_->faces[static_cast<size_t>(face_)];
+    return face.ok ? stbtt_ScaleForPixelHeight(&face.info, pixelHeight_) : 0.0f;
 }
 
 bool Font::hasGlyph(uint32_t codepoint) const
@@ -1120,6 +1200,7 @@ bool FontAtlas::build()
         Face* face = new Face;
         face->data = fp.data;
         face->size = fp.dataSize > 0 ? static_cast<size_t>(fp.dataSize) : 0;
+        face->index = fp.faceIndex;
         impl_->faces.push_back(face);
         stbtt_fontinfo& info = face->info;
         const int offset = stbtt_GetFontOffsetForIndex(fp.data, fp.faceIndex);
@@ -1129,7 +1210,7 @@ bool FontAtlas::build()
 
         float scale = stbtt_ScaleForPixelHeight(&info, fp.pixelHeight);
         int ascent = 0, descent = 0, lineGap = 0;
-        stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
+        verticalMetrics(info, ascent, descent, lineGap);
         fnt.lineHeight_ = static_cast<float>(ascent - descent + lineGap) * scale;
         fnt.ascender_ = static_cast<float>(ascent) * scale;
 

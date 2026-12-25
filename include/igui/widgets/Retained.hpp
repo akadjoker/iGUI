@@ -520,6 +520,9 @@ public:
     /// times `scale`: for a canvas, which draws text as any other shape. False (and `out` empty) for a glyph that is a picture or a font
     /// made by hand; a space gives true and no steps.
     bool glyphOutline(uint32_t codepoint, float scale, ct::Vector<GlyphStep>& out) const;
+    /// The underline of the font's own face (its post table), as parts of the em: how far its top is below the baseline and how thick it is.
+    /// False: the face has none.
+    bool underline(float& top, float& thickness) const;
     /// The picture of a glyph that is one, at pixelHeight() times `scale`. False: it is an outline.
     bool glyphPicture(uint32_t codepoint, float scale, GlyphPicture& out) const;
     /// True for a font made by atHeight(): its glyphs come from the dynamic page, and it is kerned.
@@ -527,6 +530,15 @@ public:
     {
         return dynamic_;
     }
+    /// A "code point" from here on is a glyph of the font's own face by its index (GlyphIndexBase + index; the last code point is before it
+    /// and a face has at most 65535 glyphs): findGlyph, findGlyphAt, glyphBox, glyphOutline, glyphPicture and, encoded in four bytes of
+    /// UTF-8, DrawList::addText take it. It is how a text shaper (HarfBuzz) that gives glyphs and not letters has them drawn.
+    static constexpr uint32_t GlyphIndexBase = 0x110000;
+    /// The file of the font's face, for a shaper to read its tables: good as long as the face. `serial` is of this face only (two sizes
+    /// of a face have the same), never used again for another. False for a font made by hand.
+    bool faceFile(const unsigned char*& data, size_t& size, int& faceIndex, uint64_t& serial) const;
+    /// Pixels at pixelHeight() of one unit of the face (what its tables, and a shaper's positions, are in).
+    float unitScale() const;
     /// FontAtlas::dynamicGeneration() of the atlas this font belongs to (0 for a font made by hand).
     uint32_t atlasGeneration() const;
 

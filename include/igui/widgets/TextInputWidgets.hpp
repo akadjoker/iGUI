@@ -68,6 +68,16 @@ public:
 
     /// @brief Select all text.
     void selectAll();
+    /// @brief Select from one character to another; the cursor goes to @p to.
+    void setSelection(int from, int to)
+    {
+        setCursorPos(from);
+        const int start = cursor_;
+        setCursorPos(to);
+        selStart_ = start;
+        selEnd_ = cursor_;
+        markDirty();
+    }
     /// @brief Clear the text selection.
     void clearSelection();
     /// @brief Check if any text is selected.

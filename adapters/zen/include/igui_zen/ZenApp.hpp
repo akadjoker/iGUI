@@ -272,6 +272,9 @@ public:
     Window *openWindow(const WindowDesc &desc);
     // Closes at the end of the frame; the main window ends run().
     void closeWindow(Window *w);
+    // Closes a window other than the main one at once: for the nested loop of a modal, between two pump(true). After closeWindow() the
+    // next pump() would give the parent, whose handler is on the stack, a frame.
+    void closeNow(Window *w);
     // Applies the parts of a placement a live window can change: position,
     // mode, always-on-top, state, opacity, scale.
     void applyPlacement(Window *w, const Placement &p);
@@ -324,6 +327,7 @@ private:
     void framePixels();
     void destroyWindow(Window *w);
     bool blockedByModal(const Window *w) const;
+    void reapWindows(); // destroys the windows that are closing
     ig::retained::TextureHandle createTexture(int w, int h, const unsigned char *rgba);
     void destroyTexture(ig::retained::TextureHandle t);
     bool updateTexture(ig::retained::TextureHandle t, const unsigned char *rgba, int w, int h);

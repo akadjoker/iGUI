@@ -6883,8 +6883,14 @@ static stbi_uc *stbi__gif_load_next(stbi__context *s, stbi__gif *g, int *comp, i
                g->color_table = (stbi_uc *) g->lpal;
             } else if (g->flags & 0x80) {
                g->color_table = (stbi_uc *) g->pal;
-            } else
-               return stbi__errpuc("missing color table", "Corrupt GIF");
+            } else {
+               // iGUI: a frame without any colour table is a picture all the same (black where it is not transparent), as in the browsers:
+               // the 1x1 placeholders of web pages are often written so
+               int entry;
+               for (entry = 0; entry < 256; ++entry)
+                  g->pal[entry][3] = (g->eflags & 0x01) && entry == g->transparent ? 0 : 255;
+               g->color_table = (stbi_uc *) g->pal;
+            }
 
             o = stbi__process_gif_raster(s, g);
             if (!o) return NULL;

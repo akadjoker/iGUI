@@ -181,6 +181,8 @@ int sdlKey(int key)
             return rt::Key::KPPeriod;
         case KEY_KP_SUBTRACT:
             return rt::Key::KPMinus;
+        case KEY_KP_ADD:
+            return rt::Key::KPMinus + 1;
         default:
             return 0;
     }
@@ -535,6 +537,32 @@ void App::closeWindow(Window *w)
         w->closing = true;
 }
 
+void App::closeNow(Window *w)
+{
+    if (!w || w == main_ || !isOpen(w))
+        return;
+    w->closing = true;
+    reapWindows();
+}
+
+void App::reapWindows()
+{
+    for (size_t i = windows_.size(); i-- > 1;)
+    {
+        Window *w = windows_[i];
+        if (!w->closing)
+            continue;
+        // Children of a closing window close with it.
+        for (Window *x : windows_)
+            if (x->parent == w)
+                x->closing = true;
+        destroyWindow(w);
+        windows_.erase(windows_.begin() + static_cast<ptrdiff_t>(i));
+    }
+    if (!current_)
+        makeCurrent(main_);
+}
+
 bool App::isOpen(const Window *w) const
 {
     for (const Window *x : windows_)
@@ -701,7 +729,10 @@ bool App::pump(bool skipBlocked)
     }
     // Nothing was painted: the window is idle. Wait for an event of any window, for a wake from another thread, or for the time the
     // widgets asked a frame for; what the wait took is handed to every window's next frame (IO::idleSeconds: it is not animation time).
-    if (!painted && windows_.size() > 0)
+    bool closes = false; // (a window that goes now: the loop does not sleep on it)
+    for (const Window *w : windows_)
+        closes = closes || (w != main_ && w->closing);
+    if (!painted && !closes && windows_.size() > 0)
     {
         if (showStats_ && (sleepMs < 0 || sleepMs > 1000)) sleepMs = 1000; // the title with the frame rate is written once a second
         if (maxIdleMs_ >= 0 && (sleepMs < 0 || sleepMs > maxIdleMs_)) sleepMs = maxIdleMs_;
@@ -715,20 +746,7 @@ bool App::pump(bool skipBlocked)
                     w->idleSlept += slept;
         }
     }
-    for (size_t i = windows_.size(); i-- > 1;)
-    {
-        Window *w = windows_[i];
-        if (!w->closing)
-            continue;
-        // Children of a closing window close with it.
-        for (Window *x : windows_)
-            if (x->parent == w)
-                x->closing = true;
-        destroyWindow(w);
-        windows_.erase(windows_.begin() + static_cast<ptrdiff_t>(i));
-    }
-    if (!current_)
-        makeCurrent(main_);
+    reapWindows();
     updateStats();
     return !main_->closeRequested();
 }
