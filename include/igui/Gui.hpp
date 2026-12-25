@@ -1548,8 +1548,12 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
-    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar and PickerHueWheel.
-    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u);
+    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar, PickerHueWheel,
+    // OptionsMenu, NoAlphaBar and, given in the call, DisplayRgb/Hsv/Hex: one row of
+    // fields for each, below the picker. With a reference it draws the current colour
+    // beside the original one, and a click on the original restores it.
+    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u,
+            const Color* reference = nullptr);
     // A colour swatch with the label next to it, for a widget that opens the
     // picker (colorEdit) somewhere else. Returns true when the swatch is clicked.
     bool colorButton(StringView label, const Color& value, const Rect& bounds);
@@ -2153,7 +2157,7 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f,
-            unsigned flags = 0u);
+            unsigned flags = 0u, const Color* reference = nullptr);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
     struct ColorEditFlags
     {
@@ -2183,7 +2187,16 @@ public:
             Uint8 = 1u << 10,
             /// The picker's hue: a bar beside the square (default) or a wheel around a triangle.
             PickerHueBar = 1u << 11,
-            PickerHueWheel = 1u << 12
+            PickerHueWheel = 1u << 12,
+            /// A right click opens a menu: what the fields show and copying the colour; on
+            /// the picker, the hue bar or wheel. The choice goes to setColorEditOptions
+            /// and groups the call fixes are not offered.
+            OptionsMenu = 1u << 13,
+            /// The float channels given to colorEdit3/4 are hue, saturation and value.
+            /// The Color overloads ignore it.
+            InputHsv = 1u << 14,
+            /// The picker shows no opacity bar.
+            NoAlphaBar = 1u << 15
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
@@ -4344,7 +4357,10 @@ private:
             unsigned flags = 0u, String::size_type* anchor = nullptr);
     // Offset of the caret position nearest to x (from the start of the line).
     bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags,
-            bool bytes);
+            bool bytes, bool hsvStored = false);
+    bool colorRgbFields(float* channels, int count, bool real, bool hdr, float cell);
+    void colorOptionsMenu(WidgetId id, const Rect& target, unsigned callFlags, unsigned flags,
+            const float* channels, int count, float strength, bool picker);
     bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
     String::size_type textOffsetAt(const String& value, String::size_type begin,
             String::size_type end, float x, bool password) const;

@@ -167,6 +167,7 @@ if(IGUI_BUILD_TESTS)
         igui_input_gaps_tests
         igui_combo_colour_gaps_tests
         igui_window_input_gaps_tests
+        igui_colour_tools_gaps_tests
         igui_table_gaps_tests
         igui_table_options_tests
         igui_menu_levels_tests
@@ -273,6 +274,10 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_window_input_gaps_tests tests/test_window_input_gaps.cpp)
         target_link_libraries(igui_window_input_gaps_tests PRIVATE igui)
         add_test(NAME igui_window_input_gaps COMMAND igui_window_input_gaps_tests)
+        add_executable(igui_colour_tools_gaps_tests tests/test_colour_tools_gaps.cpp)
+        target_link_libraries(igui_colour_tools_gaps_tests PRIVATE igui)
+        target_link_options(igui_colour_tools_gaps_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_colour_tools_gaps COMMAND igui_colour_tools_gaps_tests)
         add_executable(igui_context_menus_tests tests/test_context_menus.cpp)
         target_link_libraries(igui_context_menus_tests PRIVATE igui)
         add_test(NAME igui_context_menus COMMAND igui_context_menus_tests)

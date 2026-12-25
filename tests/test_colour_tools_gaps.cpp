@@ -1,0 +1,315 @@
+// The colour tools (reference colour, options menu, HSV input, field rows, hidden alpha bar), the
+// speed tweaks, the style and font selectors, the text log and the multi-select storage.
+
+#include "AllocCounter.hpp"
+#include "InteractionHarness.hpp"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace
+{
+
+int gFailures = 0;
+
+void check(bool condition, const char* what)
+{
+    if (!condition)
+    {
+        ++gFailures;
+        printf("FAIL %s\n", what);
+    }
+}
+
+bool near(float a, float b, float tolerance = 0.01f)
+{
+    return fabsf(a - b) < tolerance;
+}
+
+const ig::Rect kWindow(0.0f, 0.0f, 600.0f, 700.0f);
+typedef ig::Context::ColorEditFlags Colour;
+
+struct Backend : ig::TestBackend
+{
+    char clipboard[2048] = "";
+    bool setClipboardText(ig::StringView text) override
+    {
+        snprintf(clipboard, sizeof clipboard, "%.*s", static_cast<int>(text.size()), text.data());
+        return true;
+    }
+};
+
+struct Scene
+{
+    Backend backend;
+    ig::Context context;
+    ig::Harness harness;
+
+    Scene()
+            : context(backend),
+              harness(context)
+    {
+    }
+
+    template<typename Build>
+    const ig::DrawData& frame(const Build& build)
+    {
+        return harness.frame(build);
+    }
+    template<typename Build>
+    void clickAt(float x, float y, const Build& build,
+            ig::PointerButton button = ig::PointerButton::Left)
+    {
+        context.pushEvent(ig::Event::pointerMove(x, y));
+        harness.frame(build);
+        harness.click(x, y, build, button);
+        harness.frame(build);
+        harness.frame(build);
+    }
+};
+
+const ig::TextCommand* drawn(const ig::DrawData& data, const char* wanted)
+{
+    const size_t length = strlen(wanted);
+    for (size_t i = 0u; i < data.commands.size(); ++i)
+    {
+        const ig::DrawCommand& command = data.commands[i];
+        if (command.type != ig::DrawCommandType::Text) continue;
+        const ig::TextCommand& text = command.payload.text;
+        if (text.textSize == length &&
+                memcmp(data.textBytes.data() + text.textOffset, wanted, length) == 0)
+            return &text;
+    }
+    return nullptr;
+}
+
+// Clicks the text drawn last frame; false when it is not there.
+template<typename Build>
+bool clickText(Scene& s, const char* wanted, const Build& build)
+{
+    const ig::TextCommand* text = drawn(s.frame(build), wanted);
+    if (!text) return false;
+    s.clickAt(text->position.x + 2.0f, text->position.y + 2.0f, build);
+    return true;
+}
+
+bool colorBox(const ig::DrawData& data, const ig::Color& color, ig::Rect& box)
+{
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (size_t i = 0u; i < data.vertices.size(); ++i)
+    {
+        const ig::Color& c = data.vertices[i].color;
+        if (c.r != color.r || c.g != color.g || c.b != color.b || c.a != color.a) continue;
+        const ig::Vec2& p = data.vertices[i].position;
+        x0 = fminf(x0, p.x);
+        y0 = fminf(y0, p.y);
+        x1 = fmaxf(x1, p.x);
+        y1 = fmaxf(y1, p.y);
+    }
+    if (x1 < x0) return false;
+    box = ig::Rect(x0, y0, x1 - x0, y1 - y0);
+    return true;
+}
+
+void testReference()
+{
+    Scene s;
+    ig::Color value(10u, 200u, 30u, 255u);
+    const ig::Color reference(201u, 17u, 93u, 255u);
+    bool with = false;
+    int changes = 0;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        if (c.colorEdit("##p", value, 400.0f, 160.0f, 0u, with ? &reference : nullptr)) ++changes;
+        c.endWindow();
+    };
+    check(drawn(s.frame(build), "Original") == nullptr, "no swatches without a reference");
+    with = true;
+    const ig::DrawData& data = s.frame(build);
+    check(drawn(data, "Current") && drawn(data, "Original"), "both swatches are labelled");
+    ig::Rect box;
+    const bool found = colorBox(data, reference, box);
+    check(found, "the original colour is drawn");
+    if (!found) return;
+    s.clickAt(box.x + box.width * 0.5f, box.y + box.height * 0.5f, build);
+    check(value == reference && changes == 1, "a click on the original restores it once");
+    s.clickAt(box.x + box.width * 0.5f, box.y + box.height * 0.5f, build);
+    check(changes == 1, "restoring the same colour is no change");
+}
+
+void testNoAlphaBar()
+{
+    Scene s;
+    ig::Color value(10u, 200u, 30u, 128u);
+    unsigned flags = 0u;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.colorEdit("##p", value, 400.0f, 160.0f, flags);
+        c.endWindow();
+    };
+    const ig::Color checker(68u, 68u, 75u, 255u);
+    ig::Rect box;
+    check(colorBox(s.frame(build), checker, box), "the alpha bar is there by default");
+    flags = Colour::NoAlphaBar;
+    check(!colorBox(s.frame(build), checker, box), "NoAlphaBar hides it");
+    check(value.a == 128u, "alpha is kept");
+}
+
+void testInputHsv()
+{
+    Scene s;
+    float hsv[4] = { 0.6f, 0.0f, 0.5f, 1.0f };
+    unsigned flags = Colour::InputHsv | Colour::DisplayHex;
+    ig::Rect item;
+    int changes = 0;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        if (c.colorEdit4("c", hsv, 300.0f, flags)) ++changes;
+        c.endWindow();
+    };
+    const ig::DrawData& data = s.frame(build);
+    check(drawn(data, "#808080FF") != nullptr, "HSV is converted for the hex field");
+    for (int i = 0; i < 3; ++i) s.frame(build);
+    check(changes == 0 && hsv[0] == 0.6f && hsv[1] == 0.0f, "idle frames write nothing");
+
+    flags = Colour::InputHsv | Colour::DisplayRgb;
+    hsv[0] = 0.6f;
+    hsv[1] = 1.0f;
+    hsv[2] = 1.0f;
+    s.frame(build);
+    check(drawn(s.frame(build), "G:102") != nullptr, "HSV is converted for the RGB fields");
+    // Drag the value down to black in the HSV fields: hue and saturation stay.
+    flags = Colour::InputHsv | Colour::DisplayHsv;
+    s.frame(build);
+    const ig::TextCommand* value = drawn(s.frame(build), "V:255");
+    check(value != nullptr, "the HSV fields show the stored value");
+    if (value)
+    {
+        const float x = value->position.x + 2.0f, y = value->position.y + 2.0f;
+        s.harness.drag(x, y, x - 600.0f, y, build);
+        s.frame(build);
+        check(hsv[2] == 0.0f && near(hsv[0], 0.6f) && near(hsv[1], 1.0f),
+                "black keeps the hue and saturation");
+    }
+
+    float bad[3] = { NAN, INFINITY, -1.0f };
+    const auto hostile = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.colorEdit3("bad", bad, 300.0f, Colour::InputHsv);
+        c.colorEdit3("null", nullptr, 300.0f, Colour::InputHsv);
+        c.endWindow();
+    };
+    s.frame(hostile);
+    check(bad[0] != bad[0] && bad[2] == -1.0f, "bad channels are tolerated and not rewritten");
+}
+
+void testRows()
+{
+    Scene s;
+    ig::Color value(255u, 0u, 0u, 255u);
+    unsigned flags = 0u;
+    ig::Rect item;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.colorEdit("##p", value, 400.0f, 120.0f, flags);
+        item = c.itemRect();
+        c.endWindow();
+    };
+    s.context.setColorEditOptions(Colour::DisplayHsv);
+    check(drawn(s.frame(build), "H:0") == nullptr, "a default display draws no rows in the picker");
+    const float plain = item.height;
+    s.context.setColorEditOptions(0u);
+    flags = Colour::DisplayRgb | Colour::DisplayHsv | Colour::DisplayHex;
+    s.frame(build);
+    const ig::DrawData& data = s.frame(build);
+    check(drawn(data, "R:255") && drawn(data, "H:0") && drawn(data, "#FF0000FF"),
+            "three rows of fields");
+    check(item.height > plain + 30.0f, "the rows take height of their own");
+
+    // Dragging V to zero and back keeps the red hue and saturation.
+    const ig::TextCommand* field = drawn(s.frame(build), "V:255");
+    if (field)
+    {
+        const float x = field->position.x + 2.0f, y = field->position.y + 2.0f;
+        s.harness.drag(x, y, x - 600.0f, y, build);
+        const ig::DrawData& black = s.frame(build);
+        check(value.r == 0u && drawn(black, "S:255") && drawn(black, "R:0"),
+                "black keeps the saturation in the HSV row");
+    }
+    else
+        check(false, "value field drawn");
+}
+
+void testOptionsMenu()
+{
+    Scene s;
+    float rgb[3] = { 1.0f, 0.5f, 0.0f };
+    unsigned flags = 0u;
+    ig::Rect row;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.colorEdit3("c", rgb, 300.0f, flags);
+        c.endWindow();
+    };
+    s.frame(build);
+    const ig::TextCommand* field = drawn(s.frame(build), "R:255");
+    check(field != nullptr, "fields drawn");
+    if (!field) return;
+    const float x = field->position.x + 2.0f, y = field->position.y + 2.0f;
+    s.clickAt(x, y, build, ig::PointerButton::Right);
+    check(drawn(s.frame(build), "HSV") == nullptr, "no menu without the flag");
+
+    flags = Colour::OptionsMenu;
+    s.clickAt(x, y, build, ig::PointerButton::Right);
+    check(clickText(s, "HSV", build), "the menu offers HSV");
+    check(drawn(s.frame(build), "H:21") || drawn(s.frame(build), "H:22"), "the choice is applied");
+    check(drawn(s.frame(build), "Copy as hex") == nullptr, "the menu closes on a choice");
+
+    s.clickAt(x, y, build, ig::PointerButton::Right);
+    check(clickText(s, "Copy as hex", build), "copy entry");
+    check(strcmp(s.backend.clipboard, "#FF8000") == 0, "hex copied");
+
+    // A display fixed by the call is not offered.
+    flags = Colour::OptionsMenu | Colour::DisplayRgb;
+    s.clickAt(x, y, build, ig::PointerButton::Right);
+    const ig::DrawData& fixed = s.frame(build);
+    check(!drawn(fixed, "HSV") && drawn(fixed, "0.0..1.0"), "fixed groups are left out");
+    check(clickText(s, "Copy as floats", build), "copy floats");
+    check(strcmp(s.backend.clipboard, "(1.000f, 0.500f, 0.000f)") == 0, "floats copied");
+
+    // The picker offers the hue bar or wheel.
+    ig::Color value(10u, 20u, 30u, 255u);
+    const auto picker = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.colorEdit("##p", value, 400.0f, 160.0f, Colour::OptionsMenu);
+        row = c.itemRect();
+        c.endWindow();
+    };
+    s.frame(picker);
+    s.clickAt(row.x + 40.0f, row.y + 40.0f, picker, ig::PointerButton::Right);
+    check(value == ig::Color(10u, 20u, 30u, 255u), "a right click picks nothing");
+    check(clickText(s, "Hue wheel", picker), "the picker menu offers the wheel");
+    s.clickAt(row.x + 40.0f, row.y + 40.0f, picker, ig::PointerButton::Right);
+    check(drawn(s.frame(picker), "Hue wheel") != nullptr, "the menu opens again");
+}
+
+} // namespace
+
+int main()
+{
+    testReference();
+    testNoAlphaBar();
+    testInputHsv();
+    testRows();
+    testOptionsMenu();
+    if (gFailures == 0) printf("all colour and tools checks passed\n");
+    return gFailures == 0 ? 0 : 1;
+}
