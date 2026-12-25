@@ -67,7 +67,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `CheckboxFlags` (bitfield int/unsigned) | `checkboxFlags` | existe (`unsigned`; o desenho e o clique são os do `checkbox`) |
 | `RadioButton` | `radioButton` | existe |
 | `ImageButton` / `SmallImageButton` | `imageButton` / `smallImageButton` | existe |
-| `Selectable` com flags | `selectable(label, selected, SelectableFlags, width)` + `isItemDoubleClicked()` | parcial: `SpanColumns` (dentro de uma tabela) e `AllowOverlap` existem, o desativado vem do `beginDisabled`; falta o alinhamento do texto (é sempre à esquerda) |
+| `Selectable` com flags | `selectable(label, selected, SelectableFlags, width)` + `isItemDoubleClicked()` | existe: `SpanColumns` (dentro de uma tabela) e `AllowOverlap`, o desativado vem do `beginDisabled` e o alinhamento horizontal do texto é o `Theme::selectableTextAlign` (0 à esquerda, 1 à direita; um texto que não cabe fica à esquerda), também com `pushStyleVar`; não há alinhamento vertical |
 
 ## Sliders, drags e inputs numéricos
 
@@ -82,7 +82,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `DragInt2/3/4` | `dragInt2/3/4` | existe |
 | `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O `inputScalar` tem botões de passo (`step`, e `fastStep` com o Control), que repetem enquanto se carrega |
 | `DragFloatRange2` / `DragIntRange2` | `dragFloatRange2` / `dragIntRange2` | existe: duas caixas (mínimo e máximo) com o rótulo no fim, cada uma limitada pela outra e pelo tecto/fundo da gama |
-| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange` | parcial: existem estes quatro (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). Faltam o `ClampZeroRange` e o `NoRoundToFormat`/`NoSpeedTweak` (não há arredondamento ao formato nem escalas de teclado); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes não recebem flags nem formato |
+| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange` | parcial: existem estes quatro (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). Faltam o `ClampZeroRange` e o `NoRoundToFormat`/`NoSpeedTweak` (não há arredondamento ao formato nem escalas de teclado); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
 | `ImGuiSliderFlags_ClampOnInput` / `AlwaysClamp` (o Ctrl+clique pode sair do intervalo) | `AllowOutOfRange` | existe, com outro nome: no ImGui é o comportamento por omissão e o flag é o que limita |
 | `InputFloat` / `InputFloat2/3/4` | `inputFloat` / `inputFloat2/3/4` | existe |
 | `InputInt` | `inputInt` | existe |
@@ -101,7 +101,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `InputTextWithHint` | `inputTextWithHint` (a dica sai na cor do texto desativado enquanto o campo está vazio) | existe |
 | `CallbackCompletion`, `CallbackHistory` | `InputTextFlags::CaptureTab`/`CaptureUpDown` + `isKeyPressed` + `setInputTextSelection` | existe, sem callback: o campo fica com a tecla, o chamador muda o texto e põe o cursor |
 | `CallbackCharFilter`, `CallbackResize` | os `Chars*` / — | parcial: só os filtros dos flags; o texto é um `String`, que cresce sozinho |
-| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`) | parcial: existem estes doze. Faltam o `NoUndoRedo` e o `ParseEmptyRefVal`/`DisplayEmptyRefVal`; o `inputTextMultiline` não recebe flags (só `followTail`) |
+| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`) | parcial: existem estes doze. Faltam o `NoUndoRedo` e o `ParseEmptyRefVal`/`DisplayEmptyRefVal`; o `inputTextMultiline` recebe o `ReadOnly`, os `Chars*`, o `AllowTabInput`, o `AutoSelectAll` e o `CaptureTab`, e ignora o `EnterReturnsTrue`, o `Password` e o `CaptureUpDown` |
 | Seleção dentro do `InputText` (rato, Shift+setas, Ctrl+setas, duplo clique, Ctrl+A/C/X/V, desfazer) | `inputText`/`inputTextMultiline` | existe |
 
 ## Combos, listas e seleção
@@ -213,7 +213,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Um menu com widgets lá dentro (o "Options" do menu de ficheiros do demo: um child a rolar, um slider, um input e um combo dentro do menu) | `beginMenu`/`beginSubMenu` | existe: o corpo de um menu aberto é um contentor de layout (o cursor, a largura e o clip são os do popup), por isso um slider, um child ou um combo lá dentro ficam no menu e o item seguinte cai por baixo deles. Como no ImGui, o id do menu entra na pilha de ids (o mesmo rótulo em dois menus são widgets diferentes) |
 | `MenuItem` com atalho (`"Open", "Ctrl+O"`) e checkbox/selected | `menuItem(label, shortcut, enabled, selected)` / `menuCheckbox` | existe: o atalho é desenhado à direita, em baixo-relevo, e conta para a largura do popup; quem o trata é a aplicação (é texto) |
 | `MenuItem` com enabled/disabled | `menuItem(label, enabled)` | existe |
-| `BeginPopupMenu`/`ImGuiPopupFlags`, `BeginMenu` com `enabled` | `beginMenu`, `beginSubMenu(label, enabled)`, `menuItem(label, enabled)`, `openPopup(id, PopupFlags)` | parcial: o `beginMenu` não tem `enabled` e os `PopupFlags` não escolhem o botão do rato |
+| `BeginPopupMenu`/`ImGuiPopupFlags`, `BeginMenu` com `enabled` | `beginMenu(label, enabled)`, `beginSubMenu(label, enabled)`, `menuItem(label, enabled)`, `openPopup(id, PopupFlags)` | parcial: os `PopupFlags` não escolhem o botão do rato |
 
 ## Drag & drop
 
@@ -334,7 +334,7 @@ resolvem o mesmo problema, mas não como exemplos prontos:
 | Console | `inputTextMultiline` (`followTail`) + `inputText` com `CaptureTab`/`CaptureUpDown`; widget de consola no modo retido | parcial: no modo imediato compõe-se, o widget pronto é do modo retido |
 | Custom rendering | `draw*` do Context, `windowDrawList`/`foregroundDrawList` | existe |
 | Documents | `beginTabBar` (documento por guardar, fecho) + `beginDockSpace`/`beginDockPanel` | existe: os widgets, não o exemplo |
-| Log | `inputTextMultiline(followTail)`, `beginChild` | parcial: não há filtro de linhas (`ImGuiTextFilter`) |
+| Log | `inputTextMultiline(followTail)`, `beginChild`, `TextFilter` + `inputTextFilter` | existe: o filtro diz linha a linha o que passa (termos separados por vírgulas, `-termo` exclui, sem distinguir maiúsculas em ASCII) e quem desenha as linhas é a aplicação |
 | Property editor | `beginPropertyRow`, `tableTreeCell` | existe |
 | Simple layout | `beginChild` + `sameLine` + `splitter` | existe |
 | Simple overlay | `beginWindow` com `WindowOptions` (`titleBar`, `inputs`, `pivot`, `backgroundAlpha`, `autoResize`) | existe |
