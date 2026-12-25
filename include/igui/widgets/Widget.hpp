@@ -20,6 +20,7 @@ namespace retained
 
 class Menu;
 class Action;
+struct WidgetFields; // what WidgetSerializer reads and writes of each class
 
 /// How many times something that is drawn changed (Widget::markDirty, and what a widget does that asks for a layout), counted for
 /// the whole library: WidgetApp::needsFrame compares it with the count at the last frame it painted, which is how a frame knows
@@ -577,6 +578,7 @@ struct DragPayload
 class Widget
 {
     friend class WidgetApp; // manages hover state
+    friend struct WidgetFields;
     friend class UIApp;
 
 public:
@@ -1244,6 +1246,7 @@ protected:
 
 #define IG_WIDGET_CLASS(m_class, m_inherits)                                                       \
 public:                                                                                            \
+    friend struct ::ig::retained::WidgetFields;                                                    \
     using SelfType = m_class;                                                                      \
     using SuperType = m_inherits;                                                                  \
     static void* classPtrStatic()                                                                  \

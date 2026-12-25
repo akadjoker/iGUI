@@ -541,12 +541,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_compile_features(igui_retained_newwidgets_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_retained_newwidgets_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_newwidgets COMMAND igui_retained_newwidgets_tests)
-        # Every widget through the same checks: sizes, painting inside its rectangle, hover, drags cut short, disabled, random events.
+        # Every widget through the same checks: sizes, painting inside its rectangle, hover, drags cut short, disabled, random events, saved and loaded.
         add_executable(igui_retained_every_widget_tests tests/test_retained_every_widget.cpp)
         target_compile_features(igui_retained_every_widget_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_retained_every_widget_tests PRIVATE igui_widgets)
-        foreach(part RANGE 0 3)
-            add_test(NAME igui_retained_every_widget_${part} COMMAND igui_retained_every_widget_tests --part=${part}/4)
+        foreach(part RANGE 0 7)
+            add_test(NAME igui_retained_every_widget_${part} COMMAND igui_retained_every_widget_tests --part=${part}/8)
             set_tests_properties(igui_retained_every_widget_${part} PROPERTIES TIMEOUT 1500)
         endforeach()
         # Where widgets put their text: a long text stays in its own rectangle and does not run over the

@@ -6946,7 +6946,7 @@ static void test_serializer_round_trips_every_listed_type()
         assert(WidgetSerializer::typeName(root->children()[i]) == expected[i]);
         assert(String(saved["children"][i]["type"].str()) == expected[i]);
     }
-    assert(WidgetSerializer::typeName(root->children()[listed]) == "Widget");
+    assert(WidgetSerializer::typeName(root->children()[listed]) == "ImageButton");
     assert(WidgetSerializer::typeName(root->children()[listed + 1]) == "TabLayout");
     assert(WidgetSerializer::typeName(root->children()[listed + 2]) == "AnchorLayout");
     assert(WidgetSerializer::typeName(nullptr) == "Widget");
