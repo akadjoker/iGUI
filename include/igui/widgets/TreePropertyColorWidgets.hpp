@@ -519,7 +519,9 @@ public:
             const String& desc = "");
     /// @brief Add a visual separator row.
     int addSeparator();
-    /// @brief Add a min/max range slider property.
+    /// @brief Add a min/max range slider property. On the selected row Left and Right move one end of it, by the row's
+    ///        setDragStep value or else 1/100 of the range (Shift: ten times more): the end last taken with the mouse,
+    ///        or the lower one; with Ctrl the other end. A press that changes it calls onChange and propertyChanged.
     int addRange(const String& name, float lo, float hi, float minVal, float maxVal,
             ct::Function<void(float, float)> onChange = nullptr, const String& desc = "");
 
@@ -756,6 +758,8 @@ private:
     ct::Vector<ct::Vector<PropRow>> retired_; // rows taken out, kept until the next paint: the callback of one may be running
 
     void spinStep(int row, int dir);
+    void nudgeRange(int row, int dir, bool coarse, bool other);
+    int rangeHandle_ = 0; // the end of the selected range row the keys move: 0 lower, 1 upper
     void startEdit(int row);
     void activateRow(int idx);
     void editNextComponent(int dir);

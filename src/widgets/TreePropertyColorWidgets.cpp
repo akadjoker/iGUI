@@ -2353,6 +2353,28 @@ void PropertyGrid::spinStep(int row, int dir)
     propertyChanged.emit(row); // (last)
 }
 
+// One step of one end of a range from the keys: the end last taken with the mouse (the lower one for a row reached by the
+// keys), or the other one.
+void PropertyGrid::nudgeRange(int row, int dir, bool coarse, bool other)
+{
+    scrollToRow(row);
+    auto& r = rows_[row];
+    auto& d = std::get<PropRange>(r.data);
+    const float step = (r.dragStep > 0.0f ? r.dragStep : (d.max - d.min) / 100.0f) * (coarse ? 10.0f : 1.0f);
+    const bool upper = (rangeHandle_ == 1) != other;
+    float& value = upper ? d.hi : d.lo;
+    const float next = clamp(value + static_cast<float>(dir) * step, upper ? d.lo : d.min, upper ? d.max : d.hi);
+    if (!(fabsf(next) <= 3.402823e38f) || next == value) return; // (NaN and infinities too)
+    value = next;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
+    if (d.onChange) d.onChange(d.lo, d.hi);
+    if (left(this, seen, generation)) return; // (the row's callback took the grid out of the tree or the row out of the grid)
+    propertyChanged.emit(row); // (last)
+}
+
 void PropertyGrid::startEdit(int row)
 {
     if (row < 0 || row >= (int) rows_.size()) return;
@@ -2990,6 +3012,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             if (left(this, seen, generation)) return;
         }
         selectedRow_ = idx;
+        rangeHandle_ = 0;
         markDirty();
     }
 
@@ -3063,6 +3086,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             activeRow_ = idx;
             dragStartX_ = e.x;
             dragComponent_ = handle;
+            rangeHandle_ = handle;
             float ratio = clamp((e.x - valTextX) / valW, 0.f, 1.f), newVal = d.min + ratio * range;
             if (handle == 0) d.lo = clamp(newVal, d.min, d.hi);
             else
@@ -3328,6 +3352,7 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
             while (from >= 0 && from < count && rows_[vis[from]].type == PropType::Separator) from += dir;
             if (from < 0 || from >= count || from == at) return;
             selectedRow_ = vis[from];
+            rangeHandle_ = 0;
             scrollToRow(selectedRow_);
         };
         const int page = max2(1, static_cast<int>(gridHeight() / rowHeight_) - 1);
@@ -3354,6 +3379,14 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 break;
             case ig::retained::Key::Left:
             case ig::retained::Key::Right:
+                if (at >= 0 && rows_[selectedRow_].type == PropType::Range)
+                {
+                    if (e.alt) break;
+                    e.consumed = true;
+                    if (!draggingSlider_) // (the pointer has it)
+                        nudgeRange(selectedRow_, e.key == ig::retained::Key::Right ? 1 : -1, e.shift, e.ctrl); // (last)
+                    break;
+                }
                 if (!section || sectionExpanded(selectedRow_) == (e.key == ig::retained::Key::Right)) break;
                 e.consumed = true;
                 toggleSection(selectedRow_); // (last)

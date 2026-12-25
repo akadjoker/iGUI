@@ -6,6 +6,7 @@
 #include <igui/widgets/TreePropertyColorWidgets.hpp>
 #include <igui/widgets/WidgetSerializer.hpp>
 
+#include <math.h>
 #include <stdio.h>
 
 using namespace rh;
@@ -539,6 +540,80 @@ void testGridKeys()
     h.frames(2);
 }
 
+// Left and Right on the selected range row.
+void testRangeKeys()
+{
+    printf("-- PropertyGrid: a range from the keys\n");
+    Grid x;
+    Harness& h = x.s.h;
+    int told = 0;
+    float lo = -1.0f, hi = -1.0f;
+    x.g->clearRows();
+    const int plain = x.g->addBool("Active", false);
+    const int fade = x.g->addRange("Fade", 20.0f, 80.0f, 0.0f, 100.0f, [&](float a, float b) { lo = a, hi = b, ++told; });
+    h.frames(2);
+    h.app.setFocused(x.g);
+    const auto is = [&](float a, float b) { return fabsf(lo - a) < 0.01f && fabsf(hi - b) < 0.01f; };
+
+    h.key(Key::Right);
+    check(told == 0 && x.changes == 0, "nothing without a selected row");
+    h.key(Key::Home);
+    h.key(Key::Right);
+    check(x.g->selectedRow() == plain && told == 0 && x.changes == 0, "nothing on another kind of row");
+    h.key(Key::Down);
+    check(x.g->selectedRow() == fade, "the range row");
+    h.key(Key::Right);
+    check(is(21, 80) && told == 1 && x.changes == 1, "a hundredth of the range, both signals");
+    h.key(Key::Left);
+    h.key(Key::Left, true);
+    check(is(10, 80) && told == 3 && x.changes == 3, "Shift: ten times");
+    h.key(Key::Left, true);
+    h.key(Key::Left, true);
+    check(is(0, 80) && told == 4 && x.changes == 4, "clamped, and silent when nothing changes");
+    h.key(Key::Right, false, true);
+    check(is(0, 81) && told == 5, "Ctrl: the other end");
+
+    x.g->setDragStep(fade, 2.5f);
+    h.key(Key::Right);
+    check(is(2.5f, 81), "the step of the row");
+    x.g->setRange(fade, 80.0f, 81.0f);
+    h.key(Key::Right, true);
+    h.key(Key::Right, true);
+    check(is(81, 81), "the ends do not cross");
+
+    // the end taken with the mouse is the one the keys move
+    x.g->setDragStep(fade, 0.0f);
+    x.g->setRange(fade, 20.0f, 80.0f);
+    x.click(fade, 0.5f);
+    const float grabbed = hi;
+    const int before = told;
+    h.key(Key::Left);
+    check(is(20, grabbed - 1.0f) && told == before + 1, "the upper end after a press by it");
+    h.key(Key::Up);
+    h.key(Key::Down);
+    h.key(Key::Right);
+    check(is(21, grabbed - 1.0f), "reached by the keys: the lower one");
+
+    // no range, no number: nothing
+    const int before2 = told;
+    const int same = x.g->addRange("Flat", 5.0f, 5.0f, 5.0f, 5.0f, [&](float, float) { ++told; });
+    h.frames(2);
+    h.key(Key::End);
+    check(x.g->selectedRow() == same, "the flat one");
+    h.key(Key::Right);
+    h.key(Key::Left);
+    check(told == before2, "nothing to move");
+
+    // the callback takes the grid away
+    const int changes = x.changes;
+    x.g->addRange("Gone", 0.2f, 0.8f, 0.0f, 1.0f, [&](float, float) { empty(h); });
+    h.frames(2);
+    h.key(Key::End);
+    h.key(Key::Right);
+    h.frames(2);
+    check(x.changes == changes, "no propertyChanged from a grid that is gone");
+}
+
 void testPopupOutlives()
 {
     printf("-- PropertyGrid: a popup and a grid that goes\n");
@@ -591,6 +666,7 @@ int main()
     testReset();
     testCallbacks();
     testGridKeys();
+    testRangeKeys();
     testPopupOutlives();
     testSaved();
     shutdown();
