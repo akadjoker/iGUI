@@ -361,7 +361,7 @@ void propertyEditor(ig::Context& ui, bool* open)
         }
         if (ui.beginPropertyRow("Color", 90.0f))
         {
-            ui.colorButton("color", colors[selected], 60.0f, 19.0f);
+            ui.colorButton("##color", colors[selected], 60.0f, 19.0f);
             ui.endPropertyRow();
         }
         ui.popId();

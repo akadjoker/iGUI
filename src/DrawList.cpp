@@ -504,10 +504,61 @@ void DrawList::addRect(const Rect& rect, const Color& color, const Rect& clip, f
     const Vec2 topRight(rect.x + rect.width, rect.y);
     const Vec2 bottomRight(rect.x + rect.width, rect.y + rect.height);
     const Vec2 bottomLeft(rect.x, rect.y + rect.height);
-    addLine(topLeft, topRight, color, clip, thickness);
-    addLine(topRight, bottomRight, color, clip, thickness);
-    addLine(bottomRight, bottomLeft, color, clip, thickness);
-    addLine(bottomLeft, topLeft, color, clip, thickness);
+    if (thickness > 0.0f && thickness < 16384.0f && thickness != floorf(thickness))
+    {
+        // A soft edge would double where two sides cross: one mitred ring instead.
+        Color core = faded(color);
+        if (core.a == 0u) return;
+        const float coreHalf = thickness < 1.0f ? 0.5f : thickness * 0.5f;
+        if (thickness < 1.0f)
+            core.a = static_cast<uint8_t>(static_cast<float>(core.a) * thickness + 0.5f);
+        const Color edge(core.r, core.g, core.b, 0u);
+        const float limit = (rect.width < rect.height ? rect.width : rect.height) * 0.5f;
+        const float grow[4] = { coreHalf + 1.0f, coreHalf,
+            coreHalf < limit ? -coreHalf : -limit,
+            coreHalf + 1.0f < limit ? -coreHalf - 1.0f : -limit };
+        const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
+        const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
+        DrawVertex* v = geometry_->vertices.append_uninitialized(16u);
+        for (uint32_t ring = 0u; ring < 4u; ++ring, v += 4)
+        {
+            const float g = grow[ring];
+            const Color& shade = ring == 1u || ring == 2u ? core : edge;
+            writeVertex(v[0], topLeft.x - g, topLeft.y - g, solidUv_, shade);
+            writeVertex(v[1], topRight.x + g, topRight.y - g, solidUv_, shade);
+            writeVertex(v[2], bottomRight.x + g, bottomRight.y + g, solidUv_, shade);
+            writeVertex(v[3], bottomLeft.x - g, bottomLeft.y + g, solidUv_, shade);
+        }
+        DrawIndex* out = allocIndices(72u);
+        for (uint32_t ring = 0u; ring < 3u; ++ring)
+            for (uint32_t side = 0u; side < 4u; ++side, out += 6)
+            {
+                const uint32_t a = firstVertex + ring * 4u + side;
+                const uint32_t b = firstVertex + ring * 4u + (side + 1u) % 4u;
+                out[0] = static_cast<DrawIndex>(a);
+                out[1] = static_cast<DrawIndex>(b);
+                out[2] = static_cast<DrawIndex>(b + 4u);
+                out[3] = static_cast<DrawIndex>(a);
+                out[4] = static_cast<DrawIndex>(b + 4u);
+                out[5] = static_cast<DrawIndex>(a + 4u);
+            }
+        const Rect bounds(rect.x - grow[0], rect.y - grow[0], rect.width + grow[0] * 2.0f,
+                rect.height + grow[0] * 2.0f);
+        emitGeometry(firstIndex, 72u, clip, solidTexture_, &bounds);
+        return;
+    }
+    // The horizontal sides own the corners, so they close and never overlap.
+    const float half = (thickness > 1.0f ? thickness : 1.0f) * 0.5f;
+    addLine(Vec2(topLeft.x - half, topLeft.y), Vec2(topRight.x + half, topRight.y), color, clip,
+            thickness);
+    if (rect.height > half * 2.0f)
+        addLine(Vec2(topRight.x, topRight.y + half), Vec2(bottomRight.x, bottomRight.y - half),
+                color, clip, thickness);
+    addLine(Vec2(bottomRight.x + half, bottomRight.y), Vec2(bottomLeft.x - half, bottomLeft.y),
+            color, clip, thickness);
+    if (rect.height > half * 2.0f)
+        addLine(Vec2(bottomLeft.x, bottomLeft.y - half), Vec2(topLeft.x, topLeft.y + half), color,
+                clip, thickness);
 }
 
 void DrawList::addRectFilled(const Rect& rect, const Color& color, const Rect& clip)
@@ -1132,26 +1183,89 @@ void DrawList::addRectRounded(const Rect& rect, float radius, const Color& color
         return;
     }
 
+    const Color shade = faded(color);
+    if (shade.a == 0u) return;
     const uint32_t segments = roundedCornerSegments(radius, cornerSegments);
-    const uint32_t pointCount = 4u * (segments + 1u);
-    Vec2 outline[4u * (16u + 1u)];
     const UnitArc arc(segments);
     const CornerCentres centres(rect, radius);
-    Vec2* point = outline;
-    for (uint32_t corner = 0; corner < 4u; ++corner)
+
+    const float left = rect.x, top = rect.y;
+    const float right = rect.x + rect.width, bottom = rect.y + rect.height;
+    const float half = thickness * 0.5f;
+    // Same profile as addLine: whole thicknesses give crisp sides, others a fringe.
+    const bool crisp = thickness >= 1.0f && thickness < 16384.0f &&
+                       thickness == floorf(thickness);
+    float inner = crisp ? half - 0.5f : half;
+    const float outer = crisp ? half + 0.5f : (half > 0.5f ? half : 0.5f) + 1.0f;
+    Color core = shade;
+    if (thickness < 1.0f)
     {
-        const Vec2* unit = arc.points + corner * arc.quarter;
-        for (uint32_t i = 0; i <= segments; ++i, unit += arc.stride, ++point)
-            *point = Vec2(centres.x[corner] + unit->x * radius,
-                    centres.y[corner] + unit->y * radius);
+        inner = 0.5f;
+        core.a = static_cast<uint8_t>(static_cast<float>(shade.a) * thickness + 0.5f);
+    }
+    const Color edge(core.r, core.g, core.b, 0u);
+
+    // A crisp side lands on whole pixels; its corners move with it.
+    float shiftX[2] = { 0.0f, 0.0f }, shiftY[2] = { 0.0f, 0.0f };
+    if (crisp)
+    {
+        shiftX[0] = ceilf(left - half - 0.5f) - (left - half);
+        shiftX[1] = ceilf(right - half - 0.5f) - (right - half);
+        shiftY[0] = ceilf(top - half - 0.5f) - (top - half);
+        shiftY[1] = ceilf(bottom - half - 0.5f) - (bottom - half);
     }
 
-    // Stroke the outline segment by segment; addLine already anti-aliases the
-    // diagonals these arcs are made of.
-    for (uint32_t i = 0; i < pointCount; ++i)
+    const uint32_t perCorner = segments + 1u;
+    const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
+    const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
+    // The inner edges stop at the centre of the arc when the line is wider than it.
+    const float nearCore = radius > inner ? radius - inner : 0.0f;
+    const float nearEdge = radius > outer ? radius - outer : 0.0f;
+    const float reach[4] = { radius + outer, radius + inner, nearCore, nearEdge };
+    DrawVertex* v = geometry_->vertices.append_uninitialized(4u * perCorner * 4u);
+    for (uint32_t corner = 0u; corner < 4u; ++corner)
     {
-        const uint32_t next = (i + 1u) % pointCount;
-        addLine(outline[i], outline[next], color, clip, thickness);
+        const float x = centres.x[corner] + shiftX[corner == 0u || corner == 3u ? 1 : 0];
+        const float y = centres.y[corner] + shiftY[corner < 2u ? 1 : 0];
+        const Vec2* unit = arc.points + corner * arc.quarter;
+        for (uint32_t i = 0u; i < perCorner; ++i, unit += arc.stride, v += 4)
+            for (uint32_t ring = 0u; ring < 4u; ++ring)
+                writeVertex(v[ring], x + unit->x * reach[ring], y + unit->y * reach[ring],
+                        solidUv_, ring == 1u || ring == 2u ? core : edge);
+    }
+
+    const uint32_t indexCount = 4u * segments * 18u;
+    DrawIndex* out = allocIndices(indexCount);
+    for (uint32_t corner = 0u; corner < 4u; ++corner)
+        for (uint32_t i = 0u; i < segments; ++i)
+        {
+            const uint32_t from = firstVertex + (corner * perCorner + i) * 4u;
+            for (uint32_t strip = 0u; strip < 3u; ++strip, out += 6)
+            {
+                out[0] = static_cast<DrawIndex>(from + strip);
+                out[1] = static_cast<DrawIndex>(from + strip + 4u);
+                out[2] = static_cast<DrawIndex>(from + strip + 5u);
+                out[3] = static_cast<DrawIndex>(from + strip);
+                out[4] = static_cast<DrawIndex>(from + strip + 5u);
+                out[5] = static_cast<DrawIndex>(from + strip + 1u);
+            }
+        }
+    const Rect bounds(left - outer - 0.5f, top - outer - 0.5f, rect.width + outer * 2.0f + 1.0f,
+            rect.height + outer * 2.0f + 1.0f);
+    emitGeometry(firstIndex, indexCount, clip, solidTexture_, &bounds);
+
+    // The sides start where the corners end.
+    const float x0 = left + radius + shiftX[0], x1 = right - radius + shiftX[1];
+    const float y0 = top + radius + shiftY[0], y1 = bottom - radius + shiftY[1];
+    if (x1 > x0)
+    {
+        addLine(Vec2(x0, top), Vec2(x1, top), color, clip, thickness);
+        addLine(Vec2(x1, bottom), Vec2(x0, bottom), color, clip, thickness);
+    }
+    if (y1 > y0)
+    {
+        addLine(Vec2(right, y0), Vec2(right, y1), color, clip, thickness);
+        addLine(Vec2(left, y1), Vec2(left, y0), color, clip, thickness);
     }
 }
 

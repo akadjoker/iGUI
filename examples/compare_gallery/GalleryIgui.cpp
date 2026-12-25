@@ -195,15 +195,6 @@ void item()
     ++g_panel.widgets;
 }
 
-// Uma widget do demo que o iGUI não tem: nota no sítio dela e lacuna no relatório.
-// Continua a contar como item, porque no demo ela está lá.
-void gap(ig::Context& ui, gallery::Section section, const char* missing)
-{
-    gallery::reportGap(gallery::sectionName(section), missing);
-    ui.label("[iGUI: nao existe]");
-    item();
-}
-
 // ── Help ─────────────────────────────────────────────────────────────────────
 // O texto é o do demo, palavra por palavra: é a secção que fica aberta por
 // omissão, é a que se lê nos dois painéis ao mesmo tempo, e enquanto tinha prosa
@@ -3338,8 +3329,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             if (ui.menuItem("Item Picker")) ui.startItemPicker();
             ui.endMenu();
         }
-        ui.beginMenu("Help");
-        ui.endMenu();
+        if (ui.beginMenu("Help")) ui.endMenu();
         ui.endMenuBar();
     }
 
