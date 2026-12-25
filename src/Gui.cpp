@@ -1314,6 +1314,12 @@ Context::Context(Backend& backend, TextProvider* textProvider)
           tooltipOrigin_(),
           tooltipSize_(),
           tooltipDrawList_(),
+          tooltipBoxDrawList_(),
+          tooltipChildDepth_(0u),
+          tooltipInTable_(false),
+          dragPreviewOpen_(false),
+          dragPreviewCustom_(false),
+          dragPreviewSize_(),
           wantsKeyboard_(false),
           wantsTextInput_(false),
           backspacePressed_(false),
@@ -1452,6 +1458,7 @@ void Context::beginFrame(const FrameInfo& frame)
     foregroundDrawList_.clear();
     modalDrawList_.clear();
     tooltipDrawList_.clear();
+    tooltipBoxDrawList_.clear();
     modalPopupDrawList_.clear();
     dialogScrimDrawList_.clear();
     comboDrawList_.clear();
@@ -1465,11 +1472,14 @@ void Context::beginFrame(const FrameInfo& frame)
     if (activeWidget_ == InvalidWidgetId) activeWidgetEdited_ = false;
     alignTextNext_ = false;
     tooltipOpen_ = false;
+    dragPreviewOpen_ = false;
+    dragPreviewCustom_ = false;
     applySolidStyle(frameDrawList_);
     applySolidStyle(dragDropDrawList_);
     applySolidStyle(toastDrawList_);
     applySolidStyle(modalDrawList_);
     applySolidStyle(tooltipDrawList_);
+    applySolidStyle(tooltipBoxDrawList_);
     applySolidStyle(modalPopupDrawList_);
     applySolidStyle(comboDrawList_);
     applySolidStyle(dialogScrimDrawList_);
@@ -1698,13 +1708,17 @@ const DrawData& Context::endFrame()
         }
     }
     frameDrawList_.append(foregroundDrawList_);
-    drawDragDropPreview();
-    frameDrawList_.append(dragDropDrawList_);
     drawToasts();
     frameDrawList_.append(toastDrawList_);
-    frameDrawList_.append(tooltipDrawList_);
     frameDrawList_.append(modalPopupDrawList_);
     frameDrawList_.append(modalDrawList_);
+    // Above the modal ones too: the item that owns them may be inside one
+    frameDrawList_.append(tooltipBoxDrawList_);
+    frameDrawList_.append(tooltipDrawList_);
+    if ((dragDrop_.flags & DragDropFlags::ExpireWithSource) != 0u && dragDrop_.sourceFrame != frameNumber_)
+        cancelDragDrop();
+    drawDragDropPreview();
+    frameDrawList_.append(dragDropDrawList_);
     drawClickEffect();
 
     const uint32_t left = buttonIndex(PointerButton::Left);
@@ -3093,6 +3107,7 @@ bool Context::treeItem(WidgetId nodeId, StringView labelText, bool& expanded,
         dragDrop_.payload.source = nodeId;
         dragDrop_.payload.data = nodeId;
         dragDrop_.preview = String(labelText.data(), labelText.size());
+        dragDrop_.flags = DragDropFlags::None;
         dragDrop_.pressedPosition = pointer_.pressedPosition[left];
         dragDrop_.armed = true;
         dragDrop_.active = false;
@@ -9544,7 +9559,7 @@ void Context::showToast(StringView idText, StringView text, ToastPosition positi
 }
 
 bool Context::beginDragSource(WidgetId source, WidgetId type, uint64_t data, StringView preview,
-        const Rect& bounds)
+        const Rect& bounds, unsigned flags)
 {
     WindowState* window = currentWindow();
     if (!window || source == InvalidWidgetId || type == InvalidWidgetId) return false;
@@ -9561,6 +9576,7 @@ bool Context::beginDragSource(WidgetId source, WidgetId type, uint64_t data, Str
         dragDrop_.payload.source = source;
         dragDrop_.payload.data = data;
         dragDrop_.preview = String(preview.data(), preview.size());
+        dragDrop_.flags = flags;
         dragDrop_.pressedPosition = pointer_.pressedPosition[left];
         dragDrop_.armed = true;
         dragDrop_.active = false;
@@ -9569,6 +9585,7 @@ bool Context::beginDragSource(WidgetId source, WidgetId type, uint64_t data, Str
 
     if (dragDrop_.armed && dragDrop_.widget == widget)
     {
+        dragDrop_.sourceFrame = frameNumber_;
         const float deltaX = pointer_.position.x - dragDrop_.pressedPosition.x;
         const float deltaY = pointer_.position.y - dragDrop_.pressedPosition.y;
         if (pointer_.down[left] && deltaX * deltaX + deltaY * deltaY >= 16.0f)
@@ -9579,7 +9596,7 @@ bool Context::beginDragSource(WidgetId source, WidgetId type, uint64_t data, Str
 }
 
 bool Context::acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds,
-        DragDropPayload& payload)
+        DragDropPayload& payload, unsigned flags)
 {
     if (!dragDrop_.active || dragDrop_.payload.type != acceptedType) return false;
     WindowState* window = currentWindow();
@@ -9589,16 +9606,49 @@ bool Context::acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds,
     const Rect visible = intersect(rect, contentClip());
     if (pointerOver(visible))
     {
-        drawList->addRect(rect, theme_.dialogBtnPrimary, contentClip(), 2.0f);
-        const uint32_t left = buttonIndex(PointerButton::Left);
-        if (pointer_.released[left])
+        if ((flags & DragDropFlags::NoHighlight) == 0u)
+            drawList->addRect(rect, theme_.dialogBtnPrimary, contentClip(), 2.0f);
+        const bool delivered = pointer_.released[buttonIndex(PointerButton::Left)];
+        if (delivered || (flags & DragDropFlags::AcceptBeforeDelivery) != 0u)
         {
             payload = dragDrop_.payload;
-            dragDrop_.accepted = true;
+            payload.delivered = delivered;
+            if (delivered) dragDrop_.accepted = true;
             return true;
         }
     }
     return false;
+}
+
+const DragDropPayload* Context::dragDropPayload() const
+{
+    return dragDrop_.active ? &dragDrop_.payload : nullptr;
+}
+
+void Context::cancelDragDrop()
+{
+    if (dragDrop_.armed && activeWidget_ == dragDrop_.widget) activeWidget_ = InvalidWidgetId;
+    dragDrop_ = DragDropState();
+}
+
+bool Context::beginDragPreview()
+{
+    if (!currentWindow() || !dragDrop_.active || tooltipOpen_ || dragPreviewCustom_ ||
+            (dragDrop_.flags & DragDropFlags::NoPreview) != 0u)
+        return false;
+    const float width = dragPreviewSize_.x + theme_.tooltipPadX * 2.0f;
+    const float height = dragPreviewSize_.y + theme_.tooltipPadY * 2.0f;
+    dragPreviewOpen_ = true;
+    dragPreviewCustom_ = true;
+    openTooltipContent(tooltipPlace(width, height));
+    return true;
+}
+
+void Context::endDragPreview()
+{
+    if (!dragPreviewOpen_) return;
+    dragPreviewSize_ = closeTooltipContent();
+    dragPreviewOpen_ = false;
 }
 
 void Context::drawText(StringView text, const Vec2& position, const Color& color)
@@ -9670,41 +9720,50 @@ bool Context::beginTooltip()
     tooltipHoverSeconds_ += frame_.deltaSeconds;
     if (tooltipHoverSeconds_ < tooltipDelay_) return false;
 
-    const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
-    const float paddingX = theme_.tooltipPadX;
-    const float paddingY = theme_.tooltipPadY;
     // A caixa é a medida do frame anterior: o tamanho do que a aplicação vai
     // submeter só se sabe depois de submeter, e o sítio tem de estar decidido
     // antes disso (é ele que fixa a posição das widgets lá dentro). No primeiro
     // frame fica um tamanho de recurso, e a partir daí a medida é a certa.
-    const float width = tooltipSize_.x > 0.0f ? tooltipSize_.x + paddingX * 2.0f : 180.0f;
-    const float height = tooltipSize_.y > 0.0f ? tooltipSize_.y + paddingY * 2.0f : 40.0f;
+    const float width = tooltipSize_.x > 0.0f ? tooltipSize_.x + theme_.tooltipPadX * 2.0f : 180.0f;
+    const float height = tooltipSize_.y > 0.0f ? tooltipSize_.y + theme_.tooltipPadY * 2.0f : 40.0f;
+    openTooltipContent(tooltipPlace(width, height));
+    return true;
+}
+
+// Beside the pointer, on the other side of it near an edge of the screen
+Vec2 Context::tooltipPlace(float width, float height) const
+{
     float x = pointer_.position.x + 14.0f;
     float y = pointer_.position.y + 18.0f;
-    if (x + width > viewport.width) x = pointer_.position.x - width - 14.0f;
-    if (y + height > viewport.height) y = pointer_.position.y - height - 12.0f;
+    if (x + width > frame_.displaySize.x) x = pointer_.position.x - width - 14.0f;
+    if (y + height > frame_.displaySize.y) y = pointer_.position.y - height - 12.0f;
     if (x < 0.0f) x = 0.0f;
     if (y < 0.0f) y = 0.0f;
+    return Vec2(x, y);
+}
 
-    tooltipOrigin_ = Vec2(x, y);
+void Context::openTooltipContent(const Vec2& position)
+{
+    tooltipOrigin_ = position;
     tooltipLayout_ = layout_;
-    layout_.origin = Vec2(x + paddingX, y + paddingY);
+    layout_ = LayoutState();
+    layout_.origin = Vec2(position.x + theme_.tooltipPadX, position.y + theme_.tooltipPadY);
     layout_.cursor = layout_.origin;
     layout_.baseOriginX = layout_.origin.x;
-    layout_.hasLastItem = false;
-    layout_.hasExtent = false;
-    layout_.contentExtent = Vec2(0.0f, 0.0f);
+    tooltipChildDepth_ = childStack_.size();
+    tooltipInTable_ = tableActive_;
     tooltipOpen_ = true;
-    return true;
 }
 
 void Context::endTooltip()
 {
-    if (!tooltipOpen_) return;
-    WindowState* window = currentWindow();
-    // A medida do conteúdo: o que foi submetido entre os dois, a partir do canto
-    // calculado em beginTooltip. Sem itens fica um rect nulo e a caixa sai com o
-    // tamanho mínimo de uma linha.
+    if (!tooltipOpen_ || dragPreviewOpen_) return;
+    tooltipSize_ = closeTooltipContent();
+}
+
+// Draws the box and gives the size of what was submitted
+Vec2 Context::closeTooltipContent()
+{
     const TextMetrics metrics = measureText(theme_.font, StringView("X"), theme_.fontSize);
     const float lineHeight = metrics.height > 0.0f ? metrics.height : theme_.fontSize;
     float width = 0.0f;
@@ -9719,20 +9778,15 @@ void Context::endTooltip()
     if (width < 0.0f) width = 0.0f;
     if (height < lineHeight) height = lineHeight;
 
-    const float paddingX = theme_.tooltipPadX;
-    const float paddingY = theme_.tooltipPadY;
-    const Rect box(tooltipOrigin_.x, tooltipOrigin_.y, width + paddingX * 2.0f,
-            height + paddingY * 2.0f);
-    tooltipSize_ = Vec2(width, height);
-    if (window)
-    {
-        const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
-        window->overlayDrawList.addRectFilled(box, theme_.tooltipBg, viewport);
-        window->overlayDrawList.addRect(box, theme_.tooltipBorder, viewport);
-    }
+    const Rect box(tooltipOrigin_.x, tooltipOrigin_.y, width + theme_.tooltipPadX * 2.0f,
+            height + theme_.tooltipPadY * 2.0f);
+    const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    tooltipBoxDrawList_.addRectFilled(box, theme_.tooltipBg, viewport);
+    tooltipBoxDrawList_.addRect(box, dragPreviewOpen_ ? theme_.dialogBtnPrimary : theme_.tooltipBorder, viewport);
 
     layout_ = tooltipLayout_;
     tooltipOpen_ = false;
+    return Vec2(width, height);
 }
 
 void Context::tooltip(StringView text)
@@ -9766,8 +9820,8 @@ void Context::tooltip(StringView text)
     if (x < 0.0f) x = 0.0f;
     if (y < 0.0f) y = 0.0f;
     const Rect bounds(x, y, width, height);
-    window->overlayDrawList.addRectFilled(bounds, theme_.tooltipBg, viewport);
-    drawText(window->overlayDrawList, theme_.font, text, Vec2(x + paddingX, y + paddingY),
+    tooltipBoxDrawList_.addRectFilled(bounds, theme_.tooltipBg, viewport);
+    drawText(tooltipDrawList_, theme_.font, text, Vec2(x + paddingX, y + paddingY),
             theme_.fontSize, theme_.tooltipText, viewport);
 }
 
@@ -13527,7 +13581,11 @@ float Context::availableWidth() const
     const WindowState* window = currentWindow();
     if (!window) return 0.0f;
     float right = 0.0f;
-    if (comboContentOpen_) right = layout_.origin.x + comboContentWidth_;
+    if (tooltipOpen_)
+        right = childStack_.size() > tooltipChildDepth_
+                        ? childStack_.back().content.x + childStack_.back().content.width
+                        : layout_.origin.x + kTooltipItemWidth;
+    else if (comboContentOpen_) right = layout_.origin.x + comboContentWidth_;
     else if (popupContentDepth_ > 0)
         right = layout_.origin.x + popupContentWidth();
     else
@@ -13686,6 +13744,13 @@ void Context::consumeEvents()
                     pageDownPressed_ = true;
                 else if (event.key == KeyCode::Escape)
                 {
+                    if (dragDrop_.active)
+                    {
+                        // The key ends the drag and nothing else
+                        cancelDragDrop();
+                        keyPressed_[keyIndex] = false;
+                        break;
+                    }
                     escapePressed_ = true;
                     openCombo_ = InvalidWidgetId;
                     openMenu_ = InvalidWidgetId;
@@ -13782,7 +13847,7 @@ DrawList* Context::currentDrawList()
 {
     // O corpo de um tooltip vai para a lista dele: é o que o põe por cima de
     // tudo sem tocar na janela onde o bloco foi submetido.
-    if (tooltipOpen_) return &tooltipDrawList_;
+    if (tooltipOpen_) return dragPreviewOpen_ ? &dragDropDrawList_ : &tooltipDrawList_;
     // O corpo de um combo de conteúdo livre vai para a lista do popup: é ela que
     // sai à frente da caixa (que o endCombo desenhou na sobreposição da janela).
     if (comboContentOpen_) return &comboDrawList_;
@@ -13829,6 +13894,7 @@ void Context::applyDisabledFade()
     toastDrawList_.setDisabledFade(enabled, background);
     modalDrawList_.setDisabledFade(enabled, background);
     tooltipDrawList_.setDisabledFade(enabled, background);
+    tooltipBoxDrawList_.setDisabledFade(enabled, background);
     comboDrawList_.setDisabledFade(enabled, background);
     for (ct::SlotMap<WindowState>::iterator it = windows_.begin(); it != windows_.end(); ++it)
     {
@@ -13857,12 +13923,16 @@ void Context::drawText(DrawList& drawList, FontId font, StringView text, const V
 
 void Context::drawDragDropPreview()
 {
-    if (!dragDrop_.active || dragDrop_.preview.empty()) return;
+    if (!dragDrop_.active || dragDrop_.preview.empty() || dragPreviewCustom_ ||
+            (dragDrop_.flags & DragDropFlags::NoPreview) != 0u)
+        return;
     const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
     const TextMetrics metrics = measureText(theme_.font, dragDrop_.preview, theme_.fontSize);
     const float padding = theme_.tooltipPadX;
-    const Rect preview(pointer_.position.x + 14.0f, pointer_.position.y + 16.0f,
-            metrics.width + padding * 2.0f, metrics.height + theme_.tooltipPadY * 2.0f);
+    const float width = metrics.width + padding * 2.0f;
+    const float height = metrics.height + theme_.tooltipPadY * 2.0f;
+    const Vec2 place = tooltipPlace(width, height);
+    const Rect preview(place.x, place.y, width, height);
     dragDropDrawList_.addRectFilled(preview, theme_.tooltipBg, viewport);
     dragDropDrawList_.addRect(preview, theme_.dialogBtnPrimary, viewport);
     drawText(dragDropDrawList_, theme_.font, dragDrop_.preview,
@@ -14285,7 +14355,7 @@ Vec2 Context::toContentSpace(const Vec2& absolute) const
 
 Rect Context::contentClip() const
 {
-    if (tableActive_ && (table_.scrollY || table_.scrollX))
+    if (tableActive_ && (table_.scrollY || table_.scrollX) && !(tooltipOpen_ && tooltipInTable_))
         return intersect(tableFrameClip(), tableRowClip());
     return tableFrameClip();
 }
@@ -14298,12 +14368,13 @@ Rect Context::tableFrameClip() const
     // O limite de partida: a janela, ou o ecrã para o corpo de um tooltip (é
     // desenhado por cima da janela, muitas vezes fora dela), ou o popup para o
     // conteúdo de um combo de conteúdo livre (o mesmo, com a caixa dele).
+    // Only a child begun inside a tooltip cuts what is in the tooltip
+    if (tooltipOpen_)
+        return childStack_.size() > tooltipChildDepth_ ? intersect(childStack_.back().content, viewport) : viewport;
     Rect clip;
     if (comboContentOpen_) clip = comboContentClip_;
     else if (popupContentDepth_ > 0)
         clip = popupContentClip();
-    else if (tooltipOpen_)
-        clip = viewport;
     else
     {
         clip = intersect(windowContentArea(*window), viewport);

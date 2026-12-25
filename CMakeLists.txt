@@ -159,6 +159,7 @@ if(IGUI_BUILD_TESTS)
         igui_windows_tests
         igui_window_options_tests
         igui_immediate_fields_tests
+        igui_drag_drop_tests
         igui_menu_levels_tests
         igui_code_editor_tests
         igui_symbols_tests
@@ -232,6 +233,9 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_immediate_fields_tests tests/test_immediate_fields.cpp)
         target_link_libraries(igui_immediate_fields_tests PRIVATE igui)
         add_test(NAME igui_immediate_fields COMMAND igui_immediate_fields_tests)
+        add_executable(igui_drag_drop_tests tests/test_drag_drop.cpp)
+        target_link_libraries(igui_drag_drop_tests PRIVATE igui)
+        add_test(NAME igui_drag_drop COMMAND igui_drag_drop_tests)
         add_executable(igui_menu_levels_tests tests/test_menu_levels.cpp)
         target_link_libraries(igui_menu_levels_tests PRIVATE igui)
         add_test(NAME igui_menu_levels COMMAND igui_menu_levels_tests)

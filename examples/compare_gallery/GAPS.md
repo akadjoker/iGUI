@@ -219,11 +219,11 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
-| `BeginDragDropSource`/`EndDragDropSource` | `beginDragSource(id, type, data, preview, bounds)` | parcial: não há previews nem flags (só um texto) |
-| `SetDragDropPayload` (payload com tipo e flags) | `beginDragSource` (id + tipo + valor) | parcial: sem flags de condição |
-| `BeginDragDropTarget`/`AcceptDragDropPayload` | `acceptDragDropTarget(tipo, rect, payload)` | parcial |
-| `ImGuiDragDropFlags_*` (SourceNoPreviewTooltip, AcceptBeforeDelivery, PayloadAutoExpire, ...) | — | **não existe** |
-| Os exemplos do demo (reordenar, copiar/trocar, arrastar para reordenar) | — | **não existe** |
+| `BeginDragDropSource`/`EndDragDropSource` | `beginDragSource(id, type, data, preview, bounds)` | existe: texto, ou `beginDragPreview`/`endDragPreview` com widgets |
+| `SetDragDropPayload` (payload com tipo e flags) | `beginDragSource` (id + tipo + valor) | existe (`dragDropPayload()` lê-o, `cancelDragDrop()` larga-o) |
+| `BeginDragDropTarget`/`AcceptDragDropPayload` | `acceptDragDropTarget(tipo, rect, payload, flags)` | existe |
+| `ImGuiDragDropFlags_*` (SourceNoPreviewTooltip, AcceptBeforeDelivery, PayloadAutoExpire, AcceptNoDrawDefaultRect) | `Context::DragDropFlags` (NoPreview, AcceptBeforeDelivery, ExpireWithSource, NoHighlight) | existe |
+| Os exemplos do demo (copiar/trocar, reordenar) | a secção "Drag and Drop" da galeria | existe |
 
 ## Blocos desativados
 
@@ -547,10 +547,9 @@ Continua em falta neste nível:
       limites fixos no topo do ecrã, e com a ordem mais alta no fim de cada frame
       (é o que a põe por cima das janelas e com o ponteiro antes delas).
       *Onde:* `src/Gui.cpp` (`beginMainMenuBar`/`endMainMenuBar`), `tests/test_item_status.cpp`.
-- [ ] **Work area**: no ImGui as janelas são limitadas ao espaço que sobra da barra
-      (o `viewport->WorkOffsetMin.y`); aqui a aplicação tem de deixar a faixa livre
-      pelo `mainMenuBarHeight()`.
-      *Onde:* `src/Gui.cpp` (`beginWindow`, `mainMenuBarHeight`).
+- [x] **Work area**: `workArea()` é o ecrã menos a barra principal; as janelas
+      maximizadas, em mosaico e a principal ficam dentro dela.
+      *Onde:* `src/Gui.cpp` (`workArea`).
 - [x] **`arrowButton` e `checkboxFlags`** (bitfield): o `drawArrowGlyph` desenha a
       seta para os quatro lados e o `checkboxFlags` troca um bit do `unsigned` que
       lhe dão, com o desenho e o clique do `checkbox`.
@@ -743,10 +742,9 @@ Continua em falta neste nível:
       `activateItem`), e uma tab order explícita.
       *Onde:* `src/Gui.cpp:1255` (`advanceFocus`, `registerFocusable`),
       `include/igui/Gui.hpp`.
-- [ ] **Flags de drag & drop** (preview próprio, aceitar antes de largar, expirar
-      payload, condição de entrega) e os exemplos de reordenar/copiar.
-      *Onde:* `src/Gui.cpp` (`beginDragSource`, `acceptDragDropTarget`,
-      `drawDragDropPreview`).
+- [x] **Flags de drag & drop**: `Context::DragDropFlags`, preview com widgets
+      (`beginDragPreview`), `dragDropPayload`, `cancelDragDrop`; Escape cancela.
+      *Onde:* `src/Gui.cpp`, `tests/test_drag_drop.cpp`.
 
 ## P3 — ferramentas e infraestrutura
 

@@ -287,11 +287,15 @@ struct DragDropPayload
     WidgetId type;
     WidgetId source;
     uint64_t data;
+    /// @brief The button was released over the target in this frame. False while the drag is only
+    ///        over it (see DragDropFlags::AcceptBeforeDelivery).
+    bool delivered;
 
     DragDropPayload()
             : type(InvalidWidgetId),
               source(InvalidWidgetId),
-              data(0u)
+              data(0u),
+              delivered(false)
     {
     }
 };
@@ -1576,11 +1580,34 @@ public:
     // Starts or refreshes a short notification. The id differentiates concurrent toasts.
     void showToast(StringView id, StringView text,
             ToastPosition position = ToastPosition::BottomRight, float duration = 3.0f);
+    /// @brief Options of beginDragSource and acceptDragDropTarget.
+    struct DragDropFlags
+    {
+        static const unsigned None = 0u;
+        /// Source: no preview beside the pointer.
+        static const unsigned NoPreview = 1u << 0u;
+        /// Source: the drag ends when the source is not submitted for a frame.
+        static const unsigned ExpireWithSource = 1u << 1u;
+        /// Target: true on every frame the drag is over it, payload.delivered on the release.
+        static const unsigned AcceptBeforeDelivery = 1u << 2u;
+        /// Target: no outline while the drag is over it.
+        static const unsigned NoHighlight = 1u << 3u;
+    };
     // Call after drawing a local item. The item becomes draggable after a short mouse move.
+    // Escape cancels a drag; nothing is delivered.
     bool beginDragSource(WidgetId source, WidgetId type, uint64_t data, StringView preview,
-            const Rect& bounds);
+            const Rect& bounds, unsigned flags = DragDropFlags::None);
     // Call over a local drop zone. On release, returns the compatible payload.
-    bool acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds, DragDropPayload& payload);
+    bool acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds, DragDropPayload& payload,
+            unsigned flags = DragDropFlags::None);
+    /// @brief A preview filled with widgets, in place of the text one. Call it when beginDragSource
+    ///        returned true and close it with endDragPreview(); nothing inside takes input.
+    bool beginDragPreview();
+    void endDragPreview();
+    /// @brief What is being dragged, null when nothing is. Lets a target decide before it accepts.
+    const DragDropPayload* dragDropPayload() const;
+    /// @brief End the drag without a delivery.
+    void cancelDragDrop();
     void label(StringView text, const Vec2& position);
     // Call immediately after the widget that owns this help text.
     void tooltip(StringView text);
@@ -2656,6 +2683,8 @@ private:
         bool armed;
         bool active;
         bool accepted;
+        unsigned flags;
+        uint64_t sourceFrame; // the last frame that submitted the source
 
         DragDropState()
                 : widget(InvalidWidgetId),
@@ -2664,7 +2693,9 @@ private:
                   pressedPosition(),
                   armed(false),
                   active(false),
-                  accepted(false)
+                  accepted(false),
+                  flags(0u),
+                  sourceFrame(0u)
         {
         }
     };
@@ -3238,6 +3269,13 @@ private:
     Vec2 tooltipOrigin_;
     Vec2 tooltipSize_;
     DrawList tooltipDrawList_;
+    DrawList tooltipBoxDrawList_; // the boxes, under what is in them
+    ct::Vector<ChildState>::size_type tooltipChildDepth_;
+    bool tooltipInTable_;
+    // The preview of a drag is a tooltip with its own list and size
+    bool dragPreviewOpen_;
+    bool dragPreviewCustom_;
+    Vec2 dragPreviewSize_;
     // O corpo (e a caixa) de um modal de popup: sai depois das sobreposições de
     // todas as janelas e antes das message boxes (ver beginPopupModal).
     DrawList modalPopupDrawList_;
@@ -3325,6 +3363,10 @@ private:
     void drawText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip);
     void drawDragDropPreview();
+    static constexpr float kTooltipItemWidth = 220.0f; // of an item that fills the line
+    Vec2 tooltipPlace(float width, float height) const;
+    void openTooltipContent(const Vec2& position);
+    Vec2 closeTooltipContent();
     void drawToasts();
     void beginLayout(const WindowState& window);
     void advanceLayout(const Rect& item);
