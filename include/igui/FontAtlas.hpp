@@ -100,6 +100,9 @@ public:
 
     TextMetrics measureText(FontId font, StringView text, float logicalSize) const override;
     const FontGlyph* glyph(FontId font, uint32_t codepoint) const;
+    /// @brief Every glyph of a face, in the order it was baked; empty for an unknown font.
+    ///        Valid until the next loadFont().
+    Span<const FontGlyph> glyphs(FontId font) const;
     bool appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip) const override;
     bool appendTextRotated(DrawList& drawList, FontId font, StringView text, const Vec2& origin,

@@ -1393,6 +1393,39 @@ struct Context::DebugState
     }
 };
 
+namespace
+{
+// Cut to the buffer, not in the middle of a UTF-8 sequence.
+template<size_t N>
+void copyName(char (&out)[N], StringView text)
+{
+    StringView::size_type size = text.size();
+    if (size > N - 1u)
+    {
+        size = N - 1u;
+        while (size > 0u && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) --size;
+    }
+    for (StringView::size_type i = 0; i < N; ++i) out[i] = i < size ? text[i] : '\0';
+}
+} // namespace
+
+struct Context::IdTool
+{
+    struct Level
+    {
+        WidgetId id = InvalidWidgetId;
+        char name[32] = {};
+    };
+    static const int kLevels = 32;
+
+    Level stack[kLevels];
+    Level path[kLevels + 1];
+    int pathCount = 0;
+    Level item;
+    WidgetId target = InvalidWidgetId;
+    uint64_t usedFrame = 0u;
+};
+
 Context::Context(Backend& backend, TextProvider* textProvider)
         : backend_(backend),
           textProvider_(textProvider),
@@ -2025,6 +2058,11 @@ const DrawData& Context::endFrame()
         backend_.setPointerCursor(pointerCursor_);
     }
     if (debug_) debugEndFrame();
+    if (idTool_ && idTool_->usedFrame != frameNumber_)
+    {
+        delete idTool_;
+        idTool_ = nullptr;
+    }
     return drawData_;
 }
 
@@ -2245,6 +2283,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     beginWindowScroll(*window);
     idStack_.clear();
     idStack_.push_back(id);
+    if (idTool_) idToolName(title);
     return true;
 }
 
@@ -2363,6 +2402,13 @@ void Context::pushId(uint64_t id)
 {
     const WidgetId parent = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     idStack_.push_back(combineIds(parent, id));
+    if (idTool_)
+    {
+        char number[32];
+        snprintf(number, sizeof(number), id < 1000000u ? "%llu" : "%llx",
+                static_cast<unsigned long long>(id));
+        idToolName(number);
+    }
 }
 
 void Context::maximizeWindow(StringView title)
@@ -2865,6 +2911,7 @@ void Context::cascadeWindows()
 void Context::pushId(StringView id)
 {
     pushId(hashText(id));
+    if (idTool_) idToolName(id);
 }
 
 void Context::popId()
@@ -3001,6 +3048,26 @@ bool Context::isKeyDown(KeyCode key) const
         return false;
     const uint32_t index = static_cast<uint32_t>(key);
     return index < KeyCodeLimit && keyDown_[index];
+}
+
+int Context::keyPressedAmount(KeyCode key, float delay, float interval) const
+{
+    if (activeModal_ != InvalidWidgetId || menuWasOpenAtFrameStart_ || windowBlockedByModal() ||
+            modalPopupWasOpenAtFrameStart_)
+        return 0;
+    const uint32_t index = static_cast<uint32_t>(key);
+    if (index >= KeyCodeLimit) return 0;
+    if (keyDownFrame_[index] == frameNumber_) return 1;
+    if (!keyDown_[index] || !(frame_.deltaSeconds > 0.0f)) return 0;
+    const double now = elapsedSeconds_ - keyDownAt_[index];
+    const double before = now - static_cast<double>(frame_.deltaSeconds);
+    const double first = delay > 0.0f ? static_cast<double>(delay) : 0.0;
+    if (now < first) return 0;
+    const bool news = before < first;
+    if (!(interval > 0.0f)) return news ? 1 : 0;
+    const double step = static_cast<double>(interval);
+    const double count = floor((now - first) / step) - (news ? -1.0 : floor((before - first) / step));
+    return count < 1000.0 ? static_cast<int>(count) : 1000;
 }
 
 bool Context::isKeyReleased(KeyCode key) const
@@ -3955,6 +4022,7 @@ bool Context::beginTabBar(StringView idText, unsigned flags)
     // A faixa da barra: uma linha por trás das tabs.
     drawList->addRectFilled(row, theme_.panelColor, contentClip());
     idStack_.push_back(id);
+    if (idTool_) idToolName(idText);
     if (listButtonWidth > 0.0f) tabListPopupButton(listButtonWidth, *state);
     return true;
 }
@@ -5644,6 +5712,7 @@ void Context::beginPopupContent(const Rect& popupBounds, float insetTop, float p
     // Os ids de dois menus não podem colidir (o mesmo slider "Value" no File e no
     // Edit): o id do menu entra na pilha.
     idStack_.push_back(activeMenu_);
+    if (idTool_) idToolName("(popup)");
 }
 
 void Context::endPopupContent()
@@ -9536,6 +9605,7 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
     // Without a visible label the picker takes the whole rect.
     const unsigned callFlags = flags;
     flags = resolveColorEditFlags(flags);
+    if ((flags & ColorEditFlags::NoSidePreview) != 0u) reference = nullptr;
     const bool alphaShown = pickerAlpha_ && (flags & ColorEditFlags::NoAlphaBar) == 0u;
     // Rows only for what the call asks: a default display option is for colorEdit3/4.
     const unsigned rows = (flags & ColorEditFlags::NoInputs) != 0u
@@ -11433,7 +11503,7 @@ bool Context::beginTooltip()
     if (!window || tooltipOpen_) return false;
     // Só depois de o item que a pediu estar parado sob o ponteiro o tempo do
     // atraso - o mesmo relógio que o tooltip de uma linha usa.
-    if (hotWidget_ != lastItemId_)
+    if (!tooltipWanted())
     {
         tooltipWidget_ = InvalidWidgetId;
         tooltipHoverSeconds_ = 0.0f;
@@ -11524,7 +11594,7 @@ Vec2 Context::closeTooltipContent()
 void Context::tooltip(StringView text)
 {
     WindowState* window = currentWindow();
-    if (!window || hotWidget_ != lastItemId_ || text.empty()) return;
+    if (!window || !tooltipWanted() || text.empty()) return;
 
     const float pointerDeltaX = pointer_.position.x - tooltipPointerPosition_.x;
     const float pointerDeltaY = pointer_.position.y - tooltipPointerPosition_.y;
@@ -11598,6 +11668,7 @@ ContextConfig Context::config() const
     config.clickEffect = clickEffect_;
     config.clickEffectSeconds = clickEffectSeconds_;
     config.debugLog = debug_ != nullptr;
+    config.disabledTooltips = disabledTooltips_;
     config.windowStatePath = windowState_.path();
     return config;
 }
@@ -11615,6 +11686,7 @@ void Context::setConfig(const ContextConfig& config)
     setKeyboardNavigation(config.keyboardNavigation);
     setClickEffect(config.clickEffect, config.clickEffectSeconds);
     setDebugLog(config.debugLog);
+    disabledTooltips_ = config.disabledTooltips;
     if (!(config.windowStatePath == windowState_.path()))
         setWindowStatePath(config.windowStatePath);
 }
@@ -13025,7 +13097,10 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
     const bool hdr = (flags & ColorEditFlags::Hdr) != 0u;
     const bool real = hdr || (flags & ColorEditFlags::Float) != 0u;
     const float total = width > 0.0f ? width : calcItemWidth();
-    const float swatch = scaledWidgetHeight();
+    const float height = scaledWidgetHeight();
+    const bool preview = (flags & ColorEditFlags::NoSmallPreview) == 0u;
+    const float swatch = preview ? height : 0.0f;
+    const float fields = preview ? total - swatch - theme_.itemSpacing : total;
     const float pickerSide = 170.0f;
     const auto toByte = [](float channel) -> int
     { return static_cast<int>(clamp(channel, 0.0f, 1.0f) * 255.0f + 0.5f); };
@@ -13043,19 +13118,18 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
     pushId(labelText);
     if ((flags & ColorEditFlags::NoInputs) == 0u && hex)
     {
-        const float field = total - swatch - theme_.itemSpacing;
-        if (field > 0.0f)
+        if (fields > 0.0f)
         {
-            changed = colorHexField(channels, count, strength, field);
+            changed = colorHexField(channels, count, strength, fields);
             sameLine();
         }
     }
     else if ((flags & ColorEditFlags::NoInputs) == 0u && hsv)
         changed = colorHsvFields(channels, count, real, hdr, bytes, hsvId,
-                componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing, count));
+                componentWidth(fields, theme_.itemSpacing, count));
     else if ((flags & ColorEditFlags::NoInputs) == 0u)
         changed = colorRgbFields(channels, count, real, hdr,
-                componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing, count));
+                componentWidth(fields, theme_.itemSpacing, count));
     const Color shown(static_cast<uint8_t>(toByte(channels[0] / strength)),
             static_cast<uint8_t>(toByte(channels[1] / strength)),
             static_cast<uint8_t>(toByte(channels[2] / strength)),
@@ -13064,16 +13138,22 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
     snprintf(popup, sizeof(popup), "##color%llx",
             static_cast<unsigned long long>(makeWidgetId(labelText)));
     const TextMetrics metrics = measureText(theme_.font, visibleLabel(labelText), scaledFontSize());
-    const Rect button(layout_.cursor.x, layout_.cursor.y, swatch, swatch);
-    const bool clicked = colorButtonImpl(labelText, shown,
-            Rect(button.x - layout_.origin.x, button.y - layout_.origin.y, swatch, swatch), metrics,
-            flags);
+    const Rect button(layout_.cursor.x, layout_.cursor.y, swatch, height);
     const bool labelled = (flags & ColorEditFlags::NoLabel) == 0u;
+    bool clicked = false;
+    if (preview)
+        clicked = colorButtonImpl(labelText, shown,
+                Rect(button.x - layout_.origin.x, button.y - layout_.origin.y, swatch, swatch),
+                metrics, flags);
+    else if (DrawList* drawList = labelled ? currentDrawList() : nullptr)
+        drawText(*drawList, theme_.font, visibleLabel(labelText),
+                Vec2(button.x + theme_.padding, button.y + (height - metrics.height) * 0.5f),
+                scaledFontSize(), theme_.labelText, contentClip());
     advanceLayout(Rect(button.x, button.y,
-            swatch + (labelled ? theme_.padding + metrics.width : 0.0f), swatch));
+            swatch + (labelled ? theme_.padding + metrics.width : 0.0f), height));
     if ((flags & ColorEditFlags::OptionsMenu) != 0u)
         colorOptionsMenu(makeWidgetId("##row"),
-                Rect(rowStart.x, rowStart.y, button.x + swatch - rowStart.x, swatch), callFlags,
+                Rect(rowStart.x, rowStart.y, button.x + swatch - rowStart.x, height), callFlags,
                 flags, channels, count, strength, false);
     const float bars = ((flags & ColorEditFlags::PickerHueWheel) != 0u ? 0.0f : 1.0f) +
                        (count > 3 && (flags & ColorEditFlags::NoAlphaBar) == 0u ? 1.0f : 0.0f);
@@ -13090,11 +13170,11 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
         // In HSV the fields and the picker share the hue and saturation.
         const WidgetId pickerId = makeWidgetId("##picker");
         const bool shares = hsv || hsvStored;
-        const ColorPickerState* fields = shares ? colorPickers_.find(hsvId) : nullptr;
-        if (fields)
+        const ColorPickerState* known = shares ? colorPickers_.find(hsvId) : nullptr;
+        if (known)
         {
-            ColorPickerState shared = *fields;
-            shared.brightness = clamp(fields->brightness / strength, 0.0f, 1.0f);
+            ColorPickerState shared = *known;
+            shared.brightness = clamp(known->brightness / strength, 0.0f, 1.0f);
             shared.lastColor = shown;
             colorPickers_.put(pickerId, shared);
         }
@@ -13285,6 +13365,105 @@ void Context::debugLogWindow(bool* open)
         }
     }
     endWindow();
+}
+
+// The name of the level just pushed.
+void Context::idToolName(StringView name)
+{
+    const size_t level = static_cast<size_t>(idStack_.size()) - 1u;
+    if (level >= static_cast<size_t>(IdTool::kLevels)) return;
+    idTool_->stack[level].id = idStack_.back();
+    copyName(idTool_->stack[level].name, name);
+}
+
+void Context::idToolCapture(WidgetId id)
+{
+    IdTool& tool = *idTool_;
+    tool.pathCount = 0;
+    for (size_t i = 0u; i < idStack_.size() && i < static_cast<size_t>(IdTool::kLevels); ++i)
+    {
+        IdTool::Level& level = tool.path[tool.pathCount++];
+        level = tool.stack[i];
+        // Pushed by a path that gives no name.
+        if (level.id != idStack_[i]) level = IdTool::Level();
+        level.id = idStack_[i];
+    }
+    IdTool::Level& last = tool.path[tool.pathCount++];
+    last = tool.item.id == id ? tool.item : IdTool::Level();
+    last.id = id;
+}
+
+String Context::idStackPath() const
+{
+    String path;
+    if (!idTool_) return path;
+    for (int i = 0; i < idTool_->pathCount; ++i)
+    {
+        const IdTool::Level& level = idTool_->path[i];
+        if (i > 0) path.append("/");
+        char number[24];
+        snprintf(number, sizeof(number), "%llx", static_cast<unsigned long long>(level.id));
+        path.append(level.name[0] != '\0' ? level.name : number);
+    }
+    return path;
+}
+
+void Context::idStackWindow(bool* open)
+{
+    if (open && !*open) return;
+    if (!idTool_) idTool_ = new IdTool();
+    idTool_->usedFrame = frameNumber_;
+    WindowOptions options;
+    options.minimumSize = Vec2(260.0f, 120.0f);
+    const bool shown =
+            beginWindow("ID Stack Tool", Rect(120.0f, 120.0f, 420.0f, 240.0f), options, open);
+    if (!shown || !isWindowHovered())
+        if (hotLastFrame_ != InvalidWidgetId) idTool_->target = hotLastFrame_;
+    if (shown)
+    {
+        const IdTool& tool = *idTool_;
+        if (tool.pathCount == 0) textDisabled("Hover an item to see its ids.");
+        else
+        {
+            const String path = idStackPath();
+            if (smallButton("Copy path")) backend_.setClipboardText(path);
+            sameLine();
+            label(path);
+            separator();
+            for (int i = 0; i < tool.pathCount; ++i)
+            {
+                char line[80];
+                snprintf(line, sizeof(line), "%016llx  %s",
+                        static_cast<unsigned long long>(tool.path[i].id),
+                        tool.path[i].name[0] != '\0' ? tool.path[i].name : "(no name)");
+                label(line);
+            }
+        }
+    }
+    endWindow();
+}
+
+void Context::userGuide()
+{
+    bulletText("Drag the title bar to move a window, the lower right corner to resize it.");
+    bulletText("Double-click the title bar to collapse a window that has the arrow.");
+    bulletText("Click a drag box without moving to type the value. A slider has a field beside it.");
+    bulletText("Tab and Shift+Tab go through the fields.");
+    bulletText("While typing:");
+    indent();
+    bulletText("Ctrl+Left/Right jump a word.");
+    bulletText("Double-click selects a word, Ctrl+A everything.");
+    bulletText("Ctrl+X/C/V cut, copy and paste.");
+    bulletText("Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes.");
+    unindent();
+    bulletText("With keyboard navigation on:");
+    indent();
+    bulletText("The arrows move between items.");
+    bulletText("Enter uses the item.");
+    bulletText("Left and Right change a slider or a drag box.");
+    bulletText("Escape leaves a field and closes a popup.");
+    bulletText("Ctrl+Tab goes to the next window.");
+    unindent();
 }
 
 bool Context::inputText(StringView labelText, String& value, float width, unsigned flags)
@@ -17136,7 +17315,13 @@ WidgetId Context::makeWidgetId(StringView labelText) const
 {
     if (debug_) debugLabel(labelText);
     const WidgetId parent = idStack_.empty() ? InvalidWidgetId : idStack_.back();
-    return combineIds(parent, hashText(labelText));
+    const WidgetId id = combineIds(parent, hashText(labelText));
+    if (idTool_ && id == idTool_->target)
+    {
+        idTool_->item.id = id;
+        copyName(idTool_->item.name, labelText);
+    }
+    return id;
 }
 
 void Context::setDebugLog(bool enabled)
@@ -17177,15 +17362,7 @@ DebugEntry Context::debugLogEntry(int index) const
 
 void Context::debugLabel(StringView text) const
 {
-    text = visibleLabel(text);
-    StringView::size_type size = text.size();
-    if (size > 23u)
-    {
-        size = 23u;
-        // Not in the middle of a UTF-8 sequence.
-        while (size > 0u && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) --size;
-    }
-    for (StringView::size_type i = 0; i < 24u; ++i) debug_->pending[i] = i < size ? text[i] : '\0';
+    copyName(debug_->pending, visibleLabel(text));
 }
 
 void Context::debugNote(DebugEvent kind, WidgetId id)
@@ -17358,6 +17535,11 @@ void Context::consumeEvents()
                 if (keyIndex < KeyCodeLimit)
                 {
                     keyPressed_[keyIndex] = true;
+                    if (!keyDown_[keyIndex])
+                    {
+                        keyDownFrame_[keyIndex] = frameNumber_;
+                        keyDownAt_[keyIndex] = elapsedSeconds_;
+                    }
                     keyDown_[keyIndex] = true;
                     keyControl_[keyIndex] = event.control;
                     keyShift_[keyIndex] = event.shift;
@@ -17835,6 +18017,7 @@ Context::~Context()
 {
     saveWindowState();
     delete debug_;
+    delete idTool_;
 }
 
 void Context::setWindowStatePath(const String& path)
@@ -18157,9 +18340,34 @@ void Context::setNextInputTextFilter(InputTextCharFilter filter, void* user)
     nextCharFilterUser_ = user;
 }
 
+void Context::hoverDisabled(const Rect& rect, const Rect& clip, WidgetId id)
+{
+    if (activeWidget_ != InvalidWidgetId || !contains(intersect(rect, clip), pointer_.position) ||
+            pointerBlockedByOpenPopup(pointer_.position) || !currentWindowReceivesPointer())
+        return;
+    item_.hoveredDisabled = true;
+    HoverClock& clock = disabledHover_;
+    if (clock.frame == frameNumber_ && clock.id == id) return;
+    const float x = pointer_.position.x - clock.position.x;
+    const float y = pointer_.position.y - clock.position.y;
+    const bool stayed = clock.id == id && clock.frame + 1u == frameNumber_;
+    clock.seconds = stayed ? clock.seconds + frame_.deltaSeconds : 0.0f;
+    clock.still = stayed && x * x + y * y <= 1.0f ? clock.still + frame_.deltaSeconds : 0.0f;
+    if (clock.still == 0.0f) clock.position = pointer_.position;
+    clock.id = id;
+    clock.frame = frameNumber_;
+}
+
+bool Context::tooltipWanted() const
+{
+    return hotWidget_ == lastItemId_ ||
+           (disabledTooltips_ && item_.hoveredDisabled && item_.id == lastItemId_);
+}
+
 bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
 {
     if (debug_) debugSubmit(id, 1u);
+    if (idTool_ && id == idTool_->target) idToolCapture(id);
     lastItemId_ = id;
     if (nextHoverDelay_ >= 0.0f)
     {
@@ -18181,6 +18389,7 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
     item_.hoveredInClip = false;
     item_.hoveredBlockedByActive = false;
     item_.hoveredBlockedByPopup = false;
+    item_.hoveredDisabled = false;
     item_.focused = focusedWidget_ == id;
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
     item_.active = activeWidget_ == id;
@@ -18204,6 +18413,7 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
     // quase todos os widgets usam para as cores de destaque.
     if (disabledDepth_ > 0u)
     {
+        hoverDisabled(rect, clip, id);
         item_.hovered = false;
         item_.hoveredInRect = false;
         item_.hoveredInClip = false;
@@ -18351,7 +18561,8 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     const bool activated = clicked || asked || (focusedWidget_ == id && enterPressed_);
     if (debug_ && activated) debugNote(DebugEvent::Clicked, id);
     item_.clicked = activated;
-    item_.doubleClicked = activated && doubleClicked;
+    // On the press: the release is usually in a later frame, when it is no longer set.
+    item_.doubleClicked = pressedHere && doubleClicked;
     item_.active = activeWidget_ == id;
     item_.activated = item_.active && activeWidgetAtFrameStart_ != id;
     item_.deactivated = !item_.active && activeWidgetAtFrameStart_ == id;

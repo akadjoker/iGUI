@@ -12,9 +12,11 @@
 #include "Gallery.hpp"
 #include "IguiGallery.hpp"
 
+#include <igui/FontInspector.hpp>
 #include <igui/Gui.hpp>
 
 #include <stdio.h>
+#include <stdlib.h>
 
 namespace igui_gallery
 {
@@ -90,6 +92,8 @@ struct Panel
     // fora da janela do demo).
     bool showMetrics;
     bool showDebugLog;
+    bool showIdStack = false;
+    bool showFontInspector = false;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -183,6 +187,7 @@ float g_fontSize = gallery::kFontSize;
 // O tamanho do atlas, só para a secção "Fonts" o dizer.
 unsigned g_atlasWidth = 0u;
 unsigned g_atlasHeight = 0u;
+const ig::FontAtlas* g_atlas = nullptr;
 
 void item()
 {
@@ -234,15 +239,41 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.separatorText("USER GUIDE:");
     item();
-    gap(ui, gallery::Section::Help, "ShowUserGuide() (as tabelas de ajuda do demo)");
+    ui.userGuide();
+    item();
 }
 
 // ── Configuration ────────────────────────────────────────────────────────────
 void sectionConfiguration(ig::Context& ui, gallery::State& s)
 {
+    ig::ContextConfig config = ui.config();
+    bool changed = ui.checkbox("keyboardNavigation", config.keyboardNavigation);
+    item();
+    changed = ui.checkbox("clickEffect", config.clickEffect) || changed;
+    item();
+    changed = ui.checkbox("disabledTooltips", config.disabledTooltips) || changed;
+    item();
+    changed = ui.checkbox("debugLog", config.debugLog) || changed;
+    item();
+    changed = ui.dragFloat("doubleClickTime", config.doubleClickTime, 0.1f, 1.0f, 0.01f) || changed;
+    item();
+    changed = ui.dragFloat("dragThreshold", config.dragThreshold, 1.0f, 20.0f, 0.1f) || changed;
+    item();
+    changed = ui.dragFloat("buttonRepeatDelay", config.buttonRepeatDelay, 0.05f, 1.0f, 0.01f) ||
+              changed;
+    item();
+    changed = ui.dragFloat("buttonRepeatInterval", config.buttonRepeatInterval, 0.01f, 0.5f,
+                      0.01f) ||
+              changed;
+    item();
+    changed = ui.dragFloat("hoverDelay", config.hoverDelay, 0.0f, 2.0f, 0.01f) || changed;
+    item();
+    changed = ui.dragFloat("tooltipDelay", config.tooltipDelay, 0.0f, 2.0f, 0.01f) || changed;
+    item();
+    if (changed) ui.setConfig(config);
     gap(ui, gallery::Section::Configuration,
-            "os flags do ImGuiIO (ConfigFlags, BackendFlags, DPI, config de janelas, "
-            "tratamento de erros e debug) - o iGUI nao tem um objeto de configuracao global");
+            "do ImGuiIO: NoMouse/NoKeyboard, o MouseDrawCursor, os BackendFlags e as opcoes "
+            "de recuperacao de erros (o resto esta no ContextConfig)");
     ui.separatorText("General");
     ui.checkbox("O teu primeiro checkbox", s.flag[0]);
     item();
@@ -250,10 +281,8 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
     item();
     ui.sliderFloat("Um slider", s.f1, 0.0f, 1.0f);
     item();
-    // O Style Editor, o Metrics/Debugger e o About sao as janelas do menu Tools (o
-    // demo abre-as por fora da janela do demo, e a galeria tambem); o que falta e o
-    // ID stack tool.
-    gap(ui, gallery::Section::Configuration, "o ID stack tool (ShowIDStackToolWindow)");
+    ui.checkbox("ID Stack Tool", g_panel.showIdStack);
+    item();
     ui.separatorText("Capture/Logging");
     static ig::String captured;
     // Both logs run to the end of the frame: endFrame() closes them.
@@ -888,10 +917,8 @@ void sectionWidgetsDragAndSliderFlags(ig::Context& ui, gallery::State& s)
 void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsFonts,
-            "o inspector do atlas do demo (o loader, compactar/esticar o atlas, as rects "
-            "empacotadas, os glifos com zoom e o realce de cada rect) - o iGUI mostra as "
-            "faces, as metricas e o combo, mas nao tem o inspetor");
+    ui.checkbox("Font atlas inspector", g_panel.showFontInspector);
+    item();
 
     // O ShowFontSelector: escolhe a face de que o painel inteiro é desenhado (o
     // io.FontDefault do ImGui), a partir do frame seguinte.
@@ -1336,6 +1363,21 @@ void deletionExample(ig::Context& ui)
     ui.endChild();
 }
 
+// The ids still sorted, one insertion at a time.
+void insertSorted(ct::Vector<int>& items, int id)
+{
+    items.push_back(id);
+    for (size_t i = items.size() - 1u; i > 0u && items[i - 1u] > items[i]; --i)
+    {
+        const int other = items[i - 1u];
+        items[i - 1u] = items[i];
+        items[i] = other;
+    }
+}
+
+const ig::WidgetId kDualDrag = 0x4455414cu;
+const ig::WidgetId kAssetDrag = 0x41535345u;
+
 void dualListExample(ig::Context& ui)
 {
     static ct::Vector<int> lists[2];
@@ -1345,11 +1387,36 @@ void dualListExample(ig::Context& ui)
         for (int i = 0; i < 10; ++i) lists[0].push_back(i);
     filled = true;
 
+    // The selected ones, all, or one that is not selected.
+    const auto move = [&](int from, bool all, int single)
+    {
+        ct::Vector<int>& source = lists[from];
+        size_t kept = 0u;
+        for (size_t i = 0u; i < source.size(); ++i)
+        {
+            const int id = source[i];
+            const bool goes = single >= 0 ? id == single
+                                          : all || selections[from].contains(
+                                                           static_cast<uint64_t>(id));
+            if (goes) insertSorted(lists[1 - from], id);
+            else
+                source[kept++] = id;
+        }
+        source.resize(kept);
+        if (single < 0) selections[from].clear();
+        else
+            selections[from].set(static_cast<uint64_t>(single), false);
+    };
+
+    int moveFrom = -1;
+    int moveOne = -1;
+    ui.label("Duplo clique ou arrastar passa de uma lista para a outra.");
     const float width = (ui.availableWidth() - ui.theme().itemSpacing) * 0.5f;
     for (int side = 0; side < 2; ++side)
     {
         if (side == 1) ui.sameLine();
         ct::Vector<int>& items = lists[side];
+        const ig::Vec2 at = ui.cursor();
         if (ui.beginChild(side == 0 ? "available" : "basket", 180.0f, true, width))
         {
             const int count = static_cast<int>(items.size());
@@ -1359,36 +1426,198 @@ void dualListExample(ig::Context& ui)
             {
                 char name[32];
                 objectName(name, idAt(i));
-                ui.selectable(name, selections[side].contains(static_cast<uint64_t>(idAt(i))));
+                const bool chosen = selections[side].contains(static_cast<uint64_t>(idAt(i)));
+                const ig::Vec2 row = ui.cursor();
+                const ig::Rect rect(row.x, row.y, ui.availableWidth(), ui.theme().widgetHeight);
+                ui.selectable(name, chosen);
+                if (ui.isItemDoubleClicked())
+                {
+                    moveFrom = side;
+                    moveOne = idAt(i);
+                }
+                ui.beginDragSource(static_cast<ig::WidgetId>(idAt(i) + 1), kDualDrag,
+                        static_cast<uint64_t>(side * 1000 + idAt(i)),
+                        chosen && selections[side].size() > 1u ? "Selection" : name, rect);
             }
             ui.endMultiSelect();
             selections[side].apply(ui.multiSelectRequests(), count, idAt);
         }
         ui.endChild();
-    }
-
-    const auto move = [&](int from, bool all)
-    {
-        ct::Vector<int>& source = lists[from];
-        size_t kept = 0u;
-        for (size_t i = 0u; i < source.size(); ++i)
+        const ig::DragDropPayload* dragged = ui.dragDropPayload();
+        ig::DragDropPayload payload;
+        if (dragged && dragged->type == kDualDrag && static_cast<int>(dragged->data) / 1000 != side &&
+                ui.acceptDragDropTarget(kDualDrag, ig::Rect(at.x, at.y, width, 180.0f), payload))
         {
-            const int id = source[i];
-            if (all || selections[from].contains(static_cast<uint64_t>(id)))
-                lists[1 - from].push_back(id);
-            else
-                source[kept++] = id;
+            moveFrom = 1 - side;
+            const int id = static_cast<int>(payload.data) % 1000;
+            moveOne = selections[moveFrom].contains(static_cast<uint64_t>(id)) ? -1 : id;
         }
-        source.resize(kept);
-        selections[from].clear();
-    };
-    if (ui.button(">>")) move(0, true);
+    }
+    if (moveFrom >= 0) move(moveFrom, false, moveOne);
+
+    if (ui.button(">>")) move(0, true, -1);
     ui.sameLine();
-    if (ui.button(">")) move(0, false);
+    if (ui.button(">")) move(0, false, -1);
     ui.sameLine();
-    if (ui.button("<")) move(1, false);
+    if (ui.button("<")) move(1, false, -1);
     ui.sameLine();
-    if (ui.button("<<")) move(1, true);
+    if (ui.button("<<")) move(1, true, -1);
+}
+
+void clipperExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    const int count = 10000;
+    char line[48];
+    snprintf(line, sizeof(line), "Selection: %d/%d", static_cast<int>(selection.size()), count);
+    ui.label(line);
+    int first = 0;
+    int last = 0;
+    if (!ui.beginVirtualList("clipped", count, ui.theme().widgetHeight, 180.0f, first, last)) return;
+    ui.beginMultiSelect("items", count,
+            ig::Context::MultiSelectFlags::ClearOnEscape | ig::Context::MultiSelectFlags::BoxSelect);
+    for (int i = first; i < last; ++i)
+    {
+        snprintf(line, sizeof(line), "Object %05d", i);
+        ig::Rect rect = ui.virtualListItemRect(i);
+        // The rest of the row is where a box starts.
+        rect.width *= 0.6f;
+        ui.selectable(line, selection.contains(static_cast<uint64_t>(i)), rect);
+    }
+    ui.endMultiSelect();
+    ui.endVirtualList();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void tableExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    static const char* const kinds[] = {"mesh", "texture", "sound"};
+    const int count = 8;
+    ui.beginMultiSelect("rows", count, ig::Context::MultiSelectFlags::ClearOnEscape);
+    ig::TableStyle style;
+    style.borders = true;
+    if (ui.beginTable("table", 3, style))
+    {
+        ui.tableNextColumn();
+        ui.tableHeader("Object");
+        ui.tableNextColumn();
+        ui.tableHeader("Kind");
+        ui.tableNextColumn();
+        ui.tableHeader("Size");
+        for (int i = 0; i < count; ++i)
+        {
+            char text[32];
+            objectName(text, i);
+            ui.tableNextColumn();
+            ui.selectable(text, selection.contains(static_cast<uint64_t>(i)),
+                    ig::Context::SelectableFlags::SpanColumns, 0.0f);
+            ui.tableNextColumn();
+            ui.alignTextToFramePadding();
+            ui.label(kinds[i % 3]);
+            ui.tableNextColumn();
+            snprintf(text, sizeof(text), "%d KB", 12 + i * 37);
+            ui.alignTextToFramePadding();
+            ui.label(text);
+        }
+        ui.endTable();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void checkboxesExample(ig::Context& ui)
+{
+    static bool checked[12] = {};
+    ui.label("O Shift marca o alcance e o arrastar marca em caixa.");
+    if (ui.beginChild("checks", 200.0f))
+    {
+        ui.beginMultiSelect(ig::Span<bool>(checked, 12),
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect |
+                        ig::Context::MultiSelectFlags::NoAutoSelect);
+        for (int i = 0; i < 12; ++i)
+        {
+            char name[32];
+            snprintf(name, sizeof(name), "          Object %03d", i);
+            const ig::Vec2 at = ui.cursor();
+            ui.pushId(static_cast<uint64_t>(i));
+            ui.selectable(name, checked[i], ig::Context::SelectableFlags::AllowOverlap, 200.0f);
+            const float side = ui.theme().widgetHeight;
+            ui.checkbox("##check", checked[i], ig::Rect(at.x + 4.0f, at.y, side, side));
+            ui.popId();
+        }
+        ui.endMultiSelect();
+    }
+    ui.endChild();
+}
+
+// Three groups of four leaves. The index of a row in the whole tree is its id, so a
+// closed group keeps its indices and a range over it takes the rows it hides.
+void treesExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    static bool expanded[3] = {true, true, false};
+    const int count = 15;
+    ui.beginMultiSelect("tree", count, ig::Context::MultiSelectFlags::ClearOnEscape);
+    for (int group = 0; group < 3; ++group)
+    {
+        const int parent = group * 5;
+        char name[32];
+        ui.pushId(static_cast<uint64_t>(group));
+        if (ui.arrowButton("##open",
+                    expanded[group] ? ig::ArrowDirection::Down : ig::ArrowDirection::Right))
+            expanded[group] = !expanded[group];
+        ui.sameLine();
+        snprintf(name, sizeof(name), "Group %d", group);
+        ui.setNextSelectionIndex(parent);
+        ui.selectable(name, selection.contains(static_cast<uint64_t>(parent)), 200.0f);
+        if (expanded[group])
+        {
+            ui.indent(40.0f);
+            for (int leaf = 1; leaf < 5; ++leaf)
+            {
+                snprintf(name, sizeof(name), "Leaf %d.%d", group, leaf);
+                ui.setNextSelectionIndex(parent + leaf);
+                ui.selectable(name, selection.contains(static_cast<uint64_t>(parent + leaf)),
+                        200.0f);
+            }
+            ui.unindent(40.0f);
+        }
+        ui.popId();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void advancedExample(ig::Context& ui)
+{
+    typedef ig::Context::MultiSelectFlags Flags;
+    static const struct
+    {
+        const char* name;
+        unsigned flag;
+    } kFlags[] = {{"SingleSelect", Flags::SingleSelect}, {"NoSelectAll", Flags::NoSelectAll},
+            {"NoRangeSelect", Flags::NoRangeSelect}, {"ClearOnEscape", Flags::ClearOnEscape},
+            {"BoxSelect", Flags::BoxSelect}, {"NoAutoSelect", Flags::NoAutoSelect}};
+    static unsigned flags = Flags::ClearOnEscape | Flags::BoxSelect;
+    static ct::Vector<int> items;
+    static ig::SelectionStorage selection;
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 40; ++i) items.push_back(i);
+    filled = true;
+    for (int i = 0; i < 6; ++i)
+    {
+        if (i % 3 != 0) ui.sameLine();
+        ui.checkboxFlags(kFlags[i].name, flags, kFlags[i].flag);
+    }
+    char line[48];
+    snprintf(line, sizeof(line), "Selection: %d/%d", static_cast<int>(selection.size()),
+            static_cast<int>(items.size()));
+    ui.label(line);
+    if (ui.beginChild("advanced", 180.0f)) deletionList(ui, items, selection, flags, 150.0f);
+    ui.endChild();
 }
 
 void scopesExample(ig::Context& ui)
@@ -1411,40 +1640,137 @@ void scopesExample(ig::Context& ui)
     }
 }
 
+struct Asset
+{
+    int id;
+    int kind;
+};
+
+int g_assetSort = 0;
+int compareAssets(const void* a, const void* b)
+{
+    const Asset& x = *static_cast<const Asset*>(a);
+    const Asset& y = *static_cast<const Asset*>(b);
+    if (g_assetSort == 1 && x.kind != y.kind) return x.kind - y.kind;
+    return g_assetSort == 2 ? y.id - x.id : x.id - y.id;
+}
+
 void assetsExample(ig::Context& ui)
 {
-    static ct::Vector<int> assets;
+    static const ig::StringView kSorts[] = {"By id", "By kind", "Newest first"};
+    static const char* const kKinds[] = {"mesh", "image", "sound"};
+    static const ig::Color kColors[] = {ig::Color(90u, 140u, 210u), ig::Color(110u, 180u, 110u),
+            ig::Color(210u, 150u, 80u)};
+    static ct::Vector<Asset> assets;
     static ig::SelectionStorage selection;
+    static float size = 72.0f;
     static bool filled = false;
     if (!filled)
-        for (int i = 0; i < 60; ++i) assets.push_back(i);
+        for (int i = 0; i < 1000; ++i)
+        {
+            Asset asset;
+            asset.id = i;
+            asset.kind = (i * 7 + i / 5) % 3;
+            assets.push_back(asset);
+        }
     filled = true;
-    ui.pushStyleVar(&ig::Theme::widgetHeight, 56.0f);
-    if (ui.beginChild("assets", 240.0f))
-        deletionList(ui, assets, selection,
+
+    ui.sliderFloat("Icon size", size, 40.0f, 140.0f);
+    if (ui.comboBox("Sort", g_assetSort, ig::Span<const ig::StringView>(kSorts, 3), 220.0f) &&
+            !assets.empty())
+        qsort(assets.data(), assets.size(), sizeof(Asset), compareAssets);
+    char line[64];
+    snprintf(line, sizeof(line), "%d de %d escolhidos; o Delete apaga",
+            static_cast<int>(selection.size()), static_cast<int>(assets.size()));
+    ui.label(line);
+
+    const int count = static_cast<int>(assets.size());
+    const float gapSize = 8.0f;
+    int columns = static_cast<int>((ui.availableWidth() - 24.0f) / (size + gapSize));
+    if (columns < 1) columns = 1;
+    const auto idAt = [&](int index) { return assets[static_cast<size_t>(index)].id; };
+    int first = 0;
+    int last = 0;
+    if (ui.beginVirtualList("assets", (count + columns - 1) / columns, size + gapSize, 260.0f, first,
+                last))
+    {
+        ui.beginMultiSelect("items", count,
                 ig::Context::MultiSelectFlags::ClearOnEscape |
-                        ig::Context::MultiSelectFlags::BoxSelect,
-                96.0f);
-    ui.endChild();
-    ui.popStyleVar();
+                        ig::Context::MultiSelectFlags::BoxSelect);
+        for (int index = first * columns; index < last * columns && index < count; ++index)
+        {
+            const Asset& asset = assets[static_cast<size_t>(index)];
+            const ig::Rect row = ui.virtualListItemRect(index / columns);
+            const ig::Rect tile(row.x + gapSize + static_cast<float>(index % columns) * (size + gapSize),
+                    row.y + gapSize * 0.5f, size, size);
+            const bool chosen = selection.contains(static_cast<uint64_t>(asset.id));
+            ui.pushId(static_cast<uint64_t>(asset.id));
+            ui.setNextSelectionIndex(index);
+            ui.selectable("##asset", chosen, tile);
+            char name[32];
+            snprintf(name, sizeof(name), "%s %d", kKinds[asset.kind], asset.id);
+            const bool several = chosen && selection.size() > 1u;
+            snprintf(line, sizeof(line), "%d assets", static_cast<int>(selection.size()));
+            ui.beginDragSource(static_cast<ig::WidgetId>(asset.id + 1), kAssetDrag,
+                    static_cast<uint64_t>(asset.id), several ? line : name, tile);
+            const float icon = size - 34.0f;
+            ui.drawRectFilledRounded(ig::Rect(tile.x + 17.0f, tile.y + 6.0f, icon, icon), 4.0f,
+                    kColors[asset.kind]);
+            if (size >= 64.0f)
+                ui.drawText(name, ig::Vec2(tile.x + (size - ui.textWidth(name)) * 0.5f,
+                                          tile.y + size - 22.0f),
+                        ui.theme().labelText);
+            ui.popId();
+        }
+        ui.endMultiSelect();
+        ui.endVirtualList();
+        selection.apply(ui.multiSelectRequests(), count, idAt);
+    }
+
+    static int dropped = 0;
+    const ig::Vec2 at = ui.cursor();
+    const ig::Rect zone(at.x, at.y, 260.0f, 32.0f);
+    ui.drawRect(zone, ui.theme().focusColor);
+    snprintf(line, sizeof(line), "Largar aqui (%d recebidos)", dropped);
+    ui.drawText(line, ig::Vec2(zone.x + 8.0f, zone.y + 8.0f), ui.theme().labelText);
+    ig::DragDropPayload payload;
+    if (ui.acceptDragDropTarget(kAssetDrag, zone, payload))
+        dropped += selection.contains(payload.data) ? static_cast<int>(selection.size()) : 1;
+    ui.dummy(zone.width, zone.height);
+
+    if (selection.empty() || !ui.shortcut(ig::KeyCode::Delete, false)) return;
+    size_t kept = 0u;
+    for (int i = 0; i < count; ++i)
+        if (!selection.contains(static_cast<uint64_t>(idAt(i))))
+            assets[kept++] = assets[static_cast<size_t>(i)];
+    assets.resize(kept);
+    selection.clear();
 }
 
 void selectionExamples(ig::Context& ui)
 {
-    static const char* const titles[] = {"Multi-Select (with deletion)",
-            "Multi-Select (dual list box)", "Multi-Select (multiple scopes)",
-            "Multi-Select (tiled assets browser)"};
-    static void (*const examples[])(ig::Context&) = {
-            deletionExample, dualListExample, scopesExample, assetsExample};
-    static bool open[4] = {};
-    for (int i = 0; i < 4; ++i)
+    static const struct
     {
-        ui.treeNode(titles[i], open[i]);
+        const char* title;
+        void (*draw)(ig::Context&);
+    } kExamples[] = {{"Multi-Select (with clipper)", clipperExample},
+            {"Multi-Select (with deletion)", deletionExample},
+            {"Multi-Select (dual list box)", dualListExample},
+            {"Multi-Select (in a table)", tableExample},
+            {"Multi-Select (checkboxes)", checkboxesExample},
+            {"Multi-Select (multiple scopes)", scopesExample},
+            {"Multi-Select (tiled assets browser)", assetsExample},
+            {"Multi-Select (trees)", treesExample},
+            {"Multi-Select (advanced)", advancedExample}};
+    static bool open[9] = {};
+    for (int i = 0; i < 9; ++i)
+    {
+        ui.treeNode(kExamples[i].title, open[i]);
         item();
         if (!open[i]) continue;
         ui.pushId(static_cast<uint64_t>(i));
         ui.indent();
-        examples[i](ui);
+        kExamples[i].draw(ui);
         ui.unindent();
         ui.popId();
     }
@@ -2370,8 +2696,10 @@ int gDemoFontCount = 0;
 ig::FontId gFontDefault;
 ig::TextureId gAtlasTexture;
 
-void setTools(bool styleEditor, bool metrics, bool about)
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts)
 {
+    g_panel.showIdStack = idStack;
+    g_panel.showFontInspector = fonts;
     g_panel.showStyleEditor = styleEditor;
     g_panel.showMetrics = metrics;
     g_panel.showAbout = about;
@@ -2550,6 +2878,7 @@ void loadDemoFonts(ig::FontAtlas& atlas, const char* directory)
 {
     g_atlasWidth = atlas.width();
     g_atlasHeight = atlas.height();
+    g_atlas = &atlas;
     gDemoFontCount = 0;
     // A face 0 é a do painel: a que o atlas já tem, e a que o combo mostra como
     // "default".
@@ -2934,6 +3263,8 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             // o p_open é que manda): por isso um item não é um interruptor.
             if (ui.menuItem("Metrics/Debugger")) g_panel.showMetrics = true;
             if (ui.menuItem("Debug Log")) g_panel.showDebugLog = true;
+            if (ui.menuItem("ID Stack Tool")) g_panel.showIdStack = true;
+            if (ui.menuItem("Font Atlas")) g_panel.showFontInspector = true;
             if (ui.menuItem("Style Editor")) g_panel.showStyleEditor = true;
             if (ui.menuItem("About Dear iGUI")) g_panel.showAbout = true;
             item();
@@ -3016,6 +3347,20 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     if (g_panel.showStyleEditor) styleEditorWindow(ui);
     if (g_panel.showMetrics) metricsWindow(ui);
     if (g_panel.showDebugLog) ui.debugLogWindow(&g_panel.showDebugLog);
+    ui.idStackWindow(&g_panel.showIdStack);
+    if (g_panel.showFontInspector && g_atlas)
+    {
+        static ig::FontInspector inspector;
+        ig::Context::WindowOptions options;
+        options.saveSettings = false;
+        options.scroll = true;
+        if (ui.beginWindow("Font Atlas", ig::Rect(30.0f, 110.0f, 510.0f, 680.0f), options,
+                    &g_panel.showFontInspector))
+        {
+            inspector.draw(ui, *g_atlas);
+            ui.endWindow();
+        }
+    }
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

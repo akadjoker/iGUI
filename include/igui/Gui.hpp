@@ -656,6 +656,8 @@ struct ContextConfig
     bool clickEffect = false;
     float clickEffectSeconds = 0.5f;
     bool debugLog = false;
+    /// @brief tooltip() and beginTooltip() also answer for a disabled item.
+    bool disabledTooltips = false;
     /// @brief The file window geometry is kept in; empty keeps none.
     String windowStatePath;
 };
@@ -1650,7 +1652,9 @@ public:
             AllowWhenBlockedByPopup = 1u << 3,
             /// Basta o rect: ignora o clip (um item a sair de um child conta como
             /// "debaixo do ponteiro" mesmo na parte que o child corta).
-            RectOnly = 1u << 4
+            RectOnly = 1u << 4,
+            /// A disabled item answers too; Delay and Stationary count for it.
+            AllowWhenDisabled = 1u << 5
         };
     };
     bool isItemHovered() const
@@ -1667,6 +1671,9 @@ public:
         const bool wantsActive = (flags & ItemHoverFlags::AllowWhenBlockedByActiveItem) != 0u;
         const bool wantsPopup = (flags & ItemHoverFlags::AllowWhenBlockedByPopup) != 0u;
         const bool wantsRectOnly = (flags & ItemHoverFlags::RectOnly) != 0u;
+        if (item_.hoveredDisabled && (flags & ItemHoverFlags::AllowWhenDisabled) != 0u)
+            return (!wantsDelay || disabledHover_.seconds >= hoverDelay_) &&
+                   (!wantsStationary || disabledHover_.still >= hoverDelay_);
         if (wantsDelay && !item_.hoveredDelayed) return false;
         if (wantsStationary && !item_.hoveredStationary) return false;
         if (!item_.hovered)
@@ -1866,12 +1873,26 @@ public:
     ///        only the clashing ids, clear and copy. The list follows its end while
     ///        it is scrolled there. Opening it records nothing by itself.
     void debugLogWindow(bool* open = nullptr);
+    /// @brief A window with the ids behind the hovered item: the window, every pushId()
+    ///        and the item, with the names at hand. It keeps the last item while the
+    ///        pointer is over the window itself. Closed, it costs nothing.
+    void idStackWindow(bool* open = nullptr);
+    /// @brief The path idStackWindow() shows, "window/node/item"; a level whose name was
+    ///        not at hand is its id in hexadecimal. Empty before an item was hovered.
+    String idStackPath() const;
+    /// @brief How to use the interface, as bullet items in the current window.
+    void userGuide();
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
     bool isKeyPressed(KeyCode key) const;
     // These two need the application to push Event::keyUp() as well.
     bool isKeyDown(KeyCode key) const;
+    /// @brief How many times a held key counts in this frame, at a rate of its own and not
+    ///        the system's: 1 when it goes down, then once every interval seconds after
+    ///        delay. More than 1 in a long frame. An interval of 0 or less counts once
+    ///        more, at the delay.
+    int keyPressedAmount(KeyCode key, float delay, float interval) const;
     bool isKeyReleased(KeyCode key) const;
     bool shortcut(KeyCode key, bool control = true, bool shift = false) const;
     /// @brief The same, with all four modifiers matched exactly (the form above
@@ -2229,7 +2250,11 @@ public:
             /// The Color overloads ignore it.
             InputHsv = 1u << 14,
             /// The picker shows no opacity bar.
-            NoAlphaBar = 1u << 15
+            NoAlphaBar = 1u << 15,
+            /// No swatch beside the fields, so no way into the picker.
+            NoSmallPreview = 1u << 16,
+            /// The picker ignores the reference colour it is given.
+            NoSidePreview = 1u << 17
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
@@ -2626,6 +2651,8 @@ private:
         bool hoveredStationary;
         bool hoveredBlockedByActive;
         bool hoveredBlockedByPopup;
+        // Over a disabled item, which counts as hovered for nothing else.
+        bool hoveredDisabled = false;
 
         ItemStatus()
                 : id(InvalidWidgetId),
@@ -3571,6 +3598,22 @@ private:
     DebugState* debug_ = nullptr;
     bool debugClashesOnly_ = false;
     void debugNote(DebugEvent kind, WidgetId id);
+    struct IdTool;
+    IdTool* idTool_ = nullptr;
+    void idToolName(StringView name);
+    void idToolCapture(WidgetId id);
+    struct HoverClock
+    {
+        WidgetId id = 0u;
+        uint64_t frame = 0u;
+        float seconds = 0.0f;
+        float still = 0.0f;
+        Vec2 position;
+    };
+    HoverClock disabledHover_;
+    bool disabledTooltips_ = false;
+    void hoverDisabled(const Rect& rect, const Rect& clip, WidgetId id);
+    bool tooltipWanted() const;
     bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus,
             PointerButton button, bool forceOpen = false);
     bool pressedPastMenu(const Rect& visible, uint32_t button) const;
@@ -4120,6 +4163,8 @@ private:
     bool keyAlt_[KeyCodeLimit] = {};
     bool keySuper_[KeyCodeLimit] = {};
     bool keyDown_[KeyCodeLimit] = {};
+    uint64_t keyDownFrame_[KeyCodeLimit] = {};
+    double keyDownAt_[KeyCodeLimit] = {};
     bool keyReleased_[KeyCodeLimit] = {};
     // Where a press began, per button (see capturesPointer).
     bool pressCaptured_[3] = {};

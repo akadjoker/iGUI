@@ -173,17 +173,18 @@ void usage()
     printf("usage: compare_gallery [--width=N] [--height=N] [--frames=N] [--hidden]\n"
            "                       [--screenshot=FILE] [--no-vsync] [--font=FILE] [--dump]\n"
            "                       [--fonts-dir=DIR] [--tools=LISTA] [--open-all | --open=SECCAO]\n"
-           "                       [--click=X,Y] [--click2=X,Y] [--hover=X,Y] [--wheel=N]\n"
-           "                       [--font-scale=N] [--help]\n"
+           "                       [--click=X,Y] [--click2=X,Y] [--drop=X,Y] [--hover=X,Y]\n"
+           "                       [--wheel=N] [--font-scale=N] [--help]\n"
            "  --font=FILE e o tipo de letra dos dois paineis; --fonts-dir=DIR (misc/fonts\n"
            "  do ImGui) tem as faces extra que a seccao 'Fonts' mostra, em ambos os lados.\n"
            "  SECCAO e o nome de uma seccao do demo: 'Combo', 'Basic', 'Tables & Columns'.\n"
-           "  LISTA (do --tools) tem 'style', 'metrics' e 'about' (ou 'all'): sao as\n"
-           "  janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
+           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack' e 'fonts'\n"
+           "  (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
            "  --click=X,Y carrega no painel do iGUI nesse ponto (para os popups, que\n"
            "  nao abrem sem rato, aparecerem numa captura), o --hover=X,Y poe o\n"
            "  ponteiro nesse ponto sem clicar (e o que abre um submenu, que abre por\n"
-           "  hover) e o --wheel=N manda N entalhes de roda nesse mesmo ponto.\n");
+           "  hover) e o --drop=X,Y larga nesse ponto o que o --click2 agarrou. O\n"
+           "  --wheel=N manda N entalhes de roda nesse mesmo ponto.\n");
 }
 
 // O --click=X,Y: onde carregar uma vez, no painel do iGUI.
@@ -242,6 +243,9 @@ int main(int argc, char** argv)
     bool click2 = false;
     float click2X = 0.0f;
     float click2Y = 0.0f;
+    bool drop = false;
+    float dropX = 0.0f;
+    float dropY = 0.0f;
     int wheel = 0;
     bool hover = false;
     float hoverX = 0.0f;
@@ -276,6 +280,8 @@ int main(int argc, char** argv)
             click = true;
         else if (parsePoint(arg, "--click2=", click2X, click2Y))
             click2 = true;
+        else if (parsePoint(arg, "--drop=", dropX, dropY))
+            drop = true;
         else if (strncmp(arg, "--wheel=", 8) == 0)
             wheel = atoi(arg + 8);
         else if (parsePoint(arg, "--hover=", hoverX, hoverY))
@@ -398,7 +404,9 @@ int main(int argc, char** argv)
         const bool all = tools == "all";
         igui_gallery::setTools(all || tools.find("style") != std::string::npos,
                 all || tools.find("metrics") != std::string::npos,
-                all || tools.find("about") != std::string::npos);
+                all || tools.find("about") != std::string::npos,
+                all || tools.find("idstack") != std::string::npos,
+                all || tools.find("fonts") != std::string::npos);
     }
     if (!onlySection.empty() && !igui_gallery::setOnlySection(onlySection.c_str()))
     {
@@ -550,7 +558,15 @@ int main(int argc, char** argv)
             if (frame == 6) ui.pushEvent(ig::Event::pointerMove(click2X, click2Y));
             else if (frame == 7)
                 ui.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, click2X, click2Y));
-            else if (frame == 8)
+            else if (drop && frame >= 8 && frame <= 14)
+            {
+                const float t = static_cast<float>(frame - 7) / 7.0f;
+                ui.pushEvent(ig::Event::pointerMove(
+                        click2X + (dropX - click2X) * t, click2Y + (dropY - click2Y) * t));
+            }
+            else if (drop && frame == 16)
+                ui.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, dropX, dropY));
+            else if (!drop && frame == 8)
                 ui.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, click2X, click2Y));
         }
         // --hover=X,Y: põe o ponteiro nesse ponto a partir do frame 5 (sem clicar).

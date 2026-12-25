@@ -75,6 +75,7 @@ target_include_directories(igui_compare_gallery PRIVATE
     "${CMAKE_SOURCE_DIR}/third_party/stb")
 target_link_libraries(igui_compare_gallery PRIVATE
     igui::igui
+    igui::font_inspector
     igui::font
     igui::opengl
     igui::sdl2
