@@ -1030,6 +1030,8 @@ static constexpr float kTabGap = 2.f;
 static constexpr float kTabStart = 4.f;   // before the first tab
 static constexpr float kTabListW = 22.f;  // the button with the list of the tabs
 static constexpr float kTabPad = 10.f;
+static constexpr float kTabCrossOnly = kTabCloseW + 8.f; // the least a named tab can be: its cross
+static constexpr float kTabIconCross = kTabPad + kTabIcon + kTabCloseW + 4.f;
 
 // With icons in it the bar stops only where a tab starts, so none is cut at the left:
 // the first such place from `at` on, or the last one up to it.
@@ -1058,6 +1060,7 @@ void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
     for (auto& tab: leaf->tabs)
     {
         tab.compact = false;
+        tab.cut = false;
         tab.cachedWidth = ctx.font.GetTextWidth(tab.name.c_str()) + kTabPad * 2 + kTabCloseW + (tab.icon != IconId::None ? kTabIcon + 4.f : 0.f);
         total += tab.cachedWidth + kTabGap;
     }
@@ -1075,6 +1078,16 @@ void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
 
     leaf->tabOverflow = total > barWidth;
     const float room = Math::max2(0.f, leaf->tabOverflow && barWidth > kTabListW * 2.f ? barWidth - kTabListW : barWidth);
+    // No tab is wider than what the bar has, or its cross could not be reached.
+    if (leaf->tabOverflow)
+        for (auto& tab: leaf->tabs)
+        {
+            const float most = Math::max2(kTabCrossOnly, room - kTabStart);
+            if (tab.compact || tab.cachedWidth <= most) continue;
+            total += most - tab.cachedWidth;
+            tab.cachedWidth = most;
+            tab.cut = true;
+        }
     const Widget* current = leaf->currentTab >= 0 && leaf->currentTab < count ? leaf->tabs[leaf->currentTab].content : nullptr;
     if (leaf->tabOverflow && current && (current != leaf->shownTab || room != leaf->tabRoom))
     {
@@ -1091,8 +1104,8 @@ void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
     float left = kTabStart - leaf->tabScroll;
     for (auto& tab: leaf->tabs)
     {
-        // A named tab may lose the end of its name, never its icon.
-        const float whole = tab.compact ? tab.cachedWidth : kTabPad + kTabIcon;
+        // A named tab may lose the end of its name, never its icon, nor its cross once it is cut to the bar.
+        const float whole = tab.compact ? tab.cachedWidth : tab.cut ? tab.cachedWidth - 5.f : kTabPad + kTabIcon;
         tab.shown = !leaf->tabOverflow || tab.icon == IconId::None || (left >= 0.f && left + whole <= room + 1.f); // (the scroll lost a fraction)
         left += tab.cachedWidth + kTabGap;
     }
@@ -1140,7 +1153,8 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
             Color tc = active ? dc.tabTextActive : dc.tabText;
             float asc = setupFont(ctx, tc, 12.f);
             float nameX = tx + kTabPad;
-            if (tab.icon != IconId::None)
+            // In a tab too narrow for both, the cross stays.
+            if (tab.icon != IconId::None && (tab.compact || tw >= kTabIconCross))
             {
                 ctx.drawIcon(tab.icon, tab.compact ? floorf(tx + (tw - kTabIcon) * 0.5f) : tx + kTabPad - 2.f,
                         floorf(barR.y + (barR.h - kTabIcon) * 0.5f), kTabIcon, tc);
@@ -1151,9 +1165,23 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
                 tx += tw + kTabGap;
                 continue;
             }
-            ctx.pushClip(leaf->tabOverflow ? tabsR : barR);
-            ctx.font.Print(tab.name.c_str(), nameX, barR.y + (barR.h - 12.f) * 0.5f + asc);
-            ctx.popClip();
+            const float nameY = barR.y + (barR.h - 12.f) * 0.5f;
+            if (tab.cut)
+            {
+                const Rect name(nameX, barR.y, tx + tw - kTabCloseW - 4.f - nameX, barR.h);
+                if (name.w > 0.f)
+                {
+                    ctx.pushClip(name);
+                    ctx.printElided(name, tab.name, nameY + asc, asc, tab.nameMemo);
+                    ctx.popClip();
+                }
+            }
+            else
+            {
+                ctx.pushClip(leaf->tabOverflow ? tabsR : barR);
+                ctx.font.Print(tab.name.c_str(), nameX, nameY + asc);
+                ctx.popClip();
+            }
 
             // close button: a cross at the right of the tab, brighter under the mouse
             const bool hot = (hoverCloseNode_ == leaf && hoverCloseIdx_ == i);
@@ -1586,7 +1614,7 @@ void DockPanel::onMouseMove(MouseEvent& e)
             markDirty();
         }
         const int over = leaf ? hitTab(leaf, abs.x, abs.y, e.x, e.y) : -1;
-        showTabTip(over >= 0 && leaf->tabs[over].compact ? leaf->tabs[over].name : String());
+        showTabTip(over >= 0 && (leaf->tabs[over].compact || leaf->tabs[over].cut) ? leaf->tabs[over].name : String());
     }
 
     if (drag_.active)

@@ -53,6 +53,8 @@ struct DockNode
         IconId icon = IconId::None;
         bool compact = false; // only its icon is drawn: the names do not fit
         bool shown = true;    // false when its icon would be cut by the edge of the bar
+        bool cut = false;     // wider than the bar: the name ends in an ellipsis before the cross
+        ElideMemo nameMemo;
     };
     ct::Vector<Tab> tabs;
     int currentTab = 0;
