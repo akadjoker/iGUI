@@ -69,6 +69,12 @@ struct WindowState
     float scrollRequest = -1.0f;
     // Width the scrollbar takes from the content this frame.
     float scrollbarWidth = 0.0f;
+    // The same sideways: whether it scrolls, how far, and the height of the bar.
+    bool scrollsX = false;
+    Vec2 scrollSize = Vec2(); // the measured content alone, no frame and no bars
+    float scrollX = 0.0f;
+    float scrollRequestX = -1.0f;
+    float scrollbarHeight = 0.0f;
     // Geometry came from the state file before the viewport was known: it is
     // fitted to it on the first frame the window is submitted.
     bool clampToViewport = false;
@@ -640,6 +646,9 @@ public:
         Vec2 pivot = Vec2(0.0f, 0.0f);
         // Content taller than the window scrolls, with the wheel and a bar.
         bool scroll = false;
+        // The same for content wider than the window. Items that fill the width
+        // take the visible one.
+        bool scrollX = false;
         // false: the pointer goes through the window to whatever is below it.
         bool inputs = true;
         // false: stays behind the other windows when clicked.
@@ -1948,6 +1957,27 @@ public:
     // Clipped, vertically scrollable content region. height is required; width
     // defaults to the remaining window width.
     bool beginChild(StringView id, float height, bool border = true, float width = 0.0f);
+    struct ChildOptions
+    {
+        // 0 is the width an item would take, and the height left in the container.
+        float width = 0.0f;
+        float height = 0.0f;
+        bool border = true;
+        // Content wider than the region scrolls: wheelX, Shift + wheel and a bar.
+        bool scrollX = false;
+        // The right and the bottom edge can be dragged. The size is kept in the
+        // Context, over width and height.
+        bool resizeX = false;
+        bool resizeY = false;
+        // As tall as what the last frame put in it, between the two limits below;
+        // height is not used.
+        bool autoHeight = false;
+        // Limits for resizeX/Y and autoHeight; 0 is no limit.
+        Vec2 minimumSize = Vec2(0.0f, 0.0f);
+        Vec2 maximumSize = Vec2(0.0f, 0.0f);
+    };
+    /// @brief beginChild() with a size that can be left out, dragged or taken from the content.
+    bool beginChild(StringView id, const ChildOptions& options);
     void endChild();
     // Editor-style docking. Register panels each frame; only the active tab in
     // each region returns true. Tabs can be dragged between regions; tabs and
@@ -2124,6 +2154,10 @@ public:
     float scrollY() const;
     float maximumScrollY() const;
     void setScrollY(float offset);
+    /// @brief The same for ChildOptions::scrollX and WindowOptions::scrollX.
+    float scrollX() const;
+    float maximumScrollX() const;
+    void setScrollX(float offset);
     // Brings the last item into view: 0 puts it at the top, 0.5 in the middle and
     // 1 at the bottom. A log that follows its end:
     //   if (gui.scrollY() >= gui.maximumScrollY()) gui.scrollToItem(1.0f);
@@ -2296,6 +2330,14 @@ private:
         float offset;
         float contentHeight;
         float request = -1.0f; // see WindowState::scrollRequest
+        float offsetX = 0.0f;
+        float contentWidth = 0.0f;
+        float requestX = -1.0f;
+        float barHeight = 0.0f; // of the horizontal bar, 0 while it is not shown
+        bool measured = false;
+        // Dragged size, 0 while untouched, and where in the edge it was grabbed
+        Vec2 size = Vec2(0.0f, 0.0f);
+        Vec2 grab = Vec2(0.0f, 0.0f);
 
         ChildScrollState()
                 : offset(0.0f),
@@ -2359,6 +2401,9 @@ private:
         // How many dock panels were open when the child began: the child is inside
         // the innermost one only when no panel was opened after it.
         uint32_t dockDepth;
+        // How far the content is moved to the left (ChildOptions::scrollX).
+        float scrollX = 0.0f;
+        bool scrollsX = false;
 
         ChildState()
                 : parentLayout(),
@@ -3680,12 +3725,17 @@ private:
     void endWindowContent(WindowState& window);
     Rect windowContentArea(const WindowState& window) const;
     bool windowIsScrollTarget() const;
-    // One vertical bar, shared by the windows and the child areas.
-    void dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentHeight,
-            float& offset);
-    void drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentHeight,
-            float offset);
-    Rect scrollbarThumb(const Rect& bar, float contentHeight, float offset) const;
+    bool windowScrollsX() const;
+    // One bar, shared by the windows and the child areas.
+    void dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentSize,
+            float& offset, bool horizontal = false);
+    void drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentSize,
+            float offset, bool horizontal = false);
+    Rect scrollbarThumb(const Rect& bar, float contentSize, float offset, bool horizontal = false) const;
+    // The wheel sideways: wheelX, or wheelY with Shift. nullptr when there is none.
+    float* sidewaysWheel();
+    void dragChildEdges(ChildScrollState& scroll, WidgetId id, const ChildOptions& options, Rect& outer,
+            const Rect& clip);
     // Whether the wheel over a scroll area belongs to this area (the innermost
     // one under the pointer last frame); an area that cannot scroll leaves it to
     // the one around it.

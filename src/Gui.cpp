@@ -1927,6 +1927,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->allowResize = options.resize;
     window->saveSettings = options.saveSettings;
     window->scroll = options.scroll;
+    window->scrollsX = options.scrollX;
     window->autoResize = options.autoResize;
     window->inputs = options.inputs;
     window->raiseOnFocus = options.raiseOnFocus;
@@ -2188,98 +2189,137 @@ Rect Context::windowContentArea(const WindowState& window) const
     const float titleHeight = window.showTitleBar ? theme_.titleBarHeight : 0.0f;
     const float padding = window.useClientArea ? 0.0f : theme_.windowPadding;
     const float width = window.bounds.width - padding * 2.0f - window.scrollbarWidth;
-    const float height = window.bounds.height - titleHeight - padding * 2.0f;
+    const float height =
+            window.bounds.height - titleHeight - padding * 2.0f - window.scrollbarHeight;
     return Rect(window.bounds.x + padding, window.bounds.y + titleHeight + padding,
             width > 0.0f ? width : 0.0f, height > 0.0f ? height : 0.0f);
 }
 
-Rect Context::scrollbarThumb(const Rect& bar, float contentHeight, float offset) const
+Rect Context::scrollbarThumb(const Rect& bar, float contentSize, float offset, bool horizontal) const
 {
-    const float requested = bar.height * bar.height / contentHeight;
-    const float height =
-            requested > theme_.scrollbarMinThumb ? requested : theme_.scrollbarMinThumb;
-    const float travel = bar.height - height;
-    const float maximum = contentHeight - bar.height;
-    const float y = travel > 0.0f && maximum > 0.0f ? bar.y + travel * offset / maximum : bar.y;
-    return Rect(bar.x, y, bar.width, height);
+    const float length = horizontal ? bar.width : bar.height;
+    const float requested = length * length / contentSize;
+    const float size = requested > theme_.scrollbarMinThumb ? requested : theme_.scrollbarMinThumb;
+    const float travel = length - size;
+    const float maximum = contentSize - length;
+    const float at = travel > 0.0f && maximum > 0.0f ? travel * offset / maximum : 0.0f;
+    return horizontal ? Rect(bar.x + at, bar.y, size, bar.height)
+                      : Rect(bar.x, bar.y + at, bar.width, size);
 }
 
-void Context::dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentHeight,
-        float& offset)
+void Context::dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentSize,
+        float& offset, bool horizontal)
 {
     const uint32_t left = buttonIndex(PointerButton::Left);
     if (pointerPressedIn(intersect(bar, clip), left) && activeWidget_ == InvalidWidgetId)
         activeWidget_ = id;
     if (activeWidget_ != id) return;
-    const Rect thumb = scrollbarThumb(bar, contentHeight, offset);
-    const float travel = bar.height - thumb.height;
+    const Rect thumb = scrollbarThumb(bar, contentSize, offset, horizontal);
+    const float length = horizontal ? bar.width : bar.height;
+    const float half = (horizontal ? thumb.width : thumb.height) * 0.5f;
+    const float at = horizontal ? pointer_.position.x - bar.x : pointer_.position.y - bar.y;
+    const float travel = length - half * 2.0f;
     if (pointer_.down[left] && travel > 0.0f)
-        offset = clamp((pointer_.position.y - bar.y - thumb.height * 0.5f) / travel, 0.0f, 1.0f) *
-                 (contentHeight - bar.height);
+        offset = clamp((at - half) / travel, 0.0f, 1.0f) * (contentSize - length);
     if (pointer_.released[left]) activeWidget_ = InvalidWidgetId;
 }
 
-void Context::drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip,
-        float contentHeight, float offset)
+void Context::drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentSize,
+        float offset, bool horizontal)
 {
     drawList.addRectFilled(bar, theme_.inputBg, clip);
-    drawList.addRectFilled(scrollbarThumb(bar, contentHeight, offset), theme_.scrollbarThumb, clip);
+    drawList.addRectFilled(scrollbarThumb(bar, contentSize, offset, horizontal),
+            theme_.scrollbarThumb, clip);
+}
+
+float* Context::sidewaysWheel()
+{
+    if (pointer_.wheelX != 0.0f) return &pointer_.wheelX;
+    return pointer_.wheelY != 0.0f && isKeyDown(KeyCode::Shift) ? &pointer_.wheelY : nullptr;
 }
 
 void Context::beginWindowScroll(WindowState& window)
 {
     window.scrollbarWidth = 0.0f;
-    if (!window.scroll)
-    {
-        window.scrollY = 0.0f;
-        return;
-    }
+    window.scrollbarHeight = 0.0f;
     const Rect area = windowContentArea(window);
-    const float contentHeight = window.measured ? window.contentSize.y -
-                                        (window.bounds.height - area.height) : 0.0f;
-    const float maximum = contentHeight - area.height;
-    if (maximum <= 0.5f || area.height <= 0.0f)
-    {
-        window.scrollY = 0.0f;
-        return;
-    }
-    const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    const bool usable = window.measured && area.width > 0.0f && area.height > 0.0f;
+    const float contentHeight = usable ? window.scrollSize.y : 0.0f;
+    const float contentWidth = usable ? window.scrollSize.x : 0.0f;
     const float barWidth = theme_.scrollbarWidth * 0.65f;
-    const Rect bar(area.x + area.width - barWidth, area.y, barWidth, area.height);
+    const float strip = barWidth + theme_.padding * 0.5f;
+    bool vertical = window.scroll && contentHeight - area.height > 0.5f;
+    const bool horizontal =
+            window.scrollsX && contentWidth - area.width + (vertical ? strip : 0.0f) > 0.5f;
+    if (horizontal && window.scroll && contentHeight - area.height + strip > 0.5f) vertical = true;
+    if (!vertical) window.scrollY = 0.0f;
+    if (!horizontal) window.scrollX = 0.0f;
+    if (!vertical && !horizontal) return;
+
+    const Rect viewport(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    const Rect body(window.bounds.x, area.y - theme_.windowPadding, window.bounds.width,
+            area.height + theme_.windowPadding * 2.0f);
+    const float viewWidth = area.width - (vertical ? strip : 0.0f);
+    const float viewHeight = area.height - (horizontal ? strip : 0.0f);
+    float* sideways = horizontal ? sidewaysWheel() : nullptr;
+    const bool wheel = ownWheelArea(combineIds(window.id, 0x5748454c4cull), body, 0u,
+                               vertical || sideways) &&
+                       pointerOver(intersect(body, viewport));
+    if (horizontal)
+    {
+        const Rect bar(area.x, area.y + area.height - barWidth, viewWidth, barWidth);
+        const float maximum = contentWidth - viewWidth;
+        window.scrollX = clamp(window.scrollX, 0.0f, maximum);
+        dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4c58ull), contentWidth,
+                window.scrollX, true);
+        if (wheel && sideways)
+        {
+            window.scrollX = clamp(window.scrollX - *sideways * theme_.widgetHeight, 0.0f, maximum);
+            *sideways = 0.0f;
+        }
+        drawScrollbar(window.drawList, bar, viewport, contentWidth, window.scrollX, true);
+        window.scrollbarHeight = strip;
+        layout_.origin.x -= window.scrollX;
+        layout_.baseOriginX -= window.scrollX;
+        layout_.cursor.x -= window.scrollX;
+        layout_.fitRight = layout_.origin.x;
+    }
+    if (!vertical) return;
+    const Rect bar(area.x + area.width - barWidth, area.y, barWidth, viewHeight);
+    const float maximum = contentHeight - viewHeight;
     window.scrollY = clamp(window.scrollY, 0.0f, maximum);
     dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4cull), contentHeight,
             window.scrollY);
-    const Rect body(window.bounds.x, area.y - theme_.windowPadding, window.bounds.width,
-            area.height + theme_.windowPadding * 2.0f);
-    if (ownWheelArea(combineIds(window.id, 0x5748454c4cull), body, 0u, true) &&
-            pointer_.wheelY != 0.0f && pointerOver(intersect(body, viewport)))
+    if (wheel && pointer_.wheelY != 0.0f)
     {
         window.scrollY = clamp(window.scrollY - pointer_.wheelY * theme_.widgetHeight, 0.0f,
                 maximum);
         pointer_.wheelY = 0.0f;
     }
     drawScrollbar(window.drawList, bar, viewport, contentHeight, window.scrollY);
-    window.scrollbarWidth = barWidth + theme_.padding * 0.5f;
+    window.scrollbarWidth = strip;
     layout_.cursor.y -= window.scrollY;
     layout_.lineTop = layout_.cursor.y;
 }
 
 void Context::endWindowContent(WindowState& window)
 {
-    if (!window.scroll && !window.autoResize) return;
+    if (!window.scroll && !window.scrollsX && !window.autoResize) return;
     // A child or a popup left open has swapped the layout: keep the last measure.
     if (!childStack_.empty() || !layout_.hasExtent)
     {
-        if (childStack_.empty()) window.contentSize = Vec2();
+        if (childStack_.empty()) window.contentSize = window.scrollSize = Vec2();
         window.measured = childStack_.empty() || window.measured;
         window.scrollRequest = -1.0f;
+        window.scrollRequestX = -1.0f;
         return;
     }
     const Rect area = windowContentArea(window);
     const float frameHeight = window.bounds.height - area.height;
     const float padding = window.useClientArea ? 0.0f : theme_.windowPadding;
     const float contentHeight = layout_.contentExtent.y + window.scrollY - area.y;
-    float width = larger(layout_.fitRight - area.x, 0.0f) + padding * 2.0f + window.scrollbarWidth;
+    const float contentWidth = larger(layout_.fitRight + window.scrollX - area.x, 0.0f);
+    float width = contentWidth + padding * 2.0f + window.scrollbarWidth;
     if (window.autoResize && window.showTitleBar)
     {
         const float buttons = (window.closable ? 1.0f : 0.0f) +
@@ -2292,10 +2332,14 @@ void Context::endWindowContent(WindowState& window)
     }
     // Whole pixels: text widths are fractions and the edge must not shimmer.
     window.contentSize = Vec2(ceilf(width), ceilf(contentHeight + frameHeight));
+    window.scrollSize = Vec2(contentWidth, window.contentSize.y - frameHeight);
     window.measured = true;
     if (window.scrollRequest >= 0.0f) window.scrollY = window.scrollRequest;
     window.scrollRequest = -1.0f;
     window.scrollY = clamp(window.scrollY, 0.0f, larger(contentHeight - area.height, 0.0f));
+    if (window.scrollRequestX >= 0.0f) window.scrollX = window.scrollRequestX;
+    window.scrollRequestX = -1.0f;
+    window.scrollX = clamp(window.scrollX, 0.0f, larger(contentWidth - area.width, 0.0f));
 }
 
 bool Context::windowIsScrollTarget() const
@@ -2336,6 +2380,47 @@ void Context::setScrollY(float offset)
     {
         ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
         if (scroll) scroll->request = offset;
+    }
+}
+
+bool Context::windowScrollsX() const
+{
+    const WindowState* window = currentWindow();
+    return window && window->scrollsX && childStack_.empty() && dockPanelStack_.empty();
+}
+
+float Context::scrollX() const
+{
+    if (windowScrollsX()) return currentWindow()->scrollX;
+    if (childStack_.empty()) return 0.0f;
+    const ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+    return scroll ? scroll->offsetX : 0.0f;
+}
+
+float Context::maximumScrollX() const
+{
+    float hidden = 0.0f;
+    if (windowScrollsX())
+    {
+        const WindowState* window = currentWindow();
+        if (window->measured) hidden = window->scrollSize.x - windowContentArea(*window).width;
+    }
+    else if (!childStack_.empty() && childStack_.back().scrollsX)
+    {
+        const ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+        if (scroll) hidden = scroll->contentWidth - childStack_.back().content.width;
+    }
+    return hidden > 0.5f ? hidden : 0.0f;
+}
+
+void Context::setScrollX(float offset)
+{
+    if (!(offset >= 0.0f)) offset = 0.0f;
+    if (windowScrollsX()) currentWindow()->scrollRequestX = offset;
+    else if (!childStack_.empty() && childStack_.back().scrollsX)
+    {
+        ChildScrollState* scroll = childScrolls_.find(childStack_.back().id);
+        if (scroll) scroll->requestX = offset;
     }
 }
 
@@ -11679,22 +11764,103 @@ bool Context::smallImageButton(StringView labelText, TextureId texture, float si
 
 bool Context::beginChild(StringView idText, float height, bool border, float width)
 {
+    if (height <= 0.0f) return false;
+    ChildOptions options;
+    options.height = height;
+    options.border = border;
+    options.width = width;
+    return beginChild(idText, options);
+}
+
+// The right edge, the bottom one and the corner of a child, inside its padding.
+void Context::dragChildEdges(ChildScrollState& scroll, WidgetId id, const ChildOptions& options,
+        Rect& outer, const Rect& clip)
+{
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    const WidgetId rightId = combineIds(id, 0x45444745ull);
+    const WidgetId bottomId = combineIds(id, 0x45444746ull);
+    const WidgetId cornerId = combineIds(id, 0x45444747ull);
+    const float band = larger(theme_.padding, 4.0f);
+    const Vec2 at = pointer_.position;
+    const bool over = pointerOver(intersect(outer, clip));
+    const bool overRight = over && options.resizeX && at.x >= outer.right() - band;
+    const bool overBottom = over && options.resizeY && at.y >= outer.bottom() - band;
+    if ((overRight || overBottom) && activeWidget_ == InvalidWidgetId &&
+            pointerPressedIn(intersect(outer, clip), left))
+    {
+        activeWidget_ = overRight && overBottom ? cornerId : overRight ? rightId : bottomId;
+        scroll.grab = Vec2(outer.right() - at.x, outer.bottom() - at.y);
+    }
+    const bool corner = activeWidget_ == cornerId;
+    const bool dragX = corner || activeWidget_ == rightId;
+    const bool dragY = corner || activeWidget_ == bottomId;
+    if (dragX || dragY)
+    {
+        const float least = theme_.widgetHeight + theme_.padding * 2.0f;
+        const Vec2 most = options.maximumSize;
+        if (dragX)
+        {
+            scroll.size.x = larger(at.x + scroll.grab.x - outer.x, larger(options.minimumSize.x, least));
+            if (most.x > 0.0f && scroll.size.x > most.x) scroll.size.x = most.x;
+            outer.width = scroll.size.x;
+        }
+        if (dragY)
+        {
+            scroll.size.y = larger(at.y + scroll.grab.y - outer.y, larger(options.minimumSize.y, least));
+            if (most.y > 0.0f && scroll.size.y > most.y) scroll.size.y = most.y;
+            outer.height = scroll.size.y;
+        }
+        if (!pointer_.down[left]) activeWidget_ = InvalidWidgetId;
+    }
+    const bool free = activeWidget_ == InvalidWidgetId;
+    const bool showX = dragX || (free && overRight), showY = dragY || (free && overBottom);
+    if (showX || showY)
+        pointerCursor_ = showX && showY ? PointerCursor::Move
+                         : showX        ? PointerCursor::ResizeHorizontal
+                                        : PointerCursor::ResizeVertical;
+}
+
+bool Context::beginChild(StringView idText, const ChildOptions& options)
+{
     WindowState* window = currentWindow();
     DrawList* drawList = currentDrawList();
-    if (!window || !drawList || height <= 0.0f || tableActive_ || propertyRowActive_) return false;
-    const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
+    if (!window || !drawList || tableActive_ || propertyRowActive_) return false;
+    const WidgetId id = combineIds(makeWidgetId(idText), 0x4348494c44ull);
+    ChildScrollState* scroll = childScrolls_.find(id);
+    const float padding = theme_.padding;
+    const bool resizable = options.resizeX || (options.resizeY && !options.autoHeight);
+
+    float resolvedWidth = options.width > 0.0f ? options.width : calcItemWidth();
     layout_.nextItemWidth = 0.0f;
-    if (resolvedWidth <= 0.0f) return false;
-    const Rect outer(layout_.cursor.x, layout_.cursor.y, resolvedWidth, height);
+    float height = options.height > 0.0f ? options.height : availableHeight();
+    if (options.autoHeight)
+    {
+        height = theme_.widgetHeight + padding * 2.0f;
+        if (scroll && scroll->measured)
+            height = ceilf(scroll->contentHeight) + padding * 2.0f + scroll->barHeight;
+        height = larger(height, options.minimumSize.y);
+        if (options.maximumSize.y > 0.0f && height > options.maximumSize.y)
+            height = options.maximumSize.y;
+    }
+    if (scroll && options.resizeX && scroll->size.x > 0.0f) resolvedWidth = scroll->size.x;
+    if (scroll && options.resizeY && !options.autoHeight && scroll->size.y > 0.0f)
+        height = scroll->size.y;
+    if (resolvedWidth <= 0.0f || height <= 0.0f) return false;
+
+    Rect outer(layout_.cursor.x, layout_.cursor.y, resolvedWidth, height);
     const Rect parentClip = contentClip();
-    if (intersect(outer, parentClip).width <= 0.0f || intersect(outer, parentClip).height <= 0.0f)
+    if (scroll && resizable)
+    {
+        ChildOptions edges = options;
+        edges.resizeY = options.resizeY && !options.autoHeight;
+        dragChildEdges(*scroll, id, edges, outer, parentClip);
+    }
+    const Rect shown = intersect(outer, parentClip);
+    if (shown.width <= 0.0f || shown.height <= 0.0f)
     {
         advanceLayout(outer);
         return false;
     }
-
-    const WidgetId id = combineIds(makeWidgetId(idText), 0x4348494c44ull);
-    ChildScrollState* scroll = childScrolls_.find(id);
     if (!scroll)
     {
         childScrolls_.put(id, ChildScrollState());
@@ -11702,56 +11868,65 @@ bool Context::beginChild(StringView idText, float height, bool border, float wid
     }
     if (!scroll) return false;
 
-    const float padding = theme_.padding;
-    const float usableHeight = height - padding * 2.0f;
-    const bool hadScrollbar = scroll->contentHeight > usableHeight;
-    const float scrollbarWidth = hadScrollbar ? theme_.scrollbarWidth * 0.65f : 0.0f;
-    const Rect content(outer.x + padding, outer.y + padding,
-            resolvedWidth - padding * 2.0f - scrollbarWidth,
-            usableHeight > 0.0f ? usableHeight : 0.0f);
+    const float strip = theme_.scrollbarWidth * 0.65f;
+    const float fullWidth = outer.width - padding * 2.0f;
+    const float fullHeight = outer.height - padding * 2.0f;
+    bool vertical = scroll->contentHeight > fullHeight;
+    const bool horizontal = options.scrollX &&
+            scroll->contentWidth - fullWidth + (vertical ? strip : 0.0f) > 0.5f;
+    if (horizontal && scroll->contentHeight > fullHeight - strip) vertical = true;
+    scroll->barHeight = horizontal ? strip : 0.0f;
+    const Rect content(outer.x + padding, outer.y + padding, fullWidth - (vertical ? strip : 0.0f),
+            larger(fullHeight - scroll->barHeight, 0.0f));
     if (content.width <= 0.0f || content.height <= 0.0f) return false;
-    const float maximumScroll =
-            scroll->contentHeight > content.height ? scroll->contentHeight - content.height : 0.0f;
-    if (scroll->offset > maximumScroll) scroll->offset = maximumScroll;
-    if (scroll->offset < 0.0f) scroll->offset = 0.0f;
-    if (hadScrollbar)
+    const float maximumY = larger(scroll->contentHeight - content.height, 0.0f);
+    const float maximumX = horizontal ? larger(scroll->contentWidth - content.width, 0.0f) : 0.0f;
+    scroll->offset = clamp(scroll->offset, 0.0f, maximumY);
+    scroll->offsetX = clamp(scroll->offsetX, 0.0f, maximumX);
+    if (vertical)
+        dragScrollbar(Rect(content.right(), content.y, strip, content.height), parentClip,
+                combineIds(id, 0x5343524f4c4cull), scroll->contentHeight, scroll->offset);
+    if (horizontal)
+        dragScrollbar(Rect(content.x, content.bottom(), content.width, strip), parentClip,
+                combineIds(id, 0x5343524f4c4c58ull), scroll->contentWidth, scroll->offsetX, true);
+    float* sideways = maximumX > 0.0f ? sidewaysWheel() : nullptr;
+    const bool wheel = ownWheelArea(id, outer, static_cast<uint32_t>(childStack_.size()),
+                               maximumY > 0.0f || sideways) &&
+                       pointerOver(shown);
+    if (wheel && sideways)
     {
-        const float barWidth = theme_.scrollbarWidth * 0.65f;
-        const Rect bar(outer.x + outer.width - padding - barWidth, content.y, barWidth,
-                content.height);
-        dragScrollbar(bar, parentClip, combineIds(id, 0x5343524f4c4cull), scroll->contentHeight,
-                scroll->offset);
+        scroll->offsetX = clamp(scroll->offsetX - *sideways * theme_.widgetHeight, 0.0f, maximumX);
+        *sideways = 0.0f;
     }
-    const bool wheelMine = ownWheelArea(id, outer, static_cast<uint32_t>(childStack_.size()),
-            maximumScroll > 0.0f);
-    if (maximumScroll > 0.0f && wheelMine && pointer_.wheelY != 0.0f &&
-            pointerOver(intersect(outer, parentClip)))
+    if (wheel && maximumY > 0.0f && pointer_.wheelY != 0.0f)
     {
-        scroll->offset -= pointer_.wheelY * theme_.widgetHeight;
-        if (scroll->offset < 0.0f) scroll->offset = 0.0f;
-        if (scroll->offset > maximumScroll) scroll->offset = maximumScroll;
+        scroll->offset = clamp(scroll->offset - pointer_.wheelY * theme_.widgetHeight, 0.0f, maximumY);
         pointer_.wheelY = 0.0f;
     }
 
     drawList->addRectFilled(outer, theme_.panelColor, parentClip);
-    if (border) drawList->addRect(outer, theme_.borderColor, parentClip);
+    if (options.border) drawList->addRect(outer, theme_.borderColor, parentClip);
     ChildState state;
     state.parentLayout = layout_;
     state.outer = outer;
     state.content = content;
     state.parentClip = parentClip;
     state.id = id;
-    state.border = border;
+    state.border = options.border;
     state.dockDepth = static_cast<uint32_t>(dockPanelStack_.size());
+    state.scrollX = scroll->offsetX;
+    state.scrollsX = options.scrollX;
     childStack_.push_back(state);
     const WidgetId parentId = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     idStack_.push_back(combineIds(parentId, id));
-    layout_.origin = Vec2(content.x, content.y);
-    layout_.cursor = Vec2(content.x, content.y - scroll->offset);
-    layout_.baseOriginX = content.x;
+    const float left = content.x - scroll->offsetX;
+    layout_.origin = Vec2(left, content.y);
+    layout_.cursor = Vec2(left, content.y - scroll->offset);
+    layout_.baseOriginX = left;
     layout_.lastItem = Rect();
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
+    layout_.fitRight = left;
     return true;
 }
 
@@ -11761,41 +11936,41 @@ void Context::endChild()
     const ChildState state = childStack_.back();
     ChildScrollState* scroll = childScrolls_.find(state.id);
     const float offset = scroll ? scroll->offset : 0.0f;
-    float contentBottom = state.content.y;
-    if (layout_.hasLastItem || layout_.hasExtent)
+    float bottom = state.content.y - offset;
+    if (layout_.hasLastItem)
     {
-        float bottom = state.content.y - offset;
-        if (layout_.hasLastItem)
-        {
-            if (layout_.lastItem.y + layout_.lastItem.height > bottom)
-                bottom = layout_.lastItem.y + layout_.lastItem.height;
-            if (layout_.lineTop + layout_.lineHeight > bottom)
-                bottom = layout_.lineTop + layout_.lineHeight;
-        }
-        if (layout_.hasExtent && layout_.contentExtent.y > bottom) bottom = layout_.contentExtent.y;
-        contentBottom = bottom + offset;
+        bottom = larger(bottom, layout_.lastItem.y + layout_.lastItem.height);
+        bottom = larger(bottom, layout_.lineTop + layout_.lineHeight);
     }
-    const float contentHeight =
-            contentBottom > state.content.y ? contentBottom - state.content.y : 0.0f;
+    if (layout_.hasExtent) bottom = larger(bottom, layout_.contentExtent.y);
+    const float contentHeight = larger(bottom + offset - state.content.y, 0.0f);
     if (scroll)
     {
+        DrawList* drawList = currentDrawList();
+        const float strip = theme_.scrollbarWidth * 0.65f;
+        const float maximumY = larger(contentHeight - state.content.height, 0.0f);
         scroll->contentHeight = contentHeight;
-        const float maximumScroll =
-                contentHeight > state.content.height ? contentHeight - state.content.height : 0.0f;
+        scroll->measured = true;
         if (scroll->request >= 0.0f) scroll->offset = scroll->request;
         scroll->request = -1.0f;
-        if (scroll->offset > maximumScroll) scroll->offset = maximumScroll;
-        if (scroll->offset < 0.0f) scroll->offset = 0.0f;
-        if (maximumScroll > 0.0f)
+        scroll->offset = clamp(scroll->offset, 0.0f, maximumY);
+        if (maximumY > 0.0f && drawList)
+            drawScrollbar(*drawList,
+                    Rect(state.outer.right() - theme_.padding - strip, state.content.y, strip,
+                            state.content.height),
+                    state.parentClip, contentHeight, scroll->offset);
+        if (state.scrollsX)
         {
-            DrawList* drawList = currentDrawList();
-            if (drawList)
-            {
-                const float barWidth = theme_.scrollbarWidth * 0.65f;
-                const Rect bar(state.outer.x + state.outer.width - theme_.padding - barWidth,
-                        state.content.y, barWidth, state.content.height);
-                drawScrollbar(*drawList, bar, state.parentClip, contentHeight, scroll->offset);
-            }
+            scroll->contentWidth =
+                    larger(layout_.fitRight + state.scrollX - state.content.x, 0.0f);
+            const float maximumX = larger(scroll->contentWidth - state.content.width, 0.0f);
+            if (scroll->requestX >= 0.0f) scroll->offsetX = scroll->requestX;
+            scroll->requestX = -1.0f;
+            scroll->offsetX = clamp(scroll->offsetX, 0.0f, maximumX);
+            if (scroll->barHeight > 0.0f && maximumX > 0.0f && drawList)
+                drawScrollbar(*drawList,
+                        Rect(state.content.x, state.content.bottom(), state.content.width, strip),
+                        state.parentClip, scroll->contentWidth, scroll->offsetX, true);
         }
     }
     childStack_.pop_back();
@@ -14486,7 +14661,7 @@ float Context::availableHeight() const
     else
     {
         const float padding = window->useClientArea ? 0.0f : theme_.windowPadding;
-        bottom = window->bounds.y + window->bounds.height - padding;
+        bottom = window->bounds.y + window->bounds.height - padding - window->scrollbarHeight;
         const bool childInside =
                 !childStack_.empty() && childStack_.back().dockDepth >= dockPanelStack_.size();
         if (!dockPanelStack_.empty() && !childInside)
@@ -14512,7 +14687,8 @@ float Context::availableWidth() const
     float right = 0.0f;
     if (tooltipOpen_)
         right = childStack_.size() > tooltipChildDepth_
-                        ? childStack_.back().content.x + childStack_.back().content.width
+                        ? childStack_.back().content.x + childStack_.back().content.width -
+                                  childStack_.back().scrollX
                         : layout_.origin.x + kTooltipItemWidth;
     else if (comboContentOpen_) right = layout_.origin.x + comboContentWidth_;
     else if (popupContentDepth_ > 0)
@@ -14520,13 +14696,15 @@ float Context::availableWidth() const
     else
     {
         const float padding = window->useClientArea ? 0.0f : theme_.windowPadding;
-        right = window->bounds.x + window->bounds.width - padding - window->scrollbarWidth;
+        right = window->bounds.x + window->bounds.width - padding - window->scrollbarWidth -
+                window->scrollX;
         const bool childInside =
                 !childStack_.empty() && childStack_.back().dockDepth >= dockPanelStack_.size();
         if (!dockPanelStack_.empty() && !childInside)
             right = dockPanelStack_.back().content.x + dockPanelStack_.back().content.width;
         else if (!childStack_.empty())
-            right = childStack_.back().content.x + childStack_.back().content.width;
+            right = childStack_.back().content.x + childStack_.back().content.width -
+                    childStack_.back().scrollX;
         if (tableActive_ && table_->columns > 0 && table_->column >= 0)
             right = tableColumnX(table_->column) + tableColumnWidth(table_->column);
         if (tabContentDepth_ > 0 && tabContent_[tabContentDepth_ - 1].active)
@@ -15084,7 +15262,7 @@ void Context::beginLayout(const WindowState& window)
     multiSelect_.selected = Span<bool>();
     layout_.lineTop = origin.y;
     layout_.lineHeight = 0.0f;
-    if (window.autoResize) layout_.fitRight = origin.x;
+    if (window.autoResize || window.scrollsX) layout_.fitRight = origin.x;
 }
 
 void Context::advanceLayout(const Rect& item)
@@ -15765,15 +15943,25 @@ void Context::navScrollTo(const NavItem& item)
     if (item.rect.y < item.view.y) delta = item.rect.y - item.view.y;
     else if (item.rect.bottom() > item.view.bottom())
         delta = item.rect.bottom() - item.view.bottom();
-    if (delta == 0.0f) return;
-    // Out of range is fine: the next begin clamps it.
+    float across = 0.0f;
+    if (item.rect.x < item.view.x || item.rect.width > item.view.width)
+        across = item.rect.x - item.view.x;
+    else if (item.rect.right() > item.view.right())
+        across = item.rect.right() - item.view.right();
+    if (delta == 0.0f && across == 0.0f) return;
+    // Out of range is fine: the next begin clamps it, to 0 where nothing scrolls.
     if (item.child != InvalidWidgetId)
     {
         ChildScrollState* scroll = childScrolls_.find(item.child);
-        if (scroll) scroll->offset += delta;
+        if (!scroll) return;
+        scroll->offset += delta;
+        scroll->offsetX += across;
     }
     else if (WindowState* window = windows_.get(item.window))
+    {
         window->scrollY += delta;
+        window->scrollX += across;
+    }
 }
 
 void Context::navigate()

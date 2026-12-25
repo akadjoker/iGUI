@@ -237,8 +237,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `SameLine`, `Spacing`, `Dummy`, `Indent`, `Unindent`, `NewLine` | `sameLine`, `spacing`, `dummy`, `indent`, `unindent`, `newLine` | existe |
-| `BeginChild`/`EndChild` | `beginChild(id, altura, border, largura)` | parcial: a altura é obrigatória, só rola na vertical e não se pode abrir dentro de uma célula de tabela ou linha de propriedades |
-| `ImGuiChildFlags_*`: Borders, ResizeX/Y, AutoResize, AlwaysAutoResize, NavFlattened | o parâmetro `border` do `beginChild` | parcial: só `Borders`; não há `ResizeX/Y`, `AutoResize` nem `AlwaysAutoResize` |
+| `BeginChild`/`EndChild` | `beginChild(id, altura, border, largura)`, `beginChild(id, ChildOptions)` | parcial: não se pode abrir dentro de uma célula de tabela ou linha de propriedades |
+| `ImGuiChildFlags_*`: Borders, ResizeX/Y, AutoResize, AlwaysAutoResize, NavFlattened | `ChildOptions`: `border`, `resizeX`, `resizeY`, `autoHeight`, `minimumSize`, `maximumSize` | parcial: não há largura automática nem `NavFlattened`; o tamanho arrastado não vai para o ficheiro de estado |
 | `BeginGroup`/`EndGroup` | `beginGroup`/`endGroup` | existe: o bloco é um item lá fora (a margem muda lá dentro, `sameLine` a seguir salta o bloco todo), tem rect e responde ao hover, sem id nem clique (o `beginPropertyRow` continua a ser a linha rótulo/valor alinhada) |
 | A altura de uma linha é a do item mais alto dela | `LayoutState::lineTop`/`lineHeight` | existe (era a do último item, o que puxava a linha seguinte para cima quando o último item de um `sameLine` era mais baixo) |
 | `Columns`/`BeginColumns` (API antiga) | — | **não existe** |
@@ -246,7 +246,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `PushItemWidth`/`PopItemWidth`/`SetNextItemWidth`/`CalcItemWidth` | `pushItemWidth`/`popItemWidth`/`setNextItemWidth`/`calcItemWidth` | existe (uma guarda de profundidade: um `pushItemWidth` dentro de outro bloco herda a largura de fora em vez de a repor) |
 | `AlignTextToFramePadding` | `alignTextToFramePadding` | existe: desloca o próximo texto (o `label`, o `textDisabled` e o `textColored`), não o cursor - o widget da mesma linha fica onde estava |
 | `SetCursorPos`/`GetCursorPos`/`GetContentRegionAvail` | `setCursor`/`cursor`/`availableWidth`/`availableHeight` | existe |
-| Scroll horizontal, scrollbar customizada | `TableStyle::scrollX`; `Theme::scrollbarWidth`/`scrollbarMinThumb` | parcial: só as tabelas rolam na horizontal (janelas e `beginChild` não); da barra só se muda o tamanho e as cores do tema |
+| Scroll horizontal, scrollbar customizada | `WindowOptions::scrollX`, `ChildOptions::scrollX`, `setScrollX`, `TableStyle::scrollX`; `Theme::scrollbarWidth`/`scrollbarMinThumb` | parcial: da barra só se muda o tamanho |
 | `GetWindowPos/Size/Width/Height`, `SetWindowPos/Size`, `SetNextWindowSizeConstraints` | `windowBounds`, `setWindowPosition`/`setWindowSize`, `WindowOptions::minimumSize`/`maximumSize` | existe |
 | `ImGuiWindowFlags_NoTitleBar` | `WindowOptions::titleBar = false` | existe |
 | `ImGuiWindowFlags_NoMove` / `NoResize` | `WindowOptions::move` / `resize` | existe |
