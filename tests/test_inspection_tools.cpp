@@ -171,6 +171,67 @@ void testIdStackLimits()
     check(memcmp(path.data() + path.size() - 5u, "/deep", 5u) == 0, "and ends in the item");
 }
 
+void testItemPicker()
+{
+    Scene s;
+    ig::Rect button;
+    bool window = false;
+    int clicks = 0, picked = 0;
+    const auto page = [&](ig::Context& c)
+    {
+        if (c.beginWindow("w", kWindow))
+        {
+            c.pushId("node");
+            if (c.button("go")) ++clicks;
+            button = c.itemRect();
+            c.popId();
+            c.endWindow();
+        }
+        if (c.itemPicked()) ++picked;
+        if (window) c.idStackWindow();
+    };
+    const auto click = [&](float x, float y)
+    {
+        s.hover(x, y, page);
+        s.context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+        s.frame(page);
+        s.context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x, y));
+        s.frame(page);
+    };
+    s.frame(page);
+    const ig::Vec2 at = centre(button);
+    click(at.x, at.y);
+    check(clicks == 1 && picked == 0, "not picking: a click is a click");
+
+    s.context.startItemPicker();
+    click(500.0f, 600.0f);
+    check(s.context.isPickingItem() && picked == 0, "a click on nothing goes on");
+    s.context.pushEvent(ig::Event::pointerMove(at.x, at.y));
+    s.frame(page);
+    const size_t before = s.frame(page).vertices.size();
+    check(same(s.context.idStackPath(), "w/node/go"), "the path while picking");
+    window = true;
+    click(at.x, at.y);
+    check(clicks == 1, "the item does not get the click");
+    check(picked == 1 && !s.context.isPickingItem(), "picked once");
+    s.hover(500.0f, 600.0f, page);
+    check(same(s.context.idStackPath(), "w/node/go"), "the window stays on it");
+    click(at.x, at.y);
+    check(clicks == 2 && picked == 1, "and the next click is the item's");
+
+    window = false;
+    s.frame(page);
+    s.hover(at.x, at.y, page);
+    const size_t plain = s.frame(page).vertices.size();
+    check(before > plain, "outlined while picking");
+    s.context.startItemPicker();
+    s.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Escape));
+    s.frame(page);
+    check(!s.context.isPickingItem() && !s.context.itemPicked(), "Escape gives up");
+    click(at.x, at.y);
+    check(clicks == 3, "and gives the clicks back");
+}
+
 void testUserGuide()
 {
     Scene s;
@@ -359,6 +420,7 @@ int main()
 {
     testIdStack();
     testIdStackLimits();
+    testItemPicker();
     testUserGuide();
     testKeyAmount();
     testDisabledHover();

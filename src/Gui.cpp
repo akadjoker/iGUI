@@ -1476,6 +1476,11 @@ struct Context::IdTool
     Level item;
     WidgetId target = InvalidWidgetId;
     uint64_t usedFrame = 0u;
+    uint64_t pickedFrame = 0u;
+    bool picking = false;
+    // The target was picked: the pointer does not change it.
+    bool pinned = false;
+    Rect targetBounds;
 };
 
 Context::Context(Backend& backend, TextProvider* textProvider)
@@ -1918,6 +1923,7 @@ void Context::beginFrame(const FrameInfo& frame)
     previousClaims_.swap(claims_);
     claims_.clear();
     consumeEvents();
+    if (idTool_ && idTool_->picking) updateItemPicker();
     if (pointer_.pressed[buttonIndex(PointerButton::Left)]) focusPath_.clear();
     focusOrder_.clear();
     focusWindows_.clear();
@@ -2085,6 +2091,7 @@ const DrawData& Context::endFrame()
     drawDragDropPreview();
     frameDrawList_.append(dragDropDrawList_);
     drawClickEffect();
+    if (idTool_ && idTool_->picking) drawItemPicker();
     if (drawCursor_) drawPointerCursor();
 
     const uint32_t left = buttonIndex(PointerButton::Left);
@@ -13721,6 +13728,65 @@ String Context::idStackPath() const
     return path;
 }
 
+void Context::startItemPicker()
+{
+    if (!idTool_) idTool_ = new IdTool();
+    idTool_->usedFrame = frameNumber_;
+    idTool_->picking = true;
+    idTool_->pinned = false;
+    idTool_->target = InvalidWidgetId;
+    idTool_->pathCount = 0;
+}
+
+bool Context::isPickingItem() const
+{
+    return idTool_ && idTool_->picking;
+}
+
+bool Context::itemPicked() const
+{
+    return idTool_ && idTool_->pickedFrame != 0u && idTool_->pickedFrame == frameNumber_;
+}
+
+// After the events: the click that picks must not reach the item.
+void Context::updateItemPicker()
+{
+    IdTool& tool = *idTool_;
+    tool.usedFrame = frameNumber_;
+    tool.targetBounds = Rect();
+    if (hotLastFrame_ != tool.target) tool.pathCount = 0;
+    tool.target = hotLastFrame_;
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    if (escapePressed_)
+    {
+        escapePressed_ = false;
+        keyPressed_[static_cast<uint32_t>(KeyCode::Escape)] = false;
+        tool.picking = false;
+    }
+    else if (pointer_.pressed[left])
+    {
+        pointer_.pressed[left] = pointer_.down[left] = pointer_.released[left] = false;
+        doubleClicked_[left] = false;
+        // A click on nothing goes on picking.
+        if (tool.target == InvalidWidgetId) return;
+        tool.picking = false;
+        tool.pinned = true;
+        tool.pickedFrame = frameNumber_;
+    }
+}
+
+void Context::drawItemPicker()
+{
+    const Rect screen(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    const Rect& at = idTool_->targetBounds;
+    if (at.width > 0.0f && at.height > 0.0f)
+    {
+        frameDrawList_.addRectFilled(at, Color(255u, 200u, 40u, 50u), screen);
+        frameDrawList_.addRect(at, Color(255u, 200u, 40u, 255u), screen, 2.0f);
+    }
+    setPointerCursor(PointerCursor::Hand);
+}
+
 void Context::idStackWindow(bool* open)
 {
     if (open && !*open) return;
@@ -13730,17 +13796,23 @@ void Context::idStackWindow(bool* open)
     options.minimumSize = Vec2(260.0f, 120.0f);
     const bool shown =
             beginWindow("ID Stack Tool", Rect(120.0f, 120.0f, 420.0f, 240.0f), options, open);
-    if (!shown || !isWindowHovered())
+    if (!idTool_->picking && !idTool_->pinned && (!shown || !isWindowHovered()))
         if (hotLastFrame_ != InvalidWidgetId) idTool_->target = hotLastFrame_;
     if (shown)
     {
         const IdTool& tool = *idTool_;
+        if (smallButton("Pick item")) startItemPicker();
+        if (tool.pinned)
+        {
+            sameLine();
+            if (smallButton("Follow pointer")) idTool_->pinned = false;
+        }
         if (tool.pathCount == 0) textDisabled("Hover an item to see its ids.");
         else
         {
             const String path = idStackPath();
-            if (smallButton("Copy path")) backend_.setClipboardText(path);
             sameLine();
+            if (smallButton("Copy path")) backend_.setClipboardText(path);
             label(path);
             separator();
             for (int i = 0; i < tool.pathCount; ++i)
@@ -19216,7 +19288,11 @@ bool Context::tooltipWanted() const
 bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
 {
     if (debug_) debugSubmit(id, 1u);
-    if (idTool_ && id == idTool_->target) idToolCapture(id);
+    if (idTool_ && id == idTool_->target)
+    {
+        idToolCapture(id);
+        idTool_->targetBounds = intersect(rect, clip);
+    }
     lastItemId_ = id;
     if (nextHoverDelay_ >= 0.0f)
     {

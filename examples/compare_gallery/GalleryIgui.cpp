@@ -10,9 +10,9 @@
 // o espelho acompanha o demo, secção a secção.
 
 #include "Gallery.hpp"
+#include "GalleryApps.hpp"
 #include "IguiGallery.hpp"
 
-#include <igui/ConsoleView.hpp>
 #include <igui/FontInspector.hpp>
 #include <igui/Gui.hpp>
 
@@ -95,7 +95,6 @@ struct Panel
     bool showDebugLog;
     bool showIdStack = false;
     bool showFontInspector = false;
-    bool showConsole = false;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -243,41 +242,6 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.userGuide();
     item();
-}
-
-// The Console of the Examples menu.
-void consoleCommand(ig::ConsoleView& console, ig::StringView command, void*)
-{
-    if (command == ig::StringView("CLEAR")) console.clear();
-    else if (command == ig::StringView("HELP"))
-        console.add("Commands: HELP, HISTORY, CLEAR, CLASSIFY");
-    else
-        console.add("Unknown command", ig::ConsoleView::Level::Error);
-}
-
-void consoleWindow(ig::Context& ui)
-{
-    static ig::ConsoleView console;
-    static bool started = false;
-    if (!started)
-    {
-        const ig::StringView words[] = { "HELP", "HISTORY", "CLEAR", "CLASSIFY" };
-        console.setCompletions(ig::Span<const ig::StringView>(words, 4u));
-        console.setCommandHandler(consoleCommand);
-        console.add("Welcome to Dear iGUI!");
-        console.add("Enter 'HELP' for help, Tab completes.");
-        console.add("a warning", ig::ConsoleView::Level::Warning);
-        console.add("[error] something went wrong", ig::ConsoleView::Level::Error);
-        started = true;
-    }
-    ig::Context::WindowOptions options;
-    options.saveSettings = false;
-    if (ui.beginWindow("Example: Console", ig::Rect(40.0f, 140.0f, 520.0f, 420.0f), options,
-                &g_panel.showConsole))
-    {
-        console.draw(ui, "console", ui.availableHeight());
-        ui.endWindow();
-    }
 }
 
 // ── Configuration ────────────────────────────────────────────────────────────
@@ -1739,6 +1703,8 @@ int compareAssets(const void* a, const void* b)
     return g_assetSort == 2 ? y.id - x.id : x.id - y.id;
 }
 
+} // namespace
+
 void assetsExample(ig::Context& ui)
 {
     static const ig::StringView kSorts[] = {"By id", "By kind", "Newest first"};
@@ -1830,6 +1796,9 @@ void assetsExample(ig::Context& ui)
     assets.resize(kept);
     selection.clear();
 }
+
+namespace
+{
 
 void selectionExamples(ig::Context& ui)
 {
@@ -2800,10 +2769,8 @@ int gDemoFontCount = 0;
 ig::FontId gFontDefault;
 ig::TextureId gAtlasTexture;
 
-void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts,
-        bool console)
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts)
 {
-    g_panel.showConsole = console;
     g_panel.showIdStack = idStack;
     g_panel.showFontInspector = fonts;
     g_panel.showStyleEditor = styleEditor;
@@ -3297,7 +3264,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     }
 
     // O menu do demo (File/Edit/View/Tools/Help: os menus sao "Menu", "Examples",
-    // "Tools", "Help" e abrem apps de exemplo que o iGUI nao tem).
+    // "Tools", "Help"; as apps de exemplo estao em GalleryApps.cpp).
     const ig::Rect bar(0.0f, 0.0f, ui.availableWidth(), 26.0f);
     if (ui.beginMenuBar(bar))
     {
@@ -3352,13 +3319,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
         }
         if (ui.beginMenu("Examples"))
         {
-            gallery::reportGap("Menu", "os ~20 apps de exemplo do demo (Main menu bar, "
-                                       "Assets Browser, Documents, Log, Property "
-                                       "editor, Simple layout, Auto-resizing window, ...)");
-            ui.menuItem("Main menu bar");
-            if (ui.menuItem("Console")) g_panel.showConsole = true;
-            ui.menuItem("Documents");
-            ui.menuItem("Property editor");
+            appsMenu(ui);
             ui.endMenu();
         }
         if (ui.beginMenu("Tools"))
@@ -3374,7 +3335,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             if (ui.menuItem("Style Editor")) g_panel.showStyleEditor = true;
             if (ui.menuItem("About Dear iGUI")) g_panel.showAbout = true;
             item();
-            gallery::reportGap("Menu", "o Item Picker e as debug options do Tools");
+            if (ui.menuItem("Item Picker")) ui.startItemPicker();
             ui.endMenu();
         }
         ui.beginMenu("Help");
@@ -3467,7 +3428,8 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             ui.endWindow();
         }
     }
-    if (g_panel.showConsole) consoleWindow(ui);
+    drawApps(ui);
+    if (ui.itemPicked()) g_panel.showIdStack = true;
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

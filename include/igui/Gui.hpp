@@ -1953,6 +1953,14 @@ public:
     /// @brief The path idStackWindow() shows, "window/node/item"; a level whose name was
     ///        not at hand is its id in hexadecimal. Empty before an item was hovered.
     String idStackPath() const;
+    /// @brief Outlines the item under the pointer until one is clicked: the click does not
+    ///        reach it, idStackPath() is its path and idStackWindow() stays on it. Escape
+    ///        gives up.
+    void startItemPicker();
+    /// @brief startItemPicker() is waiting for the click.
+    bool isPickingItem() const;
+    /// @brief True in the frame of the click: the place to log the path or stop a debugger.
+    bool itemPicked() const;
     /// @brief How to use the interface, as bullet items in the current window.
     void userGuide();
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
@@ -2682,6 +2690,11 @@ public:
     float availableWidth() const;
     // Remaining vertical space in the current window or panel.
     float availableHeight() const;
+    /// @brief Seconds since the first frame: the sum of FrameInfo::deltaSeconds.
+    double time() const
+    {
+        return elapsedSeconds_;
+    }
     // Size of the display this frame was started with (FrameInfo::displaySize),
     // in logical units: what a window or an overlay needs to place itself against
     // the screen instead of against whatever encloses it.
@@ -3799,6 +3812,8 @@ private:
     IdTool* idTool_ = nullptr;
     void idToolName(StringView name);
     void idToolCapture(WidgetId id);
+    void updateItemPicker();
+    void drawItemPicker();
     struct HoverClock
     {
         WidgetId id = 0u;

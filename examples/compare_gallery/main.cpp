@@ -48,6 +48,7 @@
 #include <igui_sdl2/SdlBackend.hpp>
 
 #include "Gallery.hpp"
+#include "GalleryApps.hpp"
 #include "IguiGallery.hpp"
 #include "ImguiGallery.hpp"
 
@@ -174,12 +175,15 @@ void usage()
            "                       [--screenshot=FILE] [--no-vsync] [--font=FILE] [--dump]\n"
            "                       [--fonts-dir=DIR] [--tools=LISTA] [--open-all | --open=SECCAO]\n"
            "                       [--click=X,Y] [--click2=X,Y] [--drop=X,Y] [--hover=X,Y]\n"
-           "                       [--wheel=N] [--font-scale=N] [--help]\n"
+           "                       [--wheel=N] [--font-scale=N] [--app=NOME] [--error-checks]\n"
+           "                       [--help]\n"
+           "  --app=NOME abre uma app do menu Examples ('Documents', ou 'all');\n"
+           "  --error-checks liga a verificacao de uso do iGUI e diz quantos erros houve.\n"
            "  --font=FILE e o tipo de letra dos dois paineis; --fonts-dir=DIR (misc/fonts\n"
            "  do ImGui) tem as faces extra que a seccao 'Fonts' mostra, em ambos os lados.\n"
            "  SECCAO e o nome de uma seccao do demo: 'Combo', 'Basic', 'Tables & Columns'.\n"
-           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack', 'fonts' e\n"
-           "  'console' (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
+           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack' e 'fonts'\n"
+           "  (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
            "  --click=X,Y carrega no painel do iGUI nesse ponto (para os popups, que\n"
            "  nao abrem sem rato, aparecerem numa captura), o --hover=X,Y poe o\n"
            "  ponteiro nesse ponto sem clicar (e o que abre um submenu, que abre por\n"
@@ -227,6 +231,8 @@ int main(int argc, char** argv)
     bool hidden = false;
     bool vsync = true;
     bool openAll = false;
+    bool errorChecks = false;
+    std::string app;
     std::string screenshot;
     std::string fontPath = IGUI_GALLERY_FONT;
     std::string fontsDir = IGUI_GALLERY_FONT_DIR;
@@ -268,6 +274,10 @@ int main(int argc, char** argv)
             vsync = false;
         else if (strcmp(arg, "--open-all") == 0)
             openAll = true;
+        else if (strcmp(arg, "--error-checks") == 0)
+            errorChecks = true;
+        else if (strncmp(arg, "--app=", 6) == 0)
+            app = arg + 6;
         else if (strncmp(arg, "--tools=", 8) == 0)
             tools = arg + 8;
         else if (strcmp(arg, "--dump") == 0)
@@ -398,6 +408,17 @@ int main(int argc, char** argv)
             IMGUI_VERSION, IMGUI_VERSION_NUM);
     igui_gallery::reset();
     if (openAll) igui_gallery::openAllSections();
+    if (errorChecks)
+    {
+        ig::ContextConfig config = ui.config();
+        config.errorChecks = true;
+        ui.setConfig(config);
+    }
+    if (!app.empty() && !igui_gallery::openApp(app.c_str()))
+    {
+        fprintf(stderr, "app desconhecida: %s\n", app.c_str());
+        return 1;
+    }
     igui_gallery::setFontScale(fontScale);
     if (!tools.empty())
     {
@@ -406,8 +427,7 @@ int main(int argc, char** argv)
                 all || tools.find("metrics") != std::string::npos,
                 all || tools.find("about") != std::string::npos,
                 all || tools.find("idstack") != std::string::npos,
-                all || tools.find("fonts") != std::string::npos,
-                all || tools.find("console") != std::string::npos);
+                all || tools.find("fonts") != std::string::npos);
     }
     if (!onlySection.empty() && !igui_gallery::setOnlySection(onlySection.c_str()))
     {
@@ -868,6 +888,8 @@ int main(int argc, char** argv)
             imguiTotal, imguiTotal > 0.0 ? iguiTotal / imguiTotal : 0.0);
     std::printf("geometria: iGUI %d vtx / %d draw calls, ImGui %d vtx / %d draw lists\n",
             iguiTiming.vertices, iguiTiming.drawCalls, imguiTiming.vertices, imguiTiming.drawCalls);
+    if (errorChecks)
+        std::printf("erros de uso no lado do iGUI: %d %s\n", ui.errorCount(), ui.lastError().scope);
     std::printf("itens submetidos pelo espelho do iGUI: %d\n", iguiTiming.items);
 
     std::printf("\nO que o demo do ImGui tem e o iGUI nao exprime, nas seccoes desenhadas "

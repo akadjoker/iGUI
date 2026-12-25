@@ -63,6 +63,7 @@ set(IGUI_GALLERY_FONT_DIR "${IGUI_BENCH_IMGUI_DIR}/misc/fonts" CACHE PATH
 add_executable(igui_compare_gallery
     main.cpp
     Gallery.cpp
+    GalleryApps.cpp
     GalleryIgui.cpp
     GalleryImgui.cpp
     Screenshot.cpp)

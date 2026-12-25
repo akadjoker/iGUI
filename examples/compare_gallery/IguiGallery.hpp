@@ -32,11 +32,10 @@ void applyDemoStyle(ig::Context& ui);
 // completo sem ter de clicar em todas (é o que o --open-all faz).
 void openAllSections();
 
-// Abre as janelas do menu Tools (Style Editor / Metrics / About / ID Stack / Font Atlas) e a consola, que o demo abre
+// Abre as janelas do menu Tools (Style Editor / Metrics / About / ID Stack / Font Atlas), que o demo abre
 // por fora da janela do demo. É o que o --tools faz, para as poder capturar sem
 // ter de clicar no menu.
-void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts,
-        bool console);
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts);
 
 // A escala global da letra (setFontScale do Context); é o --font-scale.
 void setFontScale(float scale);
