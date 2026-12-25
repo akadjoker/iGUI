@@ -300,6 +300,40 @@ void testCollapsedWindows()
     check(submitted && !collapsed, "no title bar, nothing to collapse to");
 }
 
+void testWantCapture()
+{
+    Scene s;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.button("go", ig::Rect(10.0f, 40.0f, 60.0f, 24.0f));
+        c.endWindow();
+    };
+    // Over nothing: the library wants neither.
+    s.move(700.0f, 500.0f, build);
+    check(!s.context.wantsPointer() && !s.context.capturesPointer() && !s.context.wantsKeyboard(),
+            "nothing wanted");
+
+    s.context.setNextFrameWantCaptureMouse(true);
+    s.context.setNextFrameWantCaptureKeyboard(true);
+    check(!s.context.wantsPointer() && !s.context.wantsKeyboard(), "not before the frame");
+    s.frame(build);
+    check(s.context.wantsPointer() && s.context.capturesPointer() && s.context.wantsKeyboard(),
+            "forced on for the frame");
+    s.frame(build);
+    check(!s.context.wantsPointer() && !s.context.capturesPointer() && !s.context.wantsKeyboard(),
+            "one frame only");
+
+    s.move(kWindow.x + 30.0f, kWindow.y + 70.0f, build);
+    check(s.context.capturesPointer(), "over the window");
+    s.context.setNextFrameWantCaptureMouse(true);
+    s.context.setNextFrameWantCaptureMouse(false);
+    s.frame(build);
+    check(!s.context.wantsPointer() && !s.context.capturesPointer(), "forced off, last call wins");
+    s.frame(build);
+    check(s.context.capturesPointer(), "and back");
+}
+
 } // namespace
 
 int main()
@@ -307,6 +341,7 @@ int main()
     testTextLink();
     testImageBackground();
     testCollapsedWindows();
+    testWantCapture();
     if (gFailures == 0) printf("window/input gaps: ok\n");
     return gFailures == 0 ? 0 : 1;
 }

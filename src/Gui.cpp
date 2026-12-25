@@ -1657,6 +1657,9 @@ void Context::beginFrame(const FrameInfo& frame)
     }
     frame_ = frame;
     ++frameNumber_;
+    captureKeyboard_ = nextCaptureKeyboard_;
+    captureMouse_ = nextCaptureMouse_;
+    nextCaptureKeyboard_ = nextCaptureMouse_ = -1;
     // Only last frame's scroll areas decide who gets the wheel; older ones are
     // gone (their id changed or they stopped being submitted).
     if (!wheelAreas_.empty())
@@ -2865,14 +2868,26 @@ Theme& Context::theme()
     return theme_;
 }
 
+void Context::setNextFrameWantCaptureKeyboard(bool want)
+{
+    nextCaptureKeyboard_ = want ? 1 : 0;
+}
+
+void Context::setNextFrameWantCaptureMouse(bool want)
+{
+    nextCaptureMouse_ = want ? 1 : 0;
+}
+
 bool Context::wantsPointer() const
 {
+    if (captureMouse_ >= 0) return captureMouse_ != 0;
     return activeModal_ != InvalidWidgetId || activeWidget_ != InvalidWidgetId ||
            hotWidget_ != InvalidWidgetId;
 }
 
 bool Context::capturesPointer() const
 {
+    if (captureMouse_ >= 0) return captureMouse_ != 0;
     if (!enabled_) return false;
     if (wantsPointer() || menuWasOpenAtFrameStart_ || comboWasOpenAtFrameStart_ || anyPopupOpen())
         return true;
@@ -2883,7 +2898,7 @@ bool Context::capturesPointer() const
 
 bool Context::wantsKeyboard() const
 {
-    return wantsKeyboard_;
+    return captureKeyboard_ >= 0 ? captureKeyboard_ != 0 : wantsKeyboard_;
 }
 
 bool Context::wantsTextInput() const

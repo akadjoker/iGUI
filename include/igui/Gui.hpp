@@ -920,6 +920,11 @@ public:
     bool capturesPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    /// @brief Overrides wantsKeyboard() for the next frame only, from its
+    ///        beginFrame() on. The last call wins.
+    void setNextFrameWantCaptureKeyboard(bool want);
+    /// @brief The same for wantsPointer() and capturesPointer().
+    void setNextFrameWantCaptureMouse(bool want);
     bool isAnyItemHovered() const { return hotWidget_ != InvalidWidgetId; }
     bool isAnyItemActive() const { return activeWidget_ != InvalidWidgetId; }
     bool isAnyItemFocused() const { return focusedWidget_ != InvalidWidgetId; }
@@ -3941,6 +3946,11 @@ private:
     bool lastBegunCollapsed_ = false;
     bool wantsKeyboard_;
     bool wantsTextInput_;
+    // Capture overrides, -1 for none: asked for the next frame, and in force.
+    int8_t nextCaptureKeyboard_ = -1;
+    int8_t nextCaptureMouse_ = -1;
+    int8_t captureKeyboard_ = -1;
+    int8_t captureMouse_ = -1;
     Rect textInputRect_;
     bool backspacePressed_;
     bool enterPressed_;
