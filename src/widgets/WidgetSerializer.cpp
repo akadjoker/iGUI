@@ -1324,6 +1324,7 @@ struct WidgetFields
         io.value("velocity", &PianoRoll::showVelocity_);
         io.value("velocityLane", &PianoRoll::showLane_);
         io.value("laneHeight", &PianoRoll::laneH_, 10.0f, 10000.0f);
+        io.value("multiSelect", &PianoRoll::multi_);
     }
     static void saved(const PianoRoll& w, json& j)
     {
@@ -1337,6 +1338,7 @@ struct WidgetFields
     {
         w.setPitchRange(w.pitchLo_, w.pitchHi_);
         w.setTimeRange(w.viewStart_, w.viewEnd_);
+        w.setMultiSelect(w.multi_);
         for (const json& n: listOf(j, "notes").items())
         {
             if (!n.is_array() || n.size() < 4u) continue;
