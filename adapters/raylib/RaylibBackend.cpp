@@ -549,8 +549,21 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
 void Backend::setPointerCursor(PointerCursor cursor)
 {
     if (!::IsWindowReady()) return;
+    // Shown again only by who hid it: the application may have its own reasons.
+    if (cursor == PointerCursor::None)
+    {
+        if (!::IsCursorHidden())
+        {
+            ::HideCursor();
+            cursorHidden_ = true;
+        }
+        return;
+    }
+    if (cursorHidden_) ::ShowCursor();
+    cursorHidden_ = false;
     switch (cursor)
     {
+        case PointerCursor::None: break;
         case PointerCursor::Hand: ::SetMouseCursor(MOUSE_CURSOR_POINTING_HAND); break;
         case PointerCursor::ResizeHorizontal: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_EW); break;
         case PointerCursor::ResizeVertical: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_NS); break;

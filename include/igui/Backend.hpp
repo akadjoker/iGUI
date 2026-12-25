@@ -14,7 +14,24 @@ enum class PointerCursor : uint8_t
     TextInput,
     Move,
     Crosshair,
-    NotAllowed
+    NotAllowed,
+    /// @brief No cursor: the application or the library draws its own.
+    None
+};
+
+/// @brief What a backend can do, as bits of Backend::capabilities().
+struct BackendFlags
+{
+    enum : unsigned
+    {
+        None = 0u,
+        /// @brief setPointerCursor() changes the shape of the system cursor.
+        PointerCursors = 1u << 0,
+        /// @brief The clipboard is the one of the system.
+        Clipboard = 1u << 1,
+        /// @brief The font texture can change after it was made.
+        TextureUpdates = 1u << 2
+    };
 };
 
 struct TextMetrics
@@ -45,6 +62,8 @@ public:
     // Each command clip is in logical display coordinates and must be honoured.
     virtual bool render(const DrawData& data) = 0;
     virtual void setPointerCursor(PointerCursor) {}
+    /// @brief BackendFlags of what it really does; none unless the backend says so.
+    virtual unsigned capabilities() const { return BackendFlags::None; }
 
     // Platform clipboard hooks. Backends that cannot access a native clipboard
     // can keep the defaults; text input will simply ignore those requests.

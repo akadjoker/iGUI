@@ -40,12 +40,17 @@ public:
             float dpiScale) override;
     bool render(const DrawData& data) override;
     void setPointerCursor(PointerCursor cursor) override;
+    unsigned capabilities() const override
+    {
+        return BackendFlags::PointerCursors | BackendFlags::Clipboard;
+    }
     String clipboardText() override;
     bool setClipboardText(StringView text) override;
 
 private:
     FontAtlas fontAtlas_;
     ::Texture2D fontTexture_;
+    bool cursorHidden_ = false;
     ct::Vector<uint8_t> fontPixels_;
 
     bool ensureFontTexture();

@@ -43,6 +43,10 @@ public:
             float dpiScale) override;
     bool render(const DrawData& data) override;
     void setPointerCursor(PointerCursor cursor) override;
+    unsigned capabilities() const override
+    {
+        return BackendFlags::PointerCursors | BackendFlags::Clipboard;
+    }
     String clipboardText() override;
     bool setClipboardText(StringView text) override;
 
@@ -51,6 +55,7 @@ private:
     FontAtlas fontAtlas_;
     SDL_Texture* fontTexture_;
     SDL_Cursor* cursors_[7] = {};
+    bool cursorHidden_ = false;
     ct::Vector<SDL_Vertex> vertices_;
     ct::Vector<int> indices_;
     ct::Vector<uint8_t> fontPixels_;

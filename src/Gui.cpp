@@ -1356,6 +1356,57 @@ Context::PointerState::PointerState()
     }
 }
 
+// The kinds of ContextError::scope, in the order of kScopeNames.
+enum ScopeKind
+{
+    ScopeWindow,
+    ScopeChild,
+    ScopeTabBar,
+    ScopeTabItem,
+    ScopeMultiSelect,
+    ScopePopup,
+    ScopeCombo,
+    ScopeMenuBar,
+    ScopeMenu,
+    ScopeSubMenu,
+    ScopeTooltip,
+    ScopeDragPreview,
+    ScopeDockSpace,
+    ScopeDockPanel,
+    ScopeVirtualList,
+    ScopeVirtualTable,
+    ScopeVirtualTree,
+    ScopeTable,
+    ScopePropertyRow,
+    ScopeGroup,
+    ScopeDisabled,
+    ScopeId,
+    ScopeItemFlag
+};
+
+struct Context::Scopes
+{
+    struct Entry
+    {
+        int kind = 0;
+        char label[24] = {};
+        // Depths of the style stacks when it opened.
+        int colors = 0;
+        int vars = 0;
+        int fonts = 0;
+        size_t wraps = 0u;
+        size_t tabs = 0u;
+        size_t repeats = 0u;
+    };
+    ct::Vector<Entry> stack;
+    // What was told in the last frame and in this one: an error that lasts is told once.
+    ct::Vector<uint64_t> before;
+    ct::Vector<uint64_t> now;
+    ContextError last;
+    int count = 0;
+    bool themeSet = false;
+};
+
 struct Context::DebugState
 {
     struct Seen
@@ -1697,6 +1748,12 @@ void Context::beginFrame(const FrameInfo& frame)
         resizingWindow_ = WindowHandle();
         tableResize_ = TableResizeState();
     }
+    if (errorChecks_ != (scopes_ != nullptr))
+    {
+        delete scopes_;
+        scopes_ = errorChecks_ ? new Scopes() : nullptr;
+    }
+    if (scopes_) scopes_->stack.clear();
     frame_ = frame;
     ++frameNumber_;
     captureKeyboard_ = nextCaptureKeyboard_;
@@ -1965,6 +2022,14 @@ bool Context::windowSubmittedRecently(const WindowState& window) const
 
 const DrawData& Context::endFrame()
 {
+    if (scopes_)
+    {
+        closeScopesDownTo(0u);
+        unwindStyle(0u);
+        scopes_->before.swap(scopes_->now);
+        scopes_->now.clear();
+        scopes_->themeSet = false;
+    }
     logFinish();
     navigateMenus();
     // Before the lists are gathered: the ring goes in the list of its item.
@@ -2018,6 +2083,7 @@ const DrawData& Context::endFrame()
     drawDragDropPreview();
     frameDrawList_.append(dragDropDrawList_);
     drawClickEffect();
+    if (drawCursor_) drawPointerCursor();
 
     const uint32_t left = buttonIndex(PointerButton::Left);
     if (dragDrop_.armed && pointer_.released[left])
@@ -2052,10 +2118,11 @@ const DrawData& Context::endFrame()
                                                ? (rate - frameStats_.framesPerSecond) * 0.05f
                                                : rate;
     }
-    if (pointerCursor_ != appliedPointerCursor_)
+    const PointerCursor shape = drawCursor_ ? PointerCursor::None : pointerCursor_;
+    if (shape != appliedPointerCursor_)
     {
-        appliedPointerCursor_ = pointerCursor_;
-        backend_.setPointerCursor(pointerCursor_);
+        appliedPointerCursor_ = shape;
+        backend_.setPointerCursor(shape);
     }
     if (debug_) debugEndFrame();
     if (idTool_ && idTool_->usedFrame != frameNumber_)
@@ -2077,6 +2144,8 @@ void Context::pushStyleColor(Color Theme::*field, const Color& color)
 
 void Context::popStyleColor(int count)
 {
+    if (scopes_ && count > styleColorDepth_ && !scopes_->themeSet)
+        noteError(DebugEvent::Unopened, "style colour", "");
     while (count > 0 && styleColorDepth_ > 0)
     {
         --styleColorDepth_;
@@ -2097,6 +2166,8 @@ void Context::pushStyleVar(float Theme::*field, float value)
 
 void Context::popStyleVar(int count)
 {
+    if (scopes_ && count > styleVarDepth_ && !scopes_->themeSet)
+        noteError(DebugEvent::Unopened, "style var", "");
     while (count > 0 && styleVarDepth_ > 0)
     {
         --styleVarDepth_;
@@ -2125,6 +2196,8 @@ void Context::pushFont(FontId font)
 
 void Context::popFont(int count)
 {
+    if (scopes_ && count > fontDepth_ && !scopes_->themeSet)
+        noteError(DebugEvent::Unopened, "font", "");
     while (count > 0 && fontDepth_ > 0)
     {
         --fontDepth_;
@@ -2139,6 +2212,8 @@ void Context::clearStyleStacks()
 {
     buttonRepeat_.clear();
     textWrapStack_.clear();
+    itemFlagStack_.clear();
+    itemFlagBits_ = 0u;
     // O pop repõe sempre o valor de antes; um push sem pop (ou um pop a mais) deixa
     // a pilha como estava, por isso não há aqui nada a corrigir além de a esvaziar.
     while (fontDepth_ > 0)
@@ -2175,6 +2250,9 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     nextCollapsed_ = -1;
     lastBegunCollapsed_ = false;
     if (!enabled_) return false;
+    if (scopes_)
+        for (size_t i = 0u; i < scopes_->stack.size(); ++i)
+            if (scopes_->stack[i].kind == ScopeWindow) closeScopesDownTo(i);
     const WidgetId id = hashText(title);
     WindowState* window = getOrCreateWindow(id, title, initialBounds);
     if (!window) return false;
@@ -2195,7 +2273,8 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->inputs = options.inputs;
     window->raiseOnFocus = options.raiseOnFocus;
     window->scrollWithMouse = options.scrollWithMouse;
-    window->navigation = options.navigation;
+    window->navigation = options.navigation && options.navigationInputs;
+    window->navigationFocus = options.navigation && options.navigationFocus;
     window->focusOnAppearing = options.focusOnAppearing;
     window->backgroundAlpha = options.backgroundAlpha;
     window->collapsible = options.collapsible;
@@ -2284,6 +2363,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     idStack_.clear();
     idStack_.push_back(id);
     if (idTool_) idToolName(title);
+    if (scopes_) openScope(ScopeWindow, title);
     return true;
 }
 
@@ -2380,6 +2460,7 @@ void Context::setNextWindowCollapsed(bool collapsed, Condition condition)
 
 void Context::endWindow()
 {
+    if (scopes_) closeScope(ScopeWindow); // after a false begin there is none, and it is fine
     WindowState* window = currentWindow();
     if (window && !window->minimized) endWindowContent(*window);
     if (window && !window->minimized && window->allowResize)
@@ -2400,6 +2481,7 @@ void Context::endWindow()
 
 void Context::pushId(uint64_t id)
 {
+    if (scopes_) openScope(ScopeId);
     const WidgetId parent = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     idStack_.push_back(combineIds(parent, id));
     if (idTool_)
@@ -2911,11 +2993,13 @@ void Context::cascadeWindows()
 void Context::pushId(StringView id)
 {
     pushId(hashText(id));
+    if (scopes_ && !scopes_->stack.empty()) copyName(scopes_->stack.back().label, id);
     if (idTool_) idToolName(id);
 }
 
 void Context::popId()
 {
+    if (scopes_ && !closeScope(ScopeId)) return;
     if (!idStack_.empty()) idStack_.pop_back();
 }
 
@@ -2927,6 +3011,7 @@ void Context::setTheme(const Theme& theme)
     styleColorDepth_ = 0;
     styleVarDepth_ = 0;
     fontDepth_ = 0;
+    if (scopes_) scopes_->themeSet = true;
 }
 
 const Theme& Context::theme() const
@@ -4024,6 +4109,7 @@ bool Context::beginTabBar(StringView idText, unsigned flags)
     idStack_.push_back(id);
     if (idTool_) idToolName(idText);
     if (listButtonWidth > 0.0f) tabListPopupButton(listButtonWidth, *state);
+    if (scopes_) openScope(ScopeTabBar, idText);
     return true;
 }
 
@@ -4136,6 +4222,7 @@ float Context::tabPlacePosition(TabBarState& state, WidgetId tab, float x)
 
 void Context::endTabBar()
 {
+    if (scopes_ && !closeScope(ScopeTabBar)) return;
     if (tabBarDepth_ <= 0) return;
     const TabBarSubmitState submit = tabBarStack_[--tabBarDepth_];
     if (!idStack_.empty()) idStack_.pop_back();
@@ -4453,11 +4540,13 @@ bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
     layout_.nextItemWidth = 0.0f;
     layout_.lineTop = contentRect.y;
     layout_.lineHeight = 0.0f;
+    if (scopes_) openScope(ScopeTabItem, labelText);
     return true;
 }
 
 void Context::endTabItem()
 {
+    if (scopes_ && !closeScope(ScopeTabItem)) return;
     if (tabContentDepth_ <= 0) return;
     TabContentState& content = tabContent_[--tabContentDepth_];
     float height = 0.0f;
@@ -5124,6 +5213,7 @@ bool Context::beginMultiSelectImpl(WidgetId owner, int count, unsigned flags)
 {
     MultiSelectState& state = multiSelect_;
     state.active = true;
+    if (scopes_) openScope(ScopeMultiSelect);
     state.flags = flags;
     state.owner = owner;
     state.count = count;
@@ -5202,6 +5292,7 @@ void Context::requestSelection(int first, int last, bool selected, bool fromBox)
 
 void Context::endMultiSelect()
 {
+    if (scopes_ && !closeScope(ScopeMultiSelect)) return;
     MultiSelectState& state = multiSelect_;
     if (state.active && (state.flags & MultiSelectFlags::BoxSelect) != 0u)
     {
@@ -5531,11 +5622,13 @@ bool Context::beginPopupBody(int index, int outer, const Rect& bounds, float ins
     content.isPopup = true;
     content.outerPopupIndex = outer;
     popupContentIndex_ = index;
+    if (scopes_) openScope(ScopePopup);
     return true;
 }
 
 void Context::endPopup()
 {
+    if (scopes_ && !closeScope(ScopePopup)) return;
     if (popupContentDepth_ == 0 || !popupContents_[popupContentDepth_ - 1].isPopup) return;
     const int outer = popupContents_[popupContentDepth_ - 1].outerPopupIndex;
     if (popupContentIndex_ >= 0) measurePopup(popups_[popupContentIndex_]);
@@ -6073,6 +6166,7 @@ bool Context::beginComboImpl(StringView labelText, StringView preview, const Rec
     layout_.nextItemWidth = 0.0f;
     layout_.lineTop = layout_.origin.y;
     layout_.lineHeight = 0.0f;
+    if (scopes_) openScope(ScopeCombo, labelText);
     return true;
 }
 
@@ -6099,6 +6193,7 @@ void Context::setItemDefaultFocus()
 
 void Context::endCombo()
 {
+    if (scopes_ && !closeScope(ScopeCombo)) return;
     if (!comboContentOpen_) return;
     comboContentOpen_ = false;
     comboItemsSubmitted_ = false;
@@ -6278,11 +6373,13 @@ bool Context::beginMenuBar(const Rect& bounds)
     menuBarActive_ = true;
     ++menuBarSerial_;
     drawList->addRectFilled(rect, theme_.menuBarBg, contentClip());
+    if (scopes_) openScope(ScopeMenuBar);
     return true;
 }
 
 void Context::endMenuBar()
 {
+    if (scopes_ && !closeScope(ScopeMenuBar)) return;
     if (!menuBarActive_) return;
     menuBarActive_ = false;
     // A barra é um item do layout, como no ImGui - lá o BeginMenuBar abre um
@@ -6372,11 +6469,13 @@ bool Context::beginMenu(StringView labelText, bool enabled)
     activeMenuBounds_.width = popupWidth;
     activeMenuBounds_.height = 0.0f;
     beginPopupContent(activeMenuBounds_);
+    if (scopes_) openScope(ScopeMenu, labelText);
     return true;
 }
 
 void Context::endMenu()
 {
+    if (scopes_ && !closeScope(ScopeMenu)) return;
     if (activeMenu_ == InvalidWidgetId) return;
     if (popupContentDepth_ > 0 && layout_.hasLastItem)
     {
@@ -6491,9 +6590,12 @@ bool Context::menuItemInternal(StringView labelText, bool enabled, bool* checked
     if (clicked)
     {
         if (checked) *checked = !*checked;
-        openMenu_ = InvalidWidgetId;
-        openContextMenu_ = InvalidWidgetId;
-        closeSubMenus();
+        if ((itemFlagBits_ & ItemFlags::KeepMenuOpen) == 0u)
+        {
+            openMenu_ = InvalidWidgetId;
+            openContextMenu_ = InvalidWidgetId;
+            closeSubMenus();
+        }
     }
     return clicked;
 }
@@ -6607,11 +6709,13 @@ bool Context::beginSubMenu(StringView labelText, bool enabled)
     activeMenuBounds_ = level.bounds;
     activeMenuBounds_.height = 0.0f;
     beginPopupContent(activeMenuBounds_);
+    if (scopes_) openScope(ScopeSubMenu, labelText);
     return true;
 }
 
 void Context::endSubMenu()
 {
+    if (scopes_ && !closeScope(ScopeSubMenu)) return;
     if (subMenuDepth_ == 0) return;
     SubMenuLevel& level = subMenus_[subMenuDepth_ - 1];
     if (popupContentDepth_ > 0 && layout_.hasLastItem)
@@ -6920,6 +7024,7 @@ bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pa
     if (popupY < screen.y) popupY = screen.y;
     activeMenuBounds_ = Rect(popupX, popupY, popupWidth, 0.0f);
     beginPopupContent(activeMenuBounds_);
+    if (scopes_) openScope(ScopeMenu);
     return true;
 }
 
@@ -11443,11 +11548,13 @@ bool Context::beginDragPreview()
     dragPreviewOpen_ = true;
     dragPreviewCustom_ = true;
     openTooltipContent(tooltipPlace(width, height));
+    if (scopes_) openScope(ScopeDragPreview);
     return true;
 }
 
 void Context::endDragPreview()
 {
+    if (scopes_ && !closeScope(ScopeDragPreview)) return;
     if (!dragPreviewOpen_) return;
     dragPreviewSize_ = closeTooltipContent();
     dragPreviewOpen_ = false;
@@ -11529,6 +11636,7 @@ bool Context::beginTooltip()
     const float width = tooltipSize_.x > 0.0f ? tooltipSize_.x + theme_.tooltipPadX * 2.0f : 180.0f;
     const float height = tooltipSize_.y > 0.0f ? tooltipSize_.y + theme_.tooltipPadY * 2.0f : 40.0f;
     openTooltipContent(tooltipPlace(width, height));
+    if (scopes_) openScope(ScopeTooltip);
     return true;
 }
 
@@ -11559,6 +11667,7 @@ void Context::openTooltipContent(const Vec2& position)
 
 void Context::endTooltip()
 {
+    if (scopes_ && !closeScope(ScopeTooltip)) return;
     if (!tooltipOpen_ || dragPreviewOpen_) return;
     tooltipSize_ = closeTooltipContent();
 }
@@ -11669,6 +11778,10 @@ ContextConfig Context::config() const
     config.clickEffectSeconds = clickEffectSeconds_;
     config.debugLog = debug_ != nullptr;
     config.disabledTooltips = disabledTooltips_;
+    config.mouseInput = mouseInput_;
+    config.keyboardInput = keyboardInput_;
+    config.drawMouseCursor = drawCursor_;
+    config.errorChecks = errorChecks_;
     config.windowStatePath = windowState_.path();
     return config;
 }
@@ -11687,6 +11800,12 @@ void Context::setConfig(const ContextConfig& config)
     setClickEffect(config.clickEffect, config.clickEffectSeconds);
     setDebugLog(config.debugLog);
     disabledTooltips_ = config.disabledTooltips;
+    if (mouseInput_ && !config.mouseInput) dropPointer();
+    if (keyboardInput_ && !config.keyboardInput) dropKeyboard();
+    mouseInput_ = config.mouseInput;
+    keyboardInput_ = config.keyboardInput;
+    drawCursor_ = config.drawMouseCursor;
+    errorChecks_ = config.errorChecks;
     if (!(config.windowStatePath == windowState_.path()))
         setWindowStatePath(config.windowStatePath);
 }
@@ -13300,6 +13419,8 @@ const char* debugEventName(DebugEvent kind)
         case DebugEvent::PopupClosed: return "popup closed";
         case DebugEvent::WindowRaised: return "window raised";
         case DebugEvent::IdClash: return "ID CLASH";
+        case DebugEvent::Unclosed: return "NOT CLOSED";
+        case DebugEvent::Unopened: return "NOT OPENED";
         case DebugEvent::None: break;
     }
     return "";
@@ -13910,11 +14031,13 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
     layout_.fitRight = left;
+    if (scopes_) openScope(ScopeChild, idText);
     return true;
 }
 
 void Context::endChild()
 {
+    if (scopes_ && !closeScope(ScopeChild)) return;
     if (childStack_.empty()) return;
     // What was left open inside a child that set something aside ends with it.
     if (childStack_.back().hadTable || childStack_.back().hadPropertyRow)
@@ -14226,6 +14349,7 @@ bool Context::beginDockSpaceInternal(StringView idText, const Rect& outer, const
     }
 
     activeDockSpace_ = id;
+    if (scopes_) openScope(ScopeDockSpace, idText);
     return true;
 }
 
@@ -14281,6 +14405,7 @@ Context::DockLimits Context::fitDockSizes(DockSpaceState& dockSpace) const
 
 void Context::endDockSpace()
 {
+    if (scopes_ && !closeScope(ScopeDockSpace)) return;
     if (activeDockSpace_ == InvalidWidgetId || !dockPanelStack_.empty()) return;
     DockSpaceState* dockSpace = dockSpaces_.find(activeDockSpace_);
     if (dockSpace)
@@ -14765,11 +14890,13 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
     layout_.lastItem = Rect();
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
+    if (scopes_) openScope(ScopeDockPanel, title);
     return true;
 }
 
 void Context::endDockPanel()
 {
+    if (scopes_ && !closeScope(ScopeDockPanel)) return;
     if (dockPanelStack_.empty()) return;
     const DockPanelState panel = dockPanelStack_.back();
     dockPanelStack_.pop_back();
@@ -14817,6 +14944,7 @@ bool Context::beginVirtualList(StringView idText, int itemCount, float itemHeigh
     state.scrollOffset = scroll->offset;
     state.first = firstVisible;
     virtualListStack_.push_back(state);
+    if (scopes_) openScope(ScopeVirtualList, idText);
     return true;
 }
 
@@ -14842,6 +14970,7 @@ Rect Context::virtualListItemRect(int itemIndex) const
 
 void Context::endVirtualList()
 {
+    if (scopes_ && !closeScope(ScopeVirtualList)) return;
     if (virtualListStack_.empty()) return;
     const VirtualListState state = virtualListStack_.back();
     virtualListStack_.pop_back();
@@ -15007,6 +15136,7 @@ bool Context::beginVirtualList(StringView idText, int itemCount, ItemHeightFn it
     state.first = firstVisible;
     state.variable = true;
     virtualListStack_.push_back(state);
+    if (scopes_) openScope(ScopeVirtualList, idText);
     return true;
 }
 
@@ -15029,6 +15159,7 @@ bool Context::beginVirtualTable(StringView idText, int rowCount, int columns, fl
     state.childId = virtualListStack_.back().childId;
     state.columns = columns;
     virtualTableStack_.push_back(state);
+    if (scopes_) openScope(ScopeVirtualTable, idText);
     return true;
 }
 
@@ -15093,6 +15224,7 @@ Rect Context::virtualTableCellRect(int row, int column) const
 
 void Context::endVirtualTable()
 {
+    if (scopes_ && !closeScope(ScopeVirtualTable)) return;
     if (virtualTableStack_.empty()) return;
     const VirtualTableState state = virtualTableStack_.back();
     virtualTableStack_.pop_back();
@@ -15112,6 +15244,7 @@ bool Context::beginVirtualTree(StringView idText, int rowCount, float rowHeight,
     VirtualTreeState state;
     state.childId = virtualListStack_.back().childId;
     virtualTreeStack_.push_back(state);
+    if (scopes_) openScope(ScopeVirtualTree, idText);
     return true;
 }
 
@@ -15129,6 +15262,7 @@ Rect Context::virtualTreeItemRect(int row, int depth, float indentWidth) const
 
 void Context::endVirtualTree()
 {
+    if (scopes_ && !closeScope(ScopeVirtualTree)) return;
     if (virtualTreeStack_.empty()) return;
     const VirtualTreeState state = virtualTreeStack_.back();
     virtualTreeStack_.pop_back();
@@ -15261,6 +15395,7 @@ bool Context::beginTable(StringView idText, int columns, float width)
     table_->row = -1;
     tableActive_ = true;
     idStack_.push_back(table_->id);
+    if (scopes_) openScope(ScopeTable, idText);
     return true;
 }
 
@@ -16525,6 +16660,7 @@ bool Context::tableTreeCell(StringView labelText, int depth, bool hasChildren, b
 
 void Context::endTable()
 {
+    if (scopes_ && !closeScope(ScopeTable)) return;
     if (!tableActive_) return;
     if (tableOrder_ && tableOrder_->dropFrom >= 0 && tableOrder_->dropTo >= 0)
     {
@@ -16660,11 +16796,13 @@ bool Context::beginPropertyRow(StringView labelText, float labelWidth)
     layout_.hasLastItem = false;
     layout_.hasExtent = false;
     propertyRowActive_ = true;
+    if (scopes_) openScope(ScopePropertyRow, labelText);
     return true;
 }
 
 void Context::endPropertyRow()
 {
+    if (scopes_ && !closeScope(ScopePropertyRow)) return;
     if (!propertyRowActive_) return;
     float height = propertyRow_.bounds.height;
     if (layout_.hasLastItem)
@@ -17079,6 +17217,7 @@ void Context::beginGroup()
     group.nesting = layoutNesting();
     group.active = active;
     groups_.push_back(group);
+    if (scopes_) openScope(ScopeGroup);
     ++layout_.groupDepth;
     if (!active) return;
     layout_.origin.x = group.start.x;
@@ -17091,6 +17230,7 @@ void Context::beginGroup()
 
 void Context::endGroup()
 {
+    if (scopes_ && !closeScope(ScopeGroup)) return;
     if (!currentWindow() || groups_.empty()) return;
     const GroupState group = groups_.back();
     groups_.pop_back();
@@ -17324,6 +17464,316 @@ WidgetId Context::makeWidgetId(StringView labelText) const
     return id;
 }
 
+void Context::dropPointer()
+{
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        pointer_.down[i] = false;
+        pointer_.pressed[i] = false;
+        pointer_.released[i] = false;
+    }
+    // Far from everything, so that nothing stays lit under it.
+    pointer_.position = Vec2(-1.0e6f, -1.0e6f);
+    pointer_.previousPosition = pointer_.position;
+    activeWidget_ = InvalidWidgetId;
+    dockDragSpace_ = InvalidWidgetId;
+    dockDragTab_ = InvalidWidgetId;
+    draggingWindow_ = WindowHandle();
+    resizingWindow_ = WindowHandle();
+    dragDrop_ = DragDropState();
+    tableResize_ = TableResizeState();
+}
+
+void Context::dropKeyboard()
+{
+    for (bool& down: keyDown_) down = false;
+    focusedWidget_ = InvalidWidgetId;
+    textInputWidget_ = InvalidWidgetId;
+    preEdit_.clear();
+}
+
+void Context::drawPointerCursor()
+{
+    const Vec2 at = pointer_.position;
+    const Rect clip(0.0f, 0.0f, frame_.displaySize.x, frame_.displaySize.y);
+    if (!contains(clip, at)) return;
+    const Color light(255u, 255u, 255u, 255u);
+    const Color dark(0u, 0u, 0u, 255u);
+    // Two passes, the wider one dark, make the outline.
+    const auto stroke = [&](const Vec2* points, int count)
+    {
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i + 1 < count; i += 2)
+                frameDrawList_.addLine(Vec2(at.x + points[i].x, at.y + points[i].y),
+                        Vec2(at.x + points[i + 1].x, at.y + points[i + 1].y),
+                        pass == 0 ? dark : light, clip, pass == 0 ? 4.0f : 2.0f);
+    };
+    switch (pointerCursor_)
+    {
+        case PointerCursor::None: return;
+        case PointerCursor::Arrow:
+        case PointerCursor::Hand:
+        {
+            // The hand is the arrow with a dot: the shape says "this can be pressed".
+            const Vec2 head[] = {at, Vec2(at.x + 12.0f, at.y + 12.0f), Vec2(at.x + 5.0f, at.y + 12.5f),
+                Vec2(at.x, at.y + 17.0f)};
+            const Vec2 fill[] = {Vec2(at.x + 1.2f, at.y + 2.8f), Vec2(at.x + 9.4f, at.y + 11.0f),
+                Vec2(at.x + 4.6f, at.y + 11.4f), Vec2(at.x + 1.2f, at.y + 14.4f)};
+            const int parts[2][3] = {{0, 1, 2}, {0, 2, 3}};
+            for (int pass = 0; pass < 2; ++pass)
+                for (const int(&part)[3]: parts)
+                {
+                    const Vec2* p = pass == 0 ? head : fill;
+                    const Vec2 triangle[] = {p[part[0]], p[part[1]], p[part[2]]};
+                    frameDrawList_.addPolygonFilled(Span<const Vec2>(triangle),
+                            pass == 0 ? dark : light, clip);
+                }
+            if (pointerCursor_ == PointerCursor::Hand)
+            {
+                const Vec2 dot(at.x + 13.0f, at.y + 17.0f);
+                frameDrawList_.addCircleFilled(dot, 4.0f, dark, clip);
+                frameDrawList_.addCircleFilled(dot, 2.6f, light, clip);
+            }
+            return;
+        }
+        case PointerCursor::TextInput:
+        {
+            const Vec2 lines[] = {Vec2(0.0f, -8.0f), Vec2(0.0f, 8.0f), Vec2(-3.0f, -8.0f),
+                Vec2(3.0f, -8.0f), Vec2(-3.0f, 8.0f), Vec2(3.0f, 8.0f)};
+            return stroke(lines, 6);
+        }
+        case PointerCursor::Crosshair:
+        {
+            const Vec2 lines[] = {Vec2(-9.0f, 0.0f), Vec2(-3.0f, 0.0f), Vec2(3.0f, 0.0f),
+                Vec2(9.0f, 0.0f), Vec2(0.0f, -9.0f), Vec2(0.0f, -3.0f), Vec2(0.0f, 3.0f),
+                Vec2(0.0f, 9.0f)};
+            return stroke(lines, 8);
+        }
+        case PointerCursor::NotAllowed:
+        {
+            const Vec2 ring[] = {Vec2(8.0f, 0.0f), Vec2(5.7f, 5.7f), Vec2(0.0f, 8.0f),
+                Vec2(-5.7f, 5.7f), Vec2(-8.0f, 0.0f), Vec2(-5.7f, -5.7f), Vec2(0.0f, -8.0f),
+                Vec2(5.7f, -5.7f)};
+            Vec2 lines[18];
+            for (int i = 0; i < 8; ++i)
+            {
+                lines[i * 2] = ring[i];
+                lines[i * 2 + 1] = ring[(i + 1) % 8];
+            }
+            lines[16] = ring[5];
+            lines[17] = ring[1];
+            return stroke(lines, 18);
+        }
+        case PointerCursor::ResizeHorizontal:
+        case PointerCursor::ResizeVertical:
+        case PointerCursor::Move: break;
+    }
+    const Vec2 across[] = {Vec2(-9.0f, 0.0f), Vec2(9.0f, 0.0f), Vec2(-9.0f, 0.0f), Vec2(-5.0f, -4.0f),
+        Vec2(-9.0f, 0.0f), Vec2(-5.0f, 4.0f), Vec2(9.0f, 0.0f), Vec2(5.0f, -4.0f), Vec2(9.0f, 0.0f),
+        Vec2(5.0f, 4.0f)};
+    Vec2 upright[10];
+    for (int i = 0; i < 10; ++i) upright[i] = Vec2(across[i].y, across[i].x);
+    if (pointerCursor_ != PointerCursor::ResizeVertical) stroke(across, 10);
+    if (pointerCursor_ != PointerCursor::ResizeHorizontal) stroke(upright, 10);
+}
+
+namespace
+{
+const char* const kScopeNames[] = {"window", "child", "tab bar", "tab item", "multi-select", "popup",
+    "combo", "menu bar", "menu", "submenu", "tooltip", "drag preview", "dock space", "dock panel",
+    "virtual list", "virtual table", "virtual tree", "table", "property row", "group", "disabled",
+    "id", "item flag"};
+} // namespace
+
+int Context::errorCount() const
+{
+    return scopes_ ? scopes_->count : 0;
+}
+
+ContextError Context::lastError() const
+{
+    return scopes_ ? scopes_->last : ContextError();
+}
+
+void Context::setErrorHandler(ErrorHandler handler, void* user)
+{
+    errorHandler_ = handler;
+    errorUser_ = user;
+}
+
+void Context::noteError(DebugEvent kind, const char* scope, const char* label)
+{
+    const uint64_t key = combineIds(combineIds(hashText(scope), hashText(label)),
+            static_cast<uint64_t>(kind));
+    for (uint64_t told: scopes_->now)
+        if (told == key) return;
+    scopes_->now.push_back(key);
+    for (uint64_t told: scopes_->before)
+        if (told == key) return;
+    ContextError error;
+    error.frame = frameNumber_;
+    error.kind = kind;
+    error.scope = scope;
+    copyName(error.label, label);
+    scopes_->last = error;
+    ++scopes_->count;
+    if (debug_)
+    {
+        char text[24];
+        snprintf(text, sizeof(text), label[0] ? "%s '%s'" : "%s", scope, label);
+        DebugState::Seen& item = debug_->seen[key];
+        for (int i = 0; i < 24; ++i) item.label[i] = text[i];
+        debugNote(kind, key);
+    }
+    if (errorHandler_) errorHandler_(error, errorUser_);
+}
+
+void Context::openScope(int kind, StringView label)
+{
+    Scopes::Entry entry;
+    entry.kind = kind;
+    copyName(entry.label, label);
+    entry.colors = styleColorDepth_;
+    entry.vars = styleVarDepth_;
+    entry.fonts = fontDepth_;
+    entry.wraps = textWrapStack_.size();
+    entry.tabs = tabOrderStack_.size();
+    entry.repeats = buttonRepeat_.size();
+    scopes_->stack.push_back(entry);
+}
+
+// False when no such scope is open: the caller is an end without a begin.
+bool Context::closeScope(int kind)
+{
+    size_t at = scopes_->stack.size();
+    while (at > 0u && scopes_->stack[at - 1u].kind != kind &&
+            scopes_->stack[at - 1u].kind != ScopeWindow)
+        --at;
+    if (at == 0u || scopes_->stack[at - 1u].kind != kind)
+    {
+        if (kind != ScopeWindow) noteError(DebugEvent::Unopened, kScopeNames[kind], "");
+        return false;
+    }
+    closeScopesDownTo(at);
+    if (kind == ScopeWindow || kind == ScopeChild || kind == ScopePopup || kind == ScopeTooltip)
+        unwindStyle(at);
+    scopes_->stack.pop_back();
+    return true;
+}
+
+// Ends what was left open above that depth, innermost first.
+void Context::closeScopesDownTo(size_t depth)
+{
+    while (scopes_->stack.size() > depth)
+    {
+        const size_t size = scopes_->stack.size();
+        const Scopes::Entry entry = scopes_->stack.back();
+        noteError(DebugEvent::Unclosed, kScopeNames[entry.kind], entry.label);
+        endScope(entry.kind);
+        if (scopes_->stack.size() >= size) scopes_->stack.pop_back();
+    }
+}
+
+void Context::endScope(int kind)
+{
+    switch (kind)
+    {
+        case ScopeWindow: return endWindow();
+        case ScopeChild: return endChild();
+        case ScopeTabBar: return endTabBar();
+        case ScopeTabItem: return endTabItem();
+        case ScopeMultiSelect: return endMultiSelect();
+        case ScopePopup: return endPopup();
+        case ScopeCombo: return endCombo();
+        case ScopeMenuBar: return endMenuBar();
+        case ScopeMenu: return endMenu();
+        case ScopeSubMenu: return endSubMenu();
+        case ScopeTooltip: return endTooltip();
+        case ScopeDragPreview: return endDragPreview();
+        case ScopeDockSpace: return endDockSpace();
+        case ScopeDockPanel: return endDockPanel();
+        case ScopeVirtualList: return endVirtualList();
+        case ScopeVirtualTable: return endVirtualTable();
+        case ScopeVirtualTree: return endVirtualTree();
+        case ScopeTable: return endTable();
+        case ScopePropertyRow: return endPropertyRow();
+        case ScopeGroup: return endGroup();
+        case ScopeDisabled: return endDisabled();
+        case ScopeId: return popId();
+        case ScopeItemFlag: return popItemFlag();
+        default: return;
+    }
+}
+
+// Style pushes the scope at depth - 1 did not pop; 0 is the frame.
+void Context::unwindStyle(size_t depth)
+{
+    const Scopes::Entry base = depth > 0u ? scopes_->stack[depth - 1u] : Scopes::Entry();
+    const auto left = [&](bool more, const char* name)
+    {
+        if (more) noteError(DebugEvent::Unclosed, name, base.label);
+        return more;
+    };
+    if (left(styleColorDepth_ > base.colors, "style colour"))
+        popStyleColor(styleColorDepth_ - base.colors);
+    if (left(styleVarDepth_ > base.vars, "style var")) popStyleVar(styleVarDepth_ - base.vars);
+    if (left(fontDepth_ > base.fonts, "font")) popFont(fontDepth_ - base.fonts);
+    if (left(textWrapStack_.size() > base.wraps, "text wrap"))
+        while (textWrapStack_.size() > base.wraps) textWrapStack_.pop_back();
+    if (left(tabOrderStack_.size() > base.tabs, "tab order"))
+        while (tabOrderStack_.size() > base.tabs) tabOrderStack_.pop_back();
+    if (left(buttonRepeat_.size() > base.repeats, "button repeat"))
+        while (buttonRepeat_.size() > base.repeats) buttonRepeat_.pop_back();
+}
+
+void Context::pushItemFlag(unsigned flags, bool on)
+{
+    if (scopes_) openScope(ScopeItemFlag);
+    ItemFlagPush push;
+    push.bits = itemFlagBits_;
+    push.undo = flags & (ItemFlags::NoTabStop | ItemFlags::ButtonRepeat);
+    if (on) push.undo |= flags & ItemFlags::Disabled;
+    const unsigned own = flags & (ItemFlags::NoNav | ItemFlags::AllowDuplicateId |
+                                         ItemFlags::KeepMenuOpen);
+    itemFlagBits_ = on ? itemFlagBits_ | own : itemFlagBits_ & ~own;
+    if ((push.undo & ItemFlags::NoTabStop) != 0u) tabOrderStack_.push_back(on ? -1 : 0);
+    if ((push.undo & ItemFlags::ButtonRepeat) != 0u) buttonRepeat_.push_back(on);
+    if ((push.undo & ItemFlags::Disabled) != 0u)
+    {
+        ++disabledDepth_;
+        applyDisabledFade();
+    }
+    // Its own pushes are not leaks of the scope around it.
+    itemFlagStack_.push_back(push);
+}
+
+void Context::popItemFlag()
+{
+    if (scopes_ && !closeScope(ScopeItemFlag)) return;
+    if (itemFlagStack_.empty()) return;
+    const ItemFlagPush push = itemFlagStack_.back();
+    itemFlagStack_.pop_back();
+    itemFlagBits_ = push.bits;
+    if ((push.undo & ItemFlags::NoTabStop) != 0u && !tabOrderStack_.empty())
+        tabOrderStack_.pop_back();
+    if ((push.undo & ItemFlags::ButtonRepeat) != 0u && !buttonRepeat_.empty())
+        buttonRepeat_.pop_back();
+    if ((push.undo & ItemFlags::Disabled) != 0u && disabledDepth_ > 0u)
+    {
+        --disabledDepth_;
+        applyDisabledFade();
+    }
+}
+
+unsigned Context::currentItemFlags() const
+{
+    unsigned flags = itemFlagBits_;
+    if (disabledDepth_ > 0u) flags |= ItemFlags::Disabled;
+    if (!tabOrderStack_.empty() && tabOrderStack_.back() < 0) flags |= ItemFlags::NoTabStop;
+    if (!buttonRepeat_.empty() && buttonRepeat_.back()) flags |= ItemFlags::ButtonRepeat;
+    return flags;
+}
+
 void Context::setDebugLog(bool enabled)
 {
     if (enabled == (debug_ != nullptr)) return;
@@ -17374,7 +17824,9 @@ void Context::debugNote(DebugEvent kind, WidgetId id)
 // of them once a frame, however many it goes through.
 void Context::debugSubmit(WidgetId id, unsigned role)
 {
-    if (debug_->query || tooltipOpen_ || id == InvalidWidgetId) return;
+    if (debug_->query || tooltipOpen_ || id == InvalidWidgetId ||
+            (itemFlagBits_ & ItemFlags::AllowDuplicateId) != 0u)
+        return;
     DebugState::Seen& item = debug_->seen[id];
     if (debug_->pending[0] != '\0')
     {
@@ -17460,6 +17912,14 @@ void Context::consumeEvents()
     {
         const Event event = events_.front();
         events_.pop_front();
+        if (!mouseInput_ &&
+                (event.type == EventType::PointerMove || event.type == EventType::PointerDown ||
+                        event.type == EventType::PointerUp || event.type == EventType::PointerWheel))
+            continue;
+        if (!keyboardInput_ &&
+                (event.type == EventType::KeyDown || event.type == EventType::KeyUp ||
+                        event.type == EventType::TextInput || event.type == EventType::TextEditing))
+            continue;
         switch (event.type)
         {
             case EventType::PointerMove:
@@ -17707,12 +18167,14 @@ void Context::applySolidStyle(DrawList& drawList)
 
 void Context::beginDisabled()
 {
+    if (scopes_) openScope(ScopeDisabled);
     ++disabledDepth_;
     applyDisabledFade();
 }
 
 void Context::endDisabled()
 {
+    if (scopes_ && !closeScope(ScopeDisabled)) return;
     if (disabledDepth_ > 0u) --disabledDepth_;
     applyDisabledFade();
 }
@@ -18018,6 +18480,7 @@ Context::~Context()
     saveWindowState();
     delete debug_;
     delete idTool_;
+    delete scopes_;
 }
 
 void Context::setWindowStatePath(const String& path)
@@ -18329,7 +18792,7 @@ void Context::trackDrag(uint32_t index)
 
 bool Context::navigationHere() const
 {
-    if (!navEnabled_) return false;
+    if (!navEnabled_ || (itemFlagBits_ & ItemFlags::NoNav) != 0u) return false;
     const WindowState* window = currentWindow();
     return !window || window->navigation || popupContentDepth_ > 0;
 }
@@ -18392,6 +18855,7 @@ bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
     item_.hoveredDisabled = false;
     item_.focused = focusedWidget_ == id;
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
+    item_.flags = currentItemFlags();
     item_.active = activeWidget_ == id;
     item_.activated = item_.active && activeWidgetAtFrameStart_ != id;
     item_.deactivated = !item_.active && activeWidgetAtFrameStart_ == id;
@@ -18527,6 +18991,7 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     item_.toggledOpen = false;
     item_.focused = focusedWidget_ == id;
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
+    item_.flags = currentItemFlags();
     // Antes do registerFocusable: uma widget desativada também não entra na ordem
     // do foco.
     if (disabledDepth_ > 0u || tooltipOpen_) return false;
@@ -18599,6 +19064,7 @@ void Context::keepItemStatus(const ItemStatus& primary, const Rect& bounds)
     item_.deactivated = primary.deactivated || item_.deactivated;
     item_.deactivatedAfterEdit = primary.deactivatedAfterEdit || item_.deactivatedAfterEdit;
     item_.disabled = primary.disabled;
+    item_.flags = primary.flags;
 }
 
 void Context::setItemHoverRect(const Rect& bounds)
@@ -18612,6 +19078,7 @@ void Context::setItemHoverRect(const Rect& bounds)
     item_.active = false;
     item_.focused = false;
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
+    item_.flags = currentItemFlags();
 }
 
 void Context::registerFocusable(WidgetId id, const Rect& rect)
@@ -18624,9 +19091,10 @@ void Context::registerFocusable(WidgetId id, const Rect& rect)
     focusWindows_.push_back(currentWindow_);
     // Out of navigation is also out of the Tab order.
     const WindowState* owner = currentWindow();
-    focusTabs_.push_back(owner && !owner->navigation && popupContentDepth_ == 0 ? -1
+    const bool noNav = (itemFlagBits_ & ItemFlags::NoNav) != 0u;
+    focusTabs_.push_back(noNav || (owner && !owner->navigation && popupContentDepth_ == 0) ? -1
                          : tabOrderStack_.empty() ? 0 : tabOrderStack_.back());
-    if (focusNextItem_ && disabledDepth_ == 0u)
+    if (focusNextItem_ && disabledDepth_ == 0u && !noNav)
     {
         focusNextItem_ = false;
         if (activateNextItem_) activatedItem_ = id;
@@ -18675,7 +19143,7 @@ void Context::focusNextWindow(int direction)
             passed = true;
             continue;
         }
-        if (!it->open || it->minimized || !it->inputs || !it->navigation ||
+        if (!it->open || it->minimized || !it->inputs || !it->navigationFocus ||
                 !windowSubmittedRecently(*it) ||
                 *handle == mainMenuBarWindow_)
             continue;
@@ -18876,6 +19344,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
     item_.edited = false;
     item_.focused = focusedWidget_ == id;
     item_.disabled = disabledDepth_ > 0u || tooltipOpen_;
+    item_.flags = currentItemFlags();
     item_.active = activeWidget_ == id;
     item_.activated = item_.active && activeWidgetAtFrameStart_ != id;
     item_.deactivated = !item_.active && activeWidgetAtFrameStart_ == id;

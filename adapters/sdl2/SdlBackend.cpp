@@ -565,6 +565,18 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
 
 void Backend::setPointerCursor(PointerCursor cursor)
 {
+    // Shown again only by who hid it: the application may have its own reasons.
+    if (cursor == PointerCursor::None)
+    {
+        if (SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE)
+        {
+            SDL_ShowCursor(SDL_DISABLE);
+            cursorHidden_ = true;
+        }
+        return;
+    }
+    if (cursorHidden_) SDL_ShowCursor(SDL_ENABLE);
+    cursorHidden_ = false;
     if (cursor == PointerCursor::Arrow)
     {
         SDL_SetCursor(SDL_GetDefaultCursor());

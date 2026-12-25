@@ -77,7 +77,8 @@ struct WindowState
     bool inputs = true;
     bool raiseOnFocus = true;
     bool scrollWithMouse = true;
-    bool navigation = true;
+    bool navigation = true; // the inputs half
+    bool navigationFocus = true;
     bool focusOnAppearing = true;
     float backgroundAlpha = 1.0f;
     Vec2 minimumSize = Vec2();
@@ -626,7 +627,9 @@ enum class DebugEvent : uint8_t
     PopupOpened,
     PopupClosed,
     WindowRaised,
-    IdClash
+    IdClash,
+    Unclosed,
+    Unopened
 };
 
 /// @brief One line of the debug log. The label is empty when it was not at hand.
@@ -636,6 +639,40 @@ struct DebugEntry
     WidgetId id = 0u;
     DebugEvent kind = DebugEvent::None;
     char label[24] = {};
+};
+
+/// @brief A begin without its end, a push without its pop, or the other way round (see
+///        ContextConfig::errorChecks).
+struct ContextError
+{
+    uint64_t frame = 0u;
+    /// @brief DebugEvent::Unclosed or Unopened; None when there was no error.
+    DebugEvent kind = DebugEvent::None;
+    /// @brief What it is about: "child", "table", "style colour"... Never null.
+    const char* scope = "";
+    /// @brief The id it was opened with, cut to fit; empty when unopened.
+    char label[24] = {};
+};
+
+/// @brief State an item was submitted with (see Context::pushItemFlag).
+struct ItemFlags
+{
+    enum : unsigned
+    {
+        None = 0u,
+        /// @brief As beginDisabled(). Pushing it off inside a disabled block changes nothing.
+        Disabled = 1u << 0,
+        /// @brief Tab does not stop at it.
+        NoTabStop = 1u << 1,
+        /// @brief Buttons click on the press and again while held.
+        ButtonRepeat = 1u << 2,
+        /// @brief Out of arrow and Tab navigation, and of setKeyboardFocusHere().
+        NoNav = 1u << 3,
+        /// @brief Sharing the id with another item is meant: the debug log says nothing.
+        AllowDuplicateId = 1u << 4,
+        /// @brief Menu items leave their menu open when clicked.
+        KeepMenuOpen = 1u << 5
+    };
 };
 
 /// @brief The behaviour settings of a Context as one value (see Context::config()).
@@ -658,6 +695,15 @@ struct ContextConfig
     bool debugLog = false;
     /// @brief tooltip() and beginTooltip() also answer for a disabled item.
     bool disabledTooltips = false;
+    /// @brief false drops the pointer (or the keyboard) events and lets go of what they held.
+    bool mouseInput = true;
+    bool keyboardInput = true;
+    /// @brief The context draws the cursor and asks the backend to hide the system one.
+    bool drawMouseCursor = false;
+    /// @brief Find begins without an end and pushes without a pop, tell of them (debug log,
+    ///        lastError(), setErrorHandler()) and close them in the right order. Starts and
+    ///        stops at the next beginFrame().
+    bool errorChecks = false;
     /// @brief The file window geometry is kept in; empty keeps none.
     String windowStatePath;
 };
@@ -730,6 +776,10 @@ public:
         // false: its items are left out of arrow and Tab navigation, and Ctrl+Tab
         // skips it. Popups and menus opened from it navigate as usual.
         bool navigation = true;
+        // The two halves of navigation: arrows and Tab among its items, and
+        // Ctrl+Tab reaching the window.
+        bool navigationInputs = true;
+        bool navigationFocus = true;
         // false: appearing does not give it the focus; a click still does.
         bool focusOnAppearing = true;
         // No bars with scroll / scrollX: the wheel still scrolls.
@@ -925,6 +975,17 @@ public:
     /// @brief Applies them all, as the setter of each would; a new state file path
     ///        is loaded. NaN and negative times and distances become zero.
     void setConfig(const ContextConfig& config);
+    /// @brief BackendFlags of the backend in use.
+    unsigned backendFlags() const { return backend_.capabilities(); }
+
+    /// @brief Errors told since the checks were turned on; one that lasts counts once.
+    int errorCount() const;
+    /// @brief The last of them, of kind None when there was none.
+    ContextError lastError() const;
+    using ErrorHandler = void (*)(const ContextError& error, void* user);
+    /// @brief Called for each error with ContextConfig::errorChecks on. It must not
+    ///        submit widgets. nullptr removes it.
+    void setErrorHandler(ErrorHandler handler, void* user = nullptr);
 
     // Turns the whole interface off: beginWindow() and messageBox() show
     // nothing, pushEvent() drops its events, and the widget state that was
@@ -988,6 +1049,14 @@ public:
     // textDisabled() does not disappear inside a block.
     void beginDisabled();
     void endDisabled();
+    /// @brief Turns ItemFlags (one or several bits) on or off for the items up to
+    ///        popItemFlag(). The other flags stay as they are.
+    void pushItemFlag(unsigned flags, bool on = true);
+    void popItemFlag();
+    /// @brief The ItemFlags the next item gets.
+    unsigned currentItemFlags() const;
+    /// @brief The ItemFlags the last item was submitted with.
+    unsigned itemFlags() const { return item_.flags; }
     bool isDisabled() const
     {
         return disabledDepth_ > 0;
@@ -2653,6 +2722,7 @@ private:
         bool hoveredBlockedByPopup;
         // Over a disabled item, which counts as hovered for nothing else.
         bool hoveredDisabled = false;
+        unsigned flags = 0u;
 
         ItemStatus()
                 : id(InvalidWidgetId),
@@ -3596,6 +3666,32 @@ private:
     };
     struct DebugState;
     DebugState* debug_ = nullptr;
+    // What is open, innermost last; only with ContextConfig::errorChecks.
+    struct Scopes;
+    Scopes* scopes_ = nullptr;
+    bool errorChecks_ = false;
+    ErrorHandler errorHandler_ = nullptr;
+    void* errorUser_ = nullptr;
+    void openScope(int kind, StringView label = StringView());
+    bool closeScope(int kind);
+    void endScope(int kind);
+    void closeScopesDownTo(size_t depth);
+    void unwindStyle(size_t scope);
+    void noteError(DebugEvent kind, const char* scope, const char* label);
+    // pushItemFlag(): what each push has to undo.
+    struct ItemFlagPush
+    {
+        unsigned bits = 0u;
+        unsigned undo = 0u;
+    };
+    ct::Vector<ItemFlagPush> itemFlagStack_;
+    unsigned itemFlagBits_ = 0u;
+    bool mouseInput_ = true;
+    bool keyboardInput_ = true;
+    bool drawCursor_ = false;
+    void dropPointer();
+    void dropKeyboard();
+    void drawPointerCursor();
     bool debugClashesOnly_ = false;
     void debugNote(DebugEvent kind, WidgetId id);
     struct IdTool;
