@@ -1774,9 +1774,20 @@ SpinSlider* PropertyGrid::makeSpin(int row, double value, double minimum, double
                 if (generation == generation_) ++typing_;
             });
     spin->valueFocusExited.connect(
-            [this, generation]()
+            [this, spin, generation]()
             {
-                if (generation == generation_ && typing_ > 0) --typing_;
+                if (generation != generation_) return;
+                if (typing_ > 0) --typing_;
+                if (!spinFromKeys_) return;
+                // opened from the keys of the grid: they come back to it, unless the focus went elsewhere
+                spinFromKeys_ = false;
+                WidgetApp& app = WidgetApp::instance();
+                app.callDeferred(spin,
+                        [this, spin]()
+                        {
+                            WidgetApp& a = WidgetApp::instance();
+                            if (a.focused() == spin) a.setFocused(this);
+                        });
             });
     return spin;
 }
@@ -2422,6 +2433,23 @@ void PropertyGrid::commitEdit()
     markDirty();
 }
 
+// Tab in a vector: the number is taken and the next one opens
+void PropertyGrid::editNextComponent(int dir)
+{
+    if (activeRow_ < 0 || activeRow_ >= (int) rows_.size()) return;
+    const int row = activeRow_;
+    const PropType type = rows_[row].type;
+    if (type != PropType::Vec2 && type != PropType::Vec3 && type != PropType::Vec4) return;
+    const int next = dragComponent_ + dir;
+    if (next < 0 || next >= std::get<PropVec>(rows_[row].data).components) return;
+    const uint32_t seen = WidgetApp::instance().deletions();
+    const uint32_t generation = generation_;
+    commitEdit();
+    if (left(this, seen, generation) || editing_) return;
+    dragComponent_ = next;
+    startEdit(row);
+}
+
 void PropertyGrid::cancelEdit()
 {
     editing_ = false;
@@ -2813,6 +2841,109 @@ void PropertyGrid::paint(PaintContext& ctx)
     ctx.lineRect(abs.x, abs.y, abs.w, abs.h);
 }
 
+// Under the value of the row, or above it when there is no room below, always inside the window
+Rect PropertyGrid::popupRect(int row, float width, float height)
+{
+    const Rect abs = absoluteRect();
+    const auto& vis = visibleRows();
+    float rowY = abs.y;
+    for (int i = 0; i < (int) vis.size(); ++i)
+        if (vis[i] == row)
+        {
+            rowY = abs.y + static_cast<float>(i) * rowHeight_ - scrollOffset_;
+            break;
+        }
+    const auto& io = ig::retained::GetIO();
+    float x = abs.x + abs.w * labelRatio_, y = rowY + rowHeight_;
+    if (x + width > io.displayWidth) x = io.displayWidth - width;
+    if (y + height > io.displayHeight) y = rowY - height >= 0.f ? rowY - height : io.displayHeight - height;
+    return { fmaxf(x, 0.f), fmaxf(y, 0.f), width, height };
+}
+
+void PropertyGrid::openCombo(int row)
+{
+    const int count = static_cast<int>(std::get<PropCombo>(rows_[row].data).options.size());
+    const float width = rect_.w - rect_.w * labelRatio_;
+    auto* popup = new PropComboPopup_(this, row);
+    popup->setRect(popupRect(row, width, static_cast<float>(count < 16 ? count : 16) * 22.f + 2.f));
+    popup->revealSelected();
+    WidgetApp& app = WidgetApp::instance();
+    app.showPopup(popup, nullptr);
+    app.lendFocus(popup, popup);
+    markDirty();
+}
+
+void PropertyGrid::openColor(int row)
+{
+    auto* popup = new ColorPickerPopup_(this, row);
+    popup->setRect(popupRect(row, 230.f, 270.f));
+    WidgetApp& app = WidgetApp::instance();
+    app.showPopup(popup, nullptr);
+    app.lendFocus(popup, popup);
+}
+
+// Enter on a row: what a click on its value does
+void PropertyGrid::activateRow(int idx)
+{
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
+    auto& row = rows_[idx];
+    markDirty();
+    switch (row.type)
+    {
+        case PropType::Section:
+            toggleSection(idx); // (last)
+            break;
+        case PropType::String:
+            startEdit(idx);
+            break;
+        case PropType::Vec2:
+        case PropType::Vec3:
+        case PropType::Vec4:
+            dragComponent_ = 0;
+            startEdit(idx);
+            break;
+        case PropType::Float:
+        case PropType::Int:
+        {
+            SpinSlider* spin = row.type == PropType::Int ? std::get<PropInt>(row.data).spin : std::get<PropFloat>(row.data).spin;
+            scrollToRow(idx);
+            placeSpins(0.f, gridHeight()); // (a row scrolled in has its field hidden until the next paint)
+            spinFromKeys_ = true;
+            KeyEvent open;
+            open.key = Key::Return;
+            spin->onKeyPress(open);
+            break;
+        }
+        case PropType::Bool:
+        {
+            auto& d = std::get<PropBool>(row.data);
+            d.value = !d.value;
+            if (d.onChange) d.onChange(d.value);
+            if (left(this, seen, generation)) return;
+            propertyChanged.emit(idx); // (last)
+            break;
+        }
+        case PropType::Combo:
+            scrollToRow(idx);
+            openCombo(idx);
+            break;
+        case PropType::Color:
+            scrollToRow(idx);
+            openColor(idx);
+            break;
+        case PropType::Button:
+        {
+            auto& d = std::get<PropButton>(row.data);
+            if (d.onClick) d.onClick(); // (last)
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void PropertyGrid::onMousePress(MouseEvent& e)
 {
     if (!visible_ || !isEnabledInTree()) return;
@@ -2897,38 +3028,8 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             if (!editing_ || activeRow_ != idx) startEdit(idx);
             break;
         case PropType::Combo:
-        {
-            auto& d = std::get<PropCombo>(row.data);
-            auto vis = visibleRows();
-            float rowY = abs.y;
-            for (int vi = 0; vi < (int) vis.size(); ++vi)
-            {
-                if (vis[vi] == idx)
-                {
-                    rowY = abs.y + vi * rowHeight_ - scrollOffset_;
-                    break;
-                }
-            }
-            const auto& io2 = ig::retained::GetIO();
-            int n = (int) d.options.size();
-            float itemH = 22.f, popH = (n < 16 ? n : 16) * itemH + 2,
-                  popW = abs.w - abs.w * labelRatio_;
-            float popX = abs.x + abs.w * labelRatio_;
-            float popY = rowY + rowHeight_;
-            if (popX + popW > io2.displayWidth) popX = io2.displayWidth - popW;
-            if (popX < 0.f) popX = 0.f;
-            if (popY + popH > io2.displayHeight)
-                popY = (rowY - popH >= 0.f) ? rowY - popH : io2.displayHeight - popH;
-            if (popY < 0.f) popY = 0.f;
-            auto* popup = new PropComboPopup_(this, idx);
-            popup->setRect({ popX, popY, popW, popH });
-            popup->revealSelected();
-            app.showPopup(popup, nullptr);
-            app.lendFocus(popup, popup);
-            e.consumed = true;
-            markDirty();
+            openCombo(idx);
             break;
-        }
         case PropType::Button:
         {
             auto& d = std::get<PropButton>(row.data);
@@ -2958,33 +3059,8 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             break;
         }
         case PropType::Color:
-        {
-            auto vis = visibleRows();
-            float rowY = abs.y;
-            for (int vi = 0; vi < (int) vis.size(); ++vi)
-            {
-                if (vis[vi] == idx)
-                {
-                    rowY = abs.y + vi * rowHeight_ - scrollOffset_;
-                    break;
-                }
-            }
-            const auto& io = ig::retained::GetIO();
-            float popW = 230.f, popH = 270.f;
-            float popX = abs.x + abs.w * labelRatio_;
-            float popY = rowY + rowHeight_;
-            if (popX + popW > io.displayWidth) popX = io.displayWidth - popW;
-            if (popX < 0.f) popX = 0.f;
-            if (popY + popH > io.displayHeight)
-                popY = (rowY - popH >= 0.f) ? rowY - popH : io.displayHeight - popH;
-            if (popY < 0.f) popY = 0.f;
-            auto* popup = new ColorPickerPopup_(this, idx);
-            popup->setRect({ popX, popY, popW, popH });
-            app.showPopup(popup, nullptr);
-            app.lendFocus(popup, popup);
-            e.consumed = true;
+            openColor(idx);
             break;
-        }
         default:
             break;
     }
@@ -3176,6 +3252,9 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
             case ig::retained::Key::Escape:
                 cancelEdit();
                 return;
+            case ig::retained::Key::Tab:
+                editNextComponent(e.shift ? -1 : 1);
+                return;
             case ig::retained::Key::Backspace:
                 if (editCursor_ > 0)
                 {
@@ -3219,61 +3298,59 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
     }
     if (!editing_)
     {
-        auto vis = visibleRows();
-        int visIdx = -1;
-        for (int i = 0; i < (int) vis.size(); ++i)
+        const auto& vis = visibleRows();
+        const int count = (int) vis.size();
+        int at = -1;
+        for (int i = 0; i < count; ++i)
             if (vis[i] == selectedRow_)
             {
-                visIdx = i;
+                at = i;
                 break;
             }
-        if (e.key == ig::retained::Key::Up)
+        // The nearest row from there on that is not a line between rows
+        auto go = [&](int from, int dir)
         {
             e.consumed = true;
-            if (visIdx > 0)
-            {
-                selectedRow_ = vis[visIdx - 1];
-                scrollToRow(selectedRow_);
-            }
-        }
-        else if (e.key == ig::retained::Key::Down)
+            while (from >= 0 && from < count && rows_[vis[from]].type == PropType::Separator) from += dir;
+            if (from < 0 || from >= count || from == at) return;
+            selectedRow_ = vis[from];
+            scrollToRow(selectedRow_);
+        };
+        const int page = max2(1, static_cast<int>(gridHeight() / rowHeight_) - 1);
+        const bool section = at >= 0 && rows_[selectedRow_].type == PropType::Section;
+        switch (e.key)
         {
-            e.consumed = true;
-            if (visIdx < (int) vis.size() - 1)
-            {
-                selectedRow_ = vis[visIdx + 1];
-                scrollToRow(selectedRow_);
-            }
-        }
-        else if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
-        {
-            e.consumed = true;
-            if (selectedRow_ >= 0 && selectedRow_ < (int) rows_.size())
-            {
-                auto& row = rows_[selectedRow_];
-                if (row.type == PropType::Section)
-                {
-                    toggleSection(selectedRow_); // (last)
-                    return;
-                }
-                else if (row.type == PropType::String || row.type == PropType::Float ||
-                         row.type == PropType::Int)
-                    startEdit(selectedRow_);
-                else if (row.type == PropType::Bool)
-                {
-                    auto& db = std::get<PropBool>(row.data);
-                    db.value = !db.value;
-                    markDirty();
-                    WidgetApp& app = WidgetApp::instance();
-                    const uint32_t seen = app.deletions();
-                    const uint32_t generation = generation_;
-                    if (db.onChange) db.onChange(db.value);
-                    if (left(this, seen, generation)) return;
-                    propertyChanged.emit(selectedRow_); // (last)
-                    return;
-                }
-                markDirty();
-            }
+            case ig::retained::Key::Up:
+                go(at - 1, -1);
+                break;
+            case ig::retained::Key::Down:
+                go(at + 1, 1);
+                break;
+            case ig::retained::Key::PageUp:
+                go(max2(0, at - page), 1);
+                break;
+            case ig::retained::Key::PageDown:
+                go(min2(count - 1, at + page), -1);
+                break;
+            case ig::retained::Key::Home:
+                go(0, 1);
+                break;
+            case ig::retained::Key::End:
+                go(count - 1, -1);
+                break;
+            case ig::retained::Key::Left:
+            case ig::retained::Key::Right:
+                if (!section || sectionExpanded(selectedRow_) == (e.key == ig::retained::Key::Right)) break;
+                e.consumed = true;
+                toggleSection(selectedRow_); // (last)
+                break;
+            case ig::retained::Key::Return:
+            case ig::retained::Key::KPEnter:
+                e.consumed = true;
+                if (at >= 0) activateRow(selectedRow_); // (last)
+                break;
+            default:
+                break;
         }
     }
 }

@@ -751,6 +751,12 @@ private:
 
     void spinStep(int row, int dir);
     void startEdit(int row);
+    void activateRow(int idx);
+    void editNextComponent(int dir);
+    Rect popupRect(int row, float width, float height);
+    void openCombo(int row);
+    void openColor(int row);
+    bool spinFromKeys_ = false; // the number being typed was opened by Enter on the grid
     void commitEdit();
     void cancelEdit();
     void paintRow(PaintContext& ctx, const Rect& abs, int idx, float y);

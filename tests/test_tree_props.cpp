@@ -446,6 +446,99 @@ void testCallbacks()
 }
 
 // The grid goes while a popup it opened is on the screen.
+void testGridKeys()
+{
+    printf("-- PropertyGrid: every row from the keys\n");
+    Grid x;
+    Harness& h = x.s.h;
+    float mass = 0.0f, px = 0.0f, py = 0.0f, pz = 0.0f;
+    int pressed = 0;
+    x.g->clearRows();
+    x.section = x.g->addSection("Body");
+    x.mass = x.g->addFloat("Mass", 1.0f, 0.0f, 10.0f, [&](float v) { mass = v; });
+    x.g->addSeparator();
+    x.pos = x.g->addVec3("Position", 1.0f, 2.0f, 3.0f, -100.0f, 100.0f, [&](float a, float b, float c) { px = a; py = b; pz = c; });
+    ct::Vector<String> modes;
+    modes.push_back("Matte");
+    modes.push_back("Gloss");
+    x.mode = x.g->addCombo("Finish", modes, 0, [&](int) { x.ran(); });
+    x.tint = x.g->addColor("Tint", Color(200, 80, 80, 255));
+    x.g->addButton("Bake", [&]() { ++pressed; });
+    h.frames(2);
+    h.app.setFocused(x.g);
+
+    h.key(Key::Home);
+    h.key(Key::Left);
+    check(!x.g->sectionExpanded(x.section), "Left closes the section");
+    h.key(Key::Left);
+    h.key(Key::Right);
+    check(x.g->sectionExpanded(x.section), "Right opens it");
+    h.frames(2);
+
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(2);
+    check(x.g->isEditing(), "Enter types the number of a float");
+    h.key(Key::Backspace);
+    h.type("7.5");
+    h.key(Key::Return);
+    h.frames(2);
+    check(mass == 7.5f, "and Enter takes it");
+    check(!x.g->isEditing() && h.app.focused() == x.g, "the keys are the grid's again");
+
+    h.key(Key::Down); // over the line
+    h.key(Key::Return);
+    check(x.g->isEditing(), "Enter types a vector");
+    for (int i = 0; i < 4; ++i) h.key(Key::Backspace);
+    h.type("4");
+    h.key(Key::Tab);
+    check(px == 4.0f && x.g->isEditing(), "Tab takes the first and opens the second");
+    h.key(Key::Backspace);
+    h.type("5");
+    h.key(Key::Tab);
+    h.key(Key::Backspace);
+    h.type("6");
+    h.key(Key::Tab);
+    check(x.g->isEditing(), "Tab stays in the last");
+    h.key(Key::Return);
+    check(px == 4.0f && py == 5.0f && pz == 6.0f, "the three numbers");
+
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(1);
+    check(h.app.popup() != nullptr, "Enter opens a combo");
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(2);
+    check(!h.app.popup() && x.calls == 1, "chosen with the keys");
+    check(h.app.focused() == x.g, "the combo gives the keys back");
+
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(1);
+    check(h.app.popup() != nullptr, "Enter opens a colour");
+    h.key(Key::Escape);
+    h.frames(2);
+    check(!h.app.popup(), "Escape closes it");
+
+    h.app.setFocused(x.g);
+    h.key(Key::End);
+    h.key(Key::Return);
+    check(pressed == 1, "Enter presses a button");
+
+    // a number far below: Enter brings it into view first
+    for (int i = 0; i < 60; ++i) x.g->addInt("n", i, 0, 100, [&](int) { empty(h); });
+    h.frames(2);
+    h.key(Key::End);
+    h.key(Key::Return);
+    h.frames(2);
+    check(x.g->isEditing(), "a row that was out of view");
+    h.key(Key::Backspace);
+    h.type("3");
+    h.key(Key::Return); // the callback takes the grid away
+    h.frames(2);
+}
+
 void testPopupOutlives()
 {
     printf("-- PropertyGrid: a popup and a grid that goes\n");
@@ -497,6 +590,7 @@ int main()
     testGridFilter();
     testReset();
     testCallbacks();
+    testGridKeys();
     testPopupOutlives();
     testSaved();
     shutdown();
