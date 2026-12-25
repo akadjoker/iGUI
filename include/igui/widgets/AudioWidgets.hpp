@@ -954,7 +954,10 @@ public:
     ///        (the pointer's path between two mouse events is followed, so a fast drag skips none). While the
     ///        button is down the velocities in notes() are already the new ones and the roll shows them, and
     ///        nothing is emitted; when the button goes up onNoteVelocityChanged says each note that ended with
-    ///        another velocity, once. Default false: the roll is drawn and answers exactly as without it.
+    ///        another velocity, once. With multiSelect the bars of the selected notes are in the colour of the
+    ///        selected notes, and with several selected a press on the bar of one of them moves the velocities of
+    ///        all of them by the same amount (that bar going to the pointer's height), each kept within 0 to 1,
+    ///        and no other note is touched. Default false: the roll is drawn and answers exactly as without it.
     void setShowVelocityLane(bool on)
     {
         showLane_ = on;
@@ -1144,6 +1147,7 @@ private:
     float laneHeight(const Rect& ga) const; // 0 when the lane is off or the roll too short for it
     void paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH) const;
     void paintLaneKeys(PaintContext& ctx, const Rect& ka, float laneH) const;
+    void startLaneGroup(const Rect& ga, float x);
     void sweepLane(float x0, float y0, float x1, float y1);
     bool endLaneGesture(); // true when a handler of what it emitted deleted the roll
     void markSelected(size_t idx, bool on);
@@ -1226,6 +1230,8 @@ private:
     bool resizing_ = false;      // draggingNote_ is having its right end dragged (a note just put is too)
     bool showLane_ = false;
     bool laneDrag_ = false;      // the button went down in the velocity lane and has not gone up
+    bool laneGroup_ = false; // the gesture moves the selected velocities together
+    float laneBase_ = 0.0f;  // the velocity the bar that was taken had
     float laneH_ = 60.f;
     float laneLastX_ = 0.f, laneLastY_ = 0.f; // where the pointer was at the last mouse event of the gesture
     ct::Vector<float> laneOrig_; // by note index: the velocity it had before the gesture touched it, -1 for the untouched

@@ -306,6 +306,104 @@ void testLooks()
     check(colourAt(st.s.take(), bx(2.5f), py(60)) == plain, "and no longer");
 }
 
+// The velocity lane is the 60 pixels at the foot of the roll (y 238 to 298): a velocity of 0 at 296, of 1 at 242.
+float laneY(float v)
+{
+    return 296.0f - 54.0f * v;
+}
+
+bool velocity(const Stage& st, int i, float v)
+{
+    return fabsf(st.r->notes()[static_cast<size_t>(i)].velocity - v) < 0.03f;
+}
+
+void testVelocity()
+{
+    printf("-- velocity lane with a selection\n");
+    Stage st;
+    ct::Vector<int> told;
+    st.r->setShowVelocityLane(true);
+    st.r->onNoteVelocityChanged.connect([&](int i) { told.push_back(i); });
+    st.r->addNote(60, 0.0f, 1.0f, 0.3f);
+    st.r->addNote(64, 2.0f, 1.0f, 0.5f);
+    st.r->addNote(67, 4.0f, 1.0f, 0.9f);
+    st.r->addNote(62, 2.0f, 1.0f, 0.2f); // in a chord with the second, not selected
+    st.s.h.frames(1);
+
+    // what is drawn: the bar of a selected note has the colour of a selected note (the playhead is over the bar at beat 0)
+    const float low = laneY(0.1f);
+    const Shot none = st.s.take();
+    st.select(0, 1);
+    const Shot shot = st.s.take();
+    const uint32_t lit = colourAt(shot, bx(2.0f), low);
+    check(lit == colourAt(shot, bx(0.5f), py(60)) && lit != colourAt(none, bx(2.0f), low), "a selected bar, over the chord");
+    check(colourAt(shot, bx(4.0f), low) == colourAt(none, bx(4.0f), low), "the others as they were");
+
+    // a drag on the bar of a selected note moves both by the same
+    st.s.h.frames(40);
+    st.s.h.moveTo(bx(2.0f), laneY(0.5f));
+    st.s.h.down();
+    st.s.h.moveTo(bx(3.0f), laneY(0.7f));
+    check(velocity(st, 0, 0.5f) && velocity(st, 1, 0.7f) && velocity(st, 2, 0.9f) && velocity(st, 3, 0.2f) && told.empty(), "by the same amount");
+    st.s.h.moveTo(bx(4.0f), laneY(1.0f));
+    check(velocity(st, 0, 0.8f) && velocity(st, 1, 1.0f) && velocity(st, 2, 0.9f), "only the selected, wherever the pointer is");
+    st.s.h.moveTo(bx(2.0f), laneY(0.0f));
+    check(velocity(st, 0, 0.0f) && velocity(st, 1, 0.0f), "each clamped");
+    st.s.h.moveTo(bx(2.0f), laneY(0.6f));
+    check(velocity(st, 0, 0.4f) && velocity(st, 1, 0.6f), "and back from where it was, not from the clamp");
+    st.s.h.up();
+    check(told.size() == 2 && told[0] == 1 && told[1] == 0 && st.changes == 0 && st.picked() == 3, "told once, highest first");
+
+    // Escape puts them back
+    told.clear();
+    st.s.h.frames(40);
+    st.s.h.moveTo(bx(0.0f), laneY(0.4f));
+    st.s.h.down();
+    st.s.h.moveTo(bx(0.0f), laneY(0.8f));
+    st.s.h.key(Key::Escape);
+    st.s.h.up();
+    check(velocity(st, 0, 0.4f) && velocity(st, 1, 0.6f) && told.empty(), "Escape");
+
+    // the bar of a note that is not selected: only the notes under the pointer, as before
+    st.click(bx(4.0f), laneY(0.4f));
+    check(velocity(st, 2, 0.4f) && velocity(st, 0, 0.4f) && velocity(st, 1, 0.6f) && told.size() == 1 && told[0] == 2, "not a selected one");
+    // one selected: the chord is painted as before
+    st.select(1);
+    st.click(bx(2.0f), laneY(0.8f));
+    check(velocity(st, 1, 0.8f) && velocity(st, 3, 0.8f) && velocity(st, 0, 0.4f), "one selected: as before");
+
+    // a handler that takes the roll away at the first of the group
+    st.select(0, 1);
+    st.r->onNoteVelocityChanged.disconnectAll();
+    int heard = 0;
+    st.r->onNoteVelocityChanged.connect(
+            [&](int)
+            {
+                ++heard;
+                st.s.h.root()->removeChild(st.r);
+            });
+    st.click(bx(0.0f), laneY(0.9f));
+    st.s.h.frames(2);
+    check(heard == 1, "removed by the first signal");
+}
+
+// More notes than two for each pixel column: the column that holds a selected note is lit, and follows the selection.
+void testDenseVelocity()
+{
+    printf("-- dense velocity lane\n");
+    Stage st;
+    st.r->setShowVelocityLane(true);
+    for (int k = 0; k < 1500; ++k) st.r->addNote(60, static_cast<float>(k % 8), 0.5f, 0.5f);
+    st.s.h.frames(2);
+    const float y = laneY(0.1f);
+    const uint32_t plain = colourAt(st.s.take(), bx(2.0f), y);
+    st.select(2);
+    check(colourAt(st.s.take(), bx(2.0f), y) != plain && colourAt(st.s.take(), bx(3.0f), y) == plain, "the column of a selected note");
+    st.r->clearNoteSelection();
+    st.s.h.frames(1);
+    check(colourAt(st.s.take(), bx(2.0f), y) == plain, "and no longer");
+}
+
 void testOff()
 {
     printf("-- off\n");
@@ -420,6 +518,8 @@ int main()
     testKeys();
     testEscapeAndRight();
     testLooks();
+    testVelocity();
+    testDenseVelocity();
     testOff();
     testGone();
     testBadInputAndFile();

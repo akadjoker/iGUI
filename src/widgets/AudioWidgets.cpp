@@ -1997,7 +1997,7 @@ void PianoRoll::paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH
         const float colW = lr.w / static_cast<float>(laneCols);
         const float key[15] = { ga.x, ga.w, lr.x, lr.w, viewStart_, viewEnd_, laneDrag_ ? 1.0f : 0.0f };
         ct::Vector<LaneCol>& columns = lanePicture_.lane;
-        if (!lanePicture_.match(key, notesVersion_))
+        if (!lanePicture_.match(key, notesVersion_, selVersion_))
         {
             columns.resize(static_cast<size_t>(laneCols));
             for (size_t i = 0; i < notes_.size(); ++i)
@@ -2017,7 +2017,7 @@ void PianoRoll::paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH
                     col.vel = vel;
                     col.x = x;
                 }
-                if (i < touched && laneOrig_[i] >= 0.0f) col.touched = true;
+                if ((i < touched && laneOrig_[i] >= 0.0f) || isNoteSelected(static_cast<int>(i))) col.touched = true;
             }
         }
         for (int k = 0; k < laneCols; ++k)
@@ -2035,19 +2035,24 @@ void PianoRoll::paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH
         ctx.popClip();
         return;
     }
-    for (size_t i = 0; i < notes_.size(); ++i)
-    {
-        const PianoNote& n = notes_[i];
-        const float x = beatToX(n.start, ga);
-        if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
-        const float h = Math::max2(2.0f, Math::clamp(n.velocity, 0.0f, 1.0f) * usable);
-        const Color c = i < touched && laneOrig_[i] >= 0.0f ? noteSelColor_ : noteColor_;
-        ctx.fill.SetColor(c.r, c.g, c.b, 255);
-        ctx.fillRect(x - 1.0f, foot - h, 3.0f, h);
-        ctx.fill.SetColor(static_cast<uint8_t>(c.r + (255 - c.r) / 2), static_cast<uint8_t>(c.g + (255 - c.g) / 2),
-                static_cast<uint8_t>(c.b + (255 - c.b) / 2), 255);
-        ctx.fillRect(x - 1.0f, foot - h, 3.0f, 2.0f);
-    }
+    // the selected bars go last, so that the other notes of a chord do not hide them
+    const int passes = selCount_ > 0 ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass)
+        for (size_t i = 0; i < notes_.size(); ++i)
+        {
+            const bool picked = isNoteSelected(static_cast<int>(i));
+            if (passes == 2 && picked != (pass == 1)) continue;
+            const PianoNote& n = notes_[i];
+            const float x = beatToX(n.start, ga);
+            if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
+            const float h = Math::max2(2.0f, Math::clamp(n.velocity, 0.0f, 1.0f) * usable);
+            const Color c = picked || (i < touched && laneOrig_[i] >= 0.0f) ? noteSelColor_ : noteColor_;
+            ctx.fill.SetColor(c.r, c.g, c.b, 255);
+            ctx.fillRect(x - 1.0f, foot - h, 3.0f, h);
+            ctx.fill.SetColor(static_cast<uint8_t>(c.r + (255 - c.r) / 2), static_cast<uint8_t>(c.g + (255 - c.g) / 2),
+                    static_cast<uint8_t>(c.b + (255 - c.b) / 2), 255);
+            ctx.fillRect(x - 1.0f, foot - h, 3.0f, 2.0f);
+        }
     ctx.popClip();
 }
 
@@ -2145,6 +2150,7 @@ void PianoRoll::onMousePress(MouseEvent& e)
             laneDrag_ = true;
             laneOrig_.clear();
             ++notesVersion_; // (none is touched)
+            startLaneGroup(ga, e.x);
             sweepLane(e.x, e.y, e.x, e.y);
             laneLastX_ = e.x;
             laneLastY_ = e.y;
@@ -2375,6 +2381,23 @@ void PianoRoll::onMouseMove(MouseEvent& e)
     updateEdgeCursor(e.x, e.y);
 }
 
+// A press on the bar of a selected note, with others selected too, moves the velocities of all of them together.
+void PianoRoll::startLaneGroup(const Rect& ga, float x)
+{
+    laneGroup_ = false;
+    if (selCount_ < 2) return;
+    float nearest = kLaneReach;
+    for (size_t i = 0; i < sel_.size() && i < notes_.size(); ++i)
+    {
+        if (!sel_[i]) continue;
+        const float d = fabsf(beatToX(notes_[i].start, ga) - x);
+        if (!(d <= nearest)) continue; // (of two as near, the later one, which is on top)
+        nearest = d;
+        laneBase_ = notes_[i].velocity;
+        laneGroup_ = true;
+    }
+}
+
 // The pointer went from (x0, y0) to (x1, y1) with the button down in the lane: every note whose bar is within reach of
 // that path gets the velocity of the pointer's height at the bar's place on it.
 void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
@@ -2385,6 +2408,29 @@ void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
     if (!(laneH > 0.0f)) return; // (the lane was hidden under the gesture)
     const float foot = ga.y + ga.h - kLaneFoot;
     const float usable = laneH - kLaneFoot - kLaneHead;
+    if (laneGroup_)
+    {
+        // by what the pointer is above or below the bar that was taken, each from where it was and up to its limits
+        const float delta = Math::clamp((foot - y1) / usable, 0.0f, 1.0f) - laneBase_;
+        bool moved = false;
+        for (size_t i = 0; i < sel_.size() && i < notes_.size(); ++i)
+        {
+            if (!sel_[i]) continue;
+            const float was = i < laneOrig_.size() && laneOrig_[i] >= 0.0f ? laneOrig_[i] : notes_[i].velocity;
+            const float v = Math::clamp(was + delta, 0.0f, 1.0f);
+            if (notes_[i].velocity == v) continue;
+            if (laneOrig_.size() < notes_.size()) laneOrig_.resize(notes_.size(), -1.0f);
+            laneOrig_[i] = was;
+            notes_[i].velocity = v;
+            moved = true;
+        }
+        if (moved)
+        {
+            ++notesVersion_;
+            markDirty();
+        }
+        return;
+    }
     // only the bars in view can be reached, whatever the pointer does outside the lane
     const float xa = Math::clamp(Math::min2(x0, x1), ga.x, ga.x + ga.w) - kLaneReach;
     const float xb = Math::clamp(Math::max2(x0, x1), ga.x, ga.x + ga.w) + kLaneReach;
