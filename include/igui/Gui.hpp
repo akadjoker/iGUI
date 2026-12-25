@@ -1379,8 +1379,13 @@ public:
     void setInputTextSelection(size_t anchor, size_t cursor);
     // followTail keeps the view pinned to the last line as value grows (a
     // console/log), unless the user scrolled up to read back.
+    // Of the InputTextFlags it takes ReadOnly (selecting and copying still work),
+    // the Chars* filters (line breaks always pass), AllowTabInput, AutoSelectAll
+    // and CaptureTab. EnterReturnsTrue and Password are ignored, and so is
+    // CaptureUpDown: the arrows are always the field's. followTail comes first,
+    // so pass it before the flags.
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
-            bool followTail = false);
+            bool followTail = false, unsigned flags = InputTextFlags::None);
     // Syntax-highlighted source editor: line buffer, (line, column) cursor
     // with selection, full undo/redo, and keyword/identifier autocomplete.
     // state is application-owned and persists across frames (see
@@ -1945,7 +1950,7 @@ public:
     /// @brief The input field of a TextFilter. True when its text changed.
     bool inputTextFilter(StringView label, TextFilter& filter, float width = 0.0f);
     bool inputTextMultiline(StringView label, String& value, float width = 0.0f,
-            float height = 120.0f, bool followTail = false);
+            float height = 120.0f, bool followTail = false, unsigned flags = InputTextFlags::None);
     bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr);
     bool inputFloat(StringView label, float& value, float width = 0.0f, int precision = 6,
             const char* format = nullptr);
@@ -3902,7 +3907,7 @@ private:
     // messageBox input, the fileDialog fields) edits through this, so they
     // all get the same keys. Returns whether value changed.
     // Os flags são os do inputText (o filtro do que se escreve e o ReadOnly); o
-    // inputTextMultiline e o campo do combo não os usam.
+    // campo do combo não os usa.
     void releaseTextFocusOutside(WidgetId id, const Rect& bounds);
     // With an anchor the field has a selection, from anchor to cursor.
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,

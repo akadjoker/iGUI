@@ -7830,7 +7830,15 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
         String filtered;
         if (filters)
         {
-            filterInputText(text, length, flags, filtered);
+            for (String::size_type i = 0u; i < length; ++i)
+            {
+                // The breaks and tabs of a text of several lines are not filtered.
+                if (multiline && (text[i] == '\n' || (text[i] == '\t' &&
+                                         (flags & InputTextFlags::AllowTabInput) != 0u)))
+                    filtered.push_back(text[i]);
+                else
+                    filterInputText(text + i, 1u, flags, filtered);
+            }
             text = filtered.data();
             length = filtered.size();
         }
@@ -8230,7 +8238,7 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
 }
 
 bool Context::inputTextMultiline(StringView labelText, String& value, const Rect& bounds,
-        bool followTail)
+        bool followTail, unsigned flags)
 {
     WindowState* window = currentWindow();
     if (!window) return false;
@@ -8333,18 +8341,20 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     if (focused)
     {
         const bool entered = textInputWidget_ != id;
+        const bool selectAll = entered && (flags & InputTextFlags::AutoSelectAll) != 0u;
         if (entered)
         {
-            textCursor_ = textAnchor_ = value.size();
+            textCursor_ = value.size();
+            textAnchor_ = selectAll ? 0u : textCursor_;
             preEdit_.clear();
         }
         textInputWidget_ = id;
         wantsKeyboard_ = true;
-        wantsTextInput_ = true;
+        wantsTextInput_ = (flags & InputTextFlags::ReadOnly) == 0u;
         const String::size_type before = textCursor_;
         const uint32_t left = buttonIndex(PointerButton::Left);
         const bool pressed = pointer_.pressed[left] && activeWidget_ == id;
-        if (activeWidget_ == id)
+        if (activeWidget_ == id && !selectAll)
         {
             const auto offsetAt = [&](const Vec2& point) -> String::size_type
             {
@@ -8364,7 +8374,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
             selectTextWithPointer(value, id, offsetAt(pointer_.pressedPosition[left]),
                     offsetAt(pointer_.position));
         }
-        changed = editTextBuffer(value, textCursor_, true, 0u, &textAnchor_);
+        changed = editTextBuffer(value, textCursor_, true, flags, &textAnchor_);
         // The wheel may leave the caret behind; moving it brings the view back.
         followCaret = changed || textCursor_ != before || (entered && !pressed);
     }
@@ -8409,7 +8419,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
             focused ? theme_.focusColor : (hovered ? theme_.inputBorderHover : theme_.inputBorder),
             theme_.borderRadius, clip);
     String composed;
-    const bool composing = focused && !preEdit_.empty();
+    const bool composing = focused && wantsTextInput_ && !preEdit_.empty();
     if (composing)
     {
         composed.append(value.data(), textCursor_);
@@ -8474,8 +8484,9 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
             drawList->addRectFilled(Rect(caretX, caretY + lineHeight - 1.0f, width, 1.0f), theme_.buttonText, textClip);
             caretX += measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), theme_.fontSize).width;
         }
-        textInputRect_ = Rect(clamp(caretX, textClip.x, textClip.right()),
-                clamp(caretY, textClip.y, textClip.bottom()), 1.0f, lineHeight);
+        if (wantsTextInput_)
+            textInputRect_ = Rect(clamp(caretX, textClip.x, textClip.right()),
+                    clamp(caretY, textClip.y, textClip.bottom()), 1.0f, lineHeight);
         if (caretY >= textArea.y + padding && caretY < textArea.y + textArea.height - padding)
             drawList->addRectFilled(Rect(caretX, caretY, 1.0f, theme_.fontSize), theme_.buttonText,
                     textClip);
@@ -11731,7 +11742,7 @@ bool Context::inputTextFilter(StringView labelText, TextFilter& filter, float wi
 }
 
 bool Context::inputTextMultiline(StringView labelText, String& value, float width, float height,
-        bool followTail)
+        bool followTail, unsigned flags)
 {
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const float resolvedHeight = height > theme_.widgetHeight ? height : theme_.widgetHeight;
@@ -11739,7 +11750,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, float widt
     const bool changed = inputTextMultiline(labelText, value,
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
-            followTail);
+            followTail, flags);
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
