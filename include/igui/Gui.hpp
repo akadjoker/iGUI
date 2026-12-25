@@ -3720,6 +3720,7 @@ private:
         // over which list, and the selection it adds to.
         bool box = false;
         bool boxPending = false;
+        uint64_t boxFrame = 0u;
         bool boxAdds = false;
         WidgetId boxOwner = InvalidWidgetId;
         Vec2 boxStart;

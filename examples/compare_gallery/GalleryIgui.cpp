@@ -1469,6 +1469,7 @@ void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
     }
     ui.label("Uma lista de um item de cada vez:");
     item();
+    ui.pushId("single");
     if (ui.beginMultiSelect(ig::Span<bool>(s.multiSelected, 5),
                 ig::Context::MultiSelectFlags::SingleSelect))
     {
@@ -1479,6 +1480,7 @@ void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
         }
         ui.endMultiSelect();
     }
+    ui.popId();
     selectionExamples(ui);
     (void) s;
 }

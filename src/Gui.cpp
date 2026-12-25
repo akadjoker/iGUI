@@ -5067,7 +5067,8 @@ bool Context::beginMultiSelectImpl(WidgetId owner, int count, unsigned flags)
     if (!virtualListStack_.empty() && !childStack_.empty() &&
             virtualListStack_.back().childId == childStack_.back().id)
         state.nextIndex = virtualListStack_.back().first;
-    if (state.boxOwner == owner)
+    // Two blocks over the same items share the owner: the press waits for the next frame.
+    if (state.boxOwner == owner && !(state.boxPending && state.boxFrame == frameNumber_))
     {
         // A press nobody took, not even an item submitted after the block.
         if (state.boxPending && activeWidget_ == InvalidWidgetId)
@@ -5143,6 +5144,7 @@ void Context::endMultiSelect()
                 currentWindowReceivesPointer())
         {
             state.boxPending = true;
+            state.boxFrame = frameNumber_;
             // In the content, so the corner moves along when it scrolls.
             state.boxOwner = state.owner;
             state.boxStart = Vec2(pointer_.pressedPosition[left].x - layout_.origin.x,
@@ -12092,7 +12094,6 @@ bool Context::dragInt(StringView labelText, int& value, int minimum, int maximum
     return changed;
 }
 
-
 bool Context::sliderFloat2(StringView labelText, float& x, float& y, float minimum, float maximum,
         float width, unsigned flags, const char* format)
 {
@@ -15167,7 +15168,7 @@ bool Context::tableColumnVisibility(Span<bool> visible)
             wanted = true;
         }
         // Without flags there is nothing to remember, and a later call may still bring them.
-        if (wanted) tableDefaultsApplied_.put(table_->id, 1u);
+        if (wanted) tableDefaultsApplied_.put(table_->id, static_cast<uint8_t>(1u));
     }
     if (table_->columnWeights.empty())
         table_->columnWeights.assign(static_cast<ct::Vector<float>::size_type>(table_->columns), 1.0f);

@@ -645,6 +645,32 @@ void testSelectionStorage()
     check(focused == 2 && items[2] == 3, "the focus lands on it");
 }
 
+// Two blocks over the same bools share the owner: the second must not take, in the frame
+// of the press, a click meant for an item further down.
+void testSharedSelectionLeavesClicks()
+{
+    Scene s;
+    bool shared[2] = {};
+    bool clicked = false;
+    const auto page = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        const ig::Span<bool> items(shared, 2u);
+        c.beginMultiSelect(items, ig::Context::MultiSelectFlags::BoxSelect);
+        c.selectable("a0", shared[0]);
+        c.selectable("a1", shared[1]);
+        c.endMultiSelect();
+        c.beginMultiSelect(items, ig::Context::MultiSelectFlags::SingleSelect);
+        c.selectable("b0", shared[0]);
+        c.selectable("b1", shared[1]);
+        c.endMultiSelect();
+        if (c.button("below")) clicked = true;
+        c.endWindow();
+    };
+    check(clickText(s, "below", page) && clicked, "an item below gets its click");
+    check(clickText(s, "b1", page) && shared[1] && !shared[0], "the second block selects");
+}
+
 int main()
 {
     testReference();
@@ -656,6 +682,7 @@ int main()
     testSelectors();
     testLog();
     testSelectionStorage();
+    testSharedSelectionLeavesClicks();
     if (gFailures == 0) printf("all colour and tools checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }
