@@ -3009,8 +3009,12 @@ bool Context::selectable(StringView labelText, bool selected, const Rect& bounds
     drawList->addRectFilledRounded(rect, theme_.borderRadius, background, clip);
 
     const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
-    const Vec2 textPosition(rect.x + theme_.windowPadding * 0.5f,
+    Vec2 textPosition(rect.x + theme_.windowPadding * 0.5f,
             rect.y + (rect.height - metrics.height) * 0.5f);
+    // A NaN fails both tests and a text too wide has nothing spare: both stay left.
+    const float align = theme_.selectableTextAlign;
+    const float spare = rect.width - theme_.windowPadding - metrics.width;
+    if (align > 0.0f && spare > 0.0f) textPosition.x += spare * (align < 1.0f ? align : 1.0f);
     drawText(*drawList, theme_.font, text, textPosition, theme_.fontSize, theme_.labelText, clip);
     if (clicked)
     {

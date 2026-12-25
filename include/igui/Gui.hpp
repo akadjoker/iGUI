@@ -1828,6 +1828,8 @@ public:
     bool checkboxFlags(StringView label, unsigned& flags, unsigned flagValue);
     bool toggleSwitch(StringView label, bool& value);
     bool radioButton(StringView label, bool selected);
+    // The text is aligned by Theme::selectableTextAlign, for one item or many with
+    // pushStyleVar(&Theme::selectableTextAlign, 0.5f).
     bool selectable(StringView label, bool selected, float width = 0.0f);
     struct SelectableFlags
     {

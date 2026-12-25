@@ -34,6 +34,8 @@ struct Theme
     float menuItemPadX;
     float menuMinWidth;
     float menuShadowSize;
+    // Where the text of a selectable of ig::Context sits: 0 left, 0.5 centre, 1 right.
+    float selectableTextAlign;
 
     Color windowBackground;
     Color panelColor;
@@ -170,6 +172,7 @@ struct Theme
               menuItemPadX(16.0f),
               menuMinWidth(160.0f),
               menuShadowSize(4.0f),
+              selectableTextAlign(0.0f),
               windowBackground(40, 40, 45, 255),
               panelColor(45, 45, 48, 255),
               borderColor(70, 70, 70, 255),
