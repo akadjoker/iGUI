@@ -879,6 +879,8 @@ public:
         };
     };
     /// @brief Starts a tab bar at the layout cursor, as wide as the available width.
+    ///        Tabs that do not fit scroll with two arrows at the end of the bar and with
+    ///        the wheel; a tab that becomes the selected one is brought into view.
     ///        Returns false when there is nothing to submit it into.
     bool beginTabBar(StringView id, unsigned flags = TabBarFlags::None);
     void endTabBar();
@@ -2271,6 +2273,15 @@ private:
         // Arrasto em curso: a tab agarrada e onde o ponteiro estava.
         WidgetId dragTab;
         float dragStartX;
+        // Tabs wider than the bar: how far they are scrolled, the strip they show in (last frame's), the tab last brought
+        // into it and the width of the buttons between the tabs.
+        float scrollX;
+        float stripX;
+        float stripWidth;
+        float maximumScroll;
+        float buttonsWidth;
+        WidgetId shownTab;
+        WidgetId shownFocus;
         uint64_t frame;
 
         TabBarState()
@@ -2285,6 +2296,13 @@ private:
                   lastCount(0),
                   dragTab(InvalidWidgetId),
                   dragStartX(0.0f),
+                  scrollX(0.0f),
+                  stripX(0.0f),
+                  stripWidth(0.0f),
+                  maximumScroll(0.0f),
+                  buttonsWidth(0.0f),
+                  shownTab(InvalidWidgetId),
+                  shownFocus(InvalidWidgetId),
                   frame(0u)
         {
         }
@@ -2311,6 +2329,7 @@ private:
         float leadingButtonWidth;
         float trailingTabWidth;
         float trailingButtonWidth;
+        float buttonsWidth;
 
         TabBarSubmitState()
                 : id(InvalidWidgetId),
@@ -2324,7 +2343,8 @@ private:
                   leadingTabWidth(0.0f),
                   leadingButtonWidth(0.0f),
                   trailingTabWidth(0.0f),
-                  trailingButtonWidth(0.0f)
+                  trailingButtonWidth(0.0f),
+                  buttonsWidth(0.0f)
         {
         }
     };
@@ -2812,6 +2832,8 @@ private:
     // guarda-a na coluna dela do modelo.
     void measureTableCellWidth();
     // Põe a tab em x e devolve onde a próxima da mesma banda começa.
+    Rect tabStripClip(const TabBarState& state, const TabBarSubmitState& submit, unsigned band) const;
+    void scrollTabBar(TabBarState& state, const TabBarSubmitState& submit, float total);
     float tabPlacePosition(TabBarState& state, WidgetId tab, float x);
     // Há uma tab da barra de cima aberta (o seu conteúdo ainda não fechou).
     bool tabItemOpenInCurrentBar() const;
