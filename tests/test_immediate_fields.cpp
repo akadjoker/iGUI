@@ -745,6 +745,116 @@ void test_box_scrolls_with_window()
     check(!selected[0] && selected[1] && selected[2] && selected[5], "and its first corner went along");
 }
 
+// Tabs wider than the bar: arrows and wheel scroll them, what is outside the strip takes no click, and the
+// selected tab comes into view.
+void test_tabs_scroll()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    const int Count = 12;
+    ig::Rect tabs[Count];
+    ig::Rect add;
+    ig::Rect middle;
+    int count = Count;
+    int open = -1;
+    int force = -1;
+    int added = 0;
+    bool withButton = false;
+    unsigned flags = 0u;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 400.0f, 200.0f)))
+        {
+            if (c.beginTabBar("bar", flags))
+            {
+                if (c.tabItemButton("+", ig::Context::TabItemFlags::Trailing)) ++added;
+                add = c.itemRect();
+                for (int i = 0; i < count; ++i)
+                {
+                    char name[32];
+                    snprintf(name, sizeof(name), "document %d", i);
+                    const bool shown = c.beginTabItem(name, nullptr,
+                            i == force ? ig::Context::TabItemFlags::SetSelected : ig::Context::TabItemFlags::None);
+                    tabs[i] = c.itemRect();
+                    if (shown)
+                    {
+                        open = i;
+                        c.endTabItem();
+                    }
+                }
+                if (withButton)
+                {
+                    c.tabItemButton("more");
+                    middle = c.itemRect();
+                }
+                c.endTabBar();
+            }
+        }
+        c.endWindow();
+        force = -1;
+    };
+    const auto click = [&](float x, float y)
+    {
+        context.pushEvent(ig::Event::pointerMove(x, y));
+        harness.frame(build);
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+        harness.frame(build);
+        context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, x, y));
+        harness.frame(build);
+        harness.frame(build);
+        harness.frame(build);
+    };
+    for (int i = 0; i < 3; ++i) harness.frame(build);
+    const float left = tabs[0].x;
+    const float y = tabs[0].y + tabs[0].height * 0.5f;
+    check(open == 0 && tabs[Count - 1].x > add.x, "the last tabs do not fit");
+
+    force = Count - 1;
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    check(open == Count - 1 && tabs[Count - 1].right() <= add.x && tabs[Count - 1].x > left, "a selected tab comes into view");
+    check(tabs[0].right() < left, "and the first ones leave");
+
+    const float arrows = tabs[Count - 1].right();
+    const float arrow = (add.x - arrows) * 0.5f;
+    check(arrow > 4.0f, "there is room for two arrows");
+    const float before = tabs[0].x;
+    click(arrows + arrow * 1.5f, y);
+    check(tabs[0].x == before && open == Count - 1, "at the end the right arrow does nothing");
+    click(arrows + arrow * 0.5f, y);
+    check(tabs[0].x > before && open == Count - 1, "the left arrow scrolls and selects nothing");
+
+    context.pushEvent(ig::Event::pointerMove(left + 20.0f, y));
+    for (int i = 0; i < 40; ++i)
+    {
+        ig::Event wheel;
+        wheel.type = ig::EventType::PointerWheel;
+        wheel.wheelY = 1.0f;
+        context.pushEvent(wheel);
+        harness.frame(build);
+    }
+    harness.frame(build);
+    harness.frame(build);
+    check(tabs[0].x == left, "the wheel goes back to the first one, and no further");
+
+    click(add.x + add.width * 0.5f, y);
+    check(added == 1 && open == Count - 1, "a tab under the button at the end is not clicked");
+
+    withButton = true;
+    count = 2;
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    check(tabs[0].x == left && open == 0, "tabs that fit do not scroll");
+    check(fabsf(middle.x - tabs[1].right()) < 0.5f, "a button between the ends goes after the tabs");
+    click(middle.x + middle.width * 0.5f, y);
+    check(open == 0, "and is not a tab");
+    count = 0;
+    for (int i = 0; i < 3; ++i) harness.frame(build);
+    count = Count;
+    flags = ig::Context::TabBarFlags::Fitting;
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    check(open == 0 && middle.right() <= add.x + 0.5f, "with Fitting everything fits, the button too");
+}
+
 void test_multi_list_box()
 {
     ig::TestBackend backend;
@@ -900,6 +1010,7 @@ int main()
     test_selection_requests();
     test_two_selections();
     test_box_scrolls_with_window();
+    test_tabs_scroll();
     test_multi_list_box();
     test_row_wide_selectable();
     test_statistics_and_draw_list();

@@ -3275,6 +3275,7 @@ bool Context::beginTabBar(StringView idText, unsigned flags)
     submit.leadingButtonWidth = 0.0f;
     submit.trailingTabWidth = 0.0f;
     submit.trailingButtonWidth = 0.0f;
+    submit.buttonsWidth = 0.0f;
     // A faixa da barra: uma linha por trás das tabs.
     drawList->addRectFilled(row, theme_.panelColor, contentClip());
     idStack_.push_back(id);
@@ -3300,6 +3301,84 @@ void Context::tabListPopupButton(float width, TabBarState& state)
             state.selected = state.order[i];
     }
     endCombo();
+}
+
+// The tabs between the two ends when they are wider than what is left for them: the wheel, the arrows and the
+// strip the next frame shows them in.
+void Context::scrollTabBar(TabBarState& state, const TabBarSubmitState& submit, float total)
+{
+    const float x = submit.tabsX + submit.leadingButtonWidth + submit.leadingTabWidth;
+    float width = submit.tabsX + submit.tabsWidth - submit.trailingButtonWidth - submit.trailingTabWidth - x;
+    if (width < 0.0f) width = 0.0f;
+    state.stripX = x;
+    if (total <= width + 0.5f || (submit.flags & TabBarFlags::Fitting) != 0u)
+    {
+        state.stripWidth = width;
+        state.maximumScroll = 0.0f;
+        state.scrollX = 0.0f;
+        state.shownTab = state.selected;
+        return;
+    }
+    const float arrow = theme_.fontSize + theme_.itemSpacing;
+    width = width > arrow * 2.0f ? width - arrow * 2.0f : 0.0f;
+    const float maximum = total - width;
+    state.stripWidth = width;
+    state.maximumScroll = maximum;
+
+    const Rect clip = contentClip();
+    if (pointerOver(intersect(submit.row, clip)))
+    {
+        const float wheel = pointer_.wheelX != 0.0f ? pointer_.wheelX : pointer_.wheelY;
+        if (wheel != 0.0f)
+        {
+            state.scrollX -= wheel * theme_.widgetHeight * 2.0f;
+            if (pointer_.wheelX != 0.0f) pointer_.wheelX = 0.0f;
+            else
+                pointer_.wheelY = 0.0f;
+        }
+    }
+
+    DrawList* drawList = currentDrawList();
+    for (int side = 0; side < 2 && drawList; ++side)
+    {
+        const Rect rect(x + width + arrow * static_cast<float>(side), submit.row.y, arrow, submit.row.height);
+        const Rect visible = intersect(rect, clip);
+        const WidgetId id = combineIds(submit.id, 0x5441424152524f57ull + static_cast<uint64_t>(side));
+        const bool enabled = side == 0 ? state.scrollX > 0.0f : state.scrollX < maximum;
+        const bool hovered = itemHovered(rect, visible, id);
+        if (itemClicked(rect, visible, id, false) && enabled)
+            state.scrollX += (side == 0 ? -0.5f : 0.5f) * (width > arrow ? width : arrow);
+        drawList->addRectFilled(rect, hovered && enabled ? theme_.buttonHovered : theme_.panelColor, clip);
+        const float r = theme_.fontSize * 0.28f;
+        const float point = side == 0 ? -r : r;
+        const Vec2 c(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
+        const Color color = enabled ? theme_.menuSubmenuArrow : theme_.textDisabled;
+        drawList->addLine(Vec2(c.x - point * 0.5f, c.y - r), Vec2(c.x + point * 0.5f, c.y), color, clip, 1.5f);
+        drawList->addLine(Vec2(c.x + point * 0.5f, c.y), Vec2(c.x - point * 0.5f, c.y + r), color, clip, 1.5f);
+    }
+
+    // a tab just selected, or reached with the keys, comes into view
+    WidgetId show = InvalidWidgetId;
+    if (state.shownFocus != focusedWidget_) show = focusedWidget_;
+    if (state.shownTab != state.selected) show = state.selected;
+    state.shownFocus = focusedWidget_;
+    state.shownTab = state.selected;
+    float at = 0.0f;
+    for (ct::Vector<WidgetId>::size_type i = 0u; i < state.order.size() && show != InvalidWidgetId; ++i)
+    {
+        const unsigned* band = state.bands.find(state.order[i]);
+        if (band && *band != TabItemFlags::None) continue;
+        const float* tab = state.widths.find(state.order[i]);
+        const float tabWidth = tab ? *tab : 0.0f;
+        if (state.order[i] == show)
+        {
+            if (at + tabWidth > state.scrollX + width) state.scrollX = at + tabWidth - width;
+            if (at < state.scrollX) state.scrollX = at;
+            break;
+        }
+        at += tabWidth;
+    }
+    state.scrollX = clamp(state.scrollX, 0.0f, maximum);
 }
 
 // A posição de uma tab na faixa (a do frame seguinte): onde o cursor da banda está,
@@ -3342,9 +3421,16 @@ void Context::endTabBar()
         // A tab escolhida que deixou de ser submetida (o documento fechou-se) dá o
         // lugar à primeira: um clique no x dela não pode deixar a barra vazia.
         if (!tabListContains(state->seenThisFrame, state->selected))
-            state->selected =
-                    state->seenThisFrame.empty() ? InvalidWidgetId : state->seenThisFrame[0];
-        state->lastCount = static_cast<int>(state->seenThisFrame.size());
+        {
+            state->selected = InvalidWidgetId;
+            for (ct::Vector<WidgetId>::size_type i = 0u;
+                    i < state->seenThisFrame.size() && state->selected == InvalidWidgetId; ++i)
+                if (state->names.find(state->seenThisFrame[i])) state->selected = state->seenThisFrame[i];
+        }
+        state->lastCount = 0;
+        for (ct::Vector<WidgetId>::size_type i = 0u; i < state->seenThisFrame.size(); ++i)
+            if (state->names.find(state->seenThisFrame[i])) ++state->lastCount;
+        state->buttonsWidth = submit.buttonsWidth;
         // O arrasto acaba no fim da barra: todas as tabs já foram submetidas, por isso
         // a troca de ordem já teve a sua chance.
         if (pointer_.released[buttonIndex(PointerButton::Left)])
@@ -3363,6 +3449,16 @@ void Context::endTabBar()
             if (band && *band == TabItemFlags::Leading)
                 x = tabPlacePosition(*state, state->order[i], x);
         }
+        float total = 0.0f;
+        for (ct::Vector<WidgetId>::size_type i = 0u; i < state->order.size(); ++i)
+        {
+            const unsigned* band = state->bands.find(state->order[i]);
+            if (band && *band != TabItemFlags::None) continue;
+            const float* width = state->widths.find(state->order[i]);
+            total += width ? *width : 0.0f;
+        }
+        scrollTabBar(*state, submit, total);
+        x -= state->scrollX;
         for (ct::Vector<WidgetId>::size_type i = 0u; i < state->order.size(); ++i)
         {
             const unsigned* band = state->bands.find(state->order[i]);
@@ -3392,6 +3488,14 @@ void Context::endTabBar()
     }
     layout_ = submit.parentLayout;
     advanceLayout(bounds);
+}
+
+// Where a tab may show: the tabs between the ends are cut by the strip when they scroll.
+Rect Context::tabStripClip(const TabBarState& state, const TabBarSubmitState& submit, unsigned band) const
+{
+    const Rect clip = contentClip();
+    if (band != TabItemFlags::None || state.maximumScroll <= 0.0f) return clip;
+    return intersect(Rect(state.stripX, submit.row.y, state.stripWidth, submit.row.height), clip);
 }
 
 bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
@@ -3436,7 +3540,7 @@ bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
                                   : static_cast<int>(state->seenThisFrame.size());
         const float available = submit.tabsWidth - submit.leadingTabWidth -
                                 submit.leadingButtonWidth - submit.trailingTabWidth -
-                                submit.trailingButtonWidth;
+                                submit.trailingButtonWidth - state->buttonsWidth;
         if (count > 0 && available > 0.0f)
         {
             const float share = available / static_cast<float>(count);
@@ -3476,7 +3580,8 @@ bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
     }
     state->widths.put(tabId, tabWidth);
     const Rect tabRect(tabX, submit.row.y, tabWidth, submit.row.height);
-    const Rect tabClip = intersect(tabRect, clip);
+    const Rect barClip = tabStripClip(*state, submit, band);
+    const Rect tabClip = intersect(tabRect, barClip);
 
     const uint32_t left = buttonIndex(PointerButton::Left);
     const uint32_t middle = buttonIndex(PointerButton::Middle);
@@ -3547,41 +3652,41 @@ bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
     // A tab em si: a escolhida sai com o fundo do conteúdo e sem a linha de baixo.
     const Color background = highlighted ? theme_.windowBackground
                                          : (hovered ? theme_.buttonHovered : theme_.panelColor);
-    drawList->addRectFilled(tabRect, background, clip);
+    drawList->addRectFilled(tabRect, background, barClip);
     drawList->addLine(Vec2(tabRect.x, tabRect.y), Vec2(tabRect.x + tabRect.width, tabRect.y),
-            theme_.borderColor, clip, 1.0f);
+            theme_.borderColor, barClip, 1.0f);
     if (!highlighted)
         drawList->addLine(Vec2(tabRect.x, tabRect.y + tabRect.height - 1.0f),
                 Vec2(tabRect.x + tabRect.width, tabRect.y + tabRect.height - 1.0f),
-                theme_.borderColor, clip, 1.0f);
+                theme_.borderColor, barClip, 1.0f);
     else if ((submit.flags & TabBarFlags::DrawSelectedOverline) != 0u)
     {
         // O traço por cima da tab escolhida (é o que o DrawSelectedOverline pede).
         drawList->addLine(Vec2(tabRect.x, tabRect.y + 1.0f),
-                Vec2(tabRect.x + tabRect.width, tabRect.y + 1.0f), theme_.textColor, clip, 2.0f);
+                Vec2(tabRect.x + tabRect.width, tabRect.y + 1.0f), theme_.textColor, barClip, 2.0f);
     }
     drawText(*drawList, theme_.font, text,
             Vec2(tabRect.x + padding, tabRect.y + (tabRect.height - metrics.height) * 0.5f),
-            theme_.fontSize, highlighted ? theme_.textColor : theme_.labelText, clip);
+            theme_.fontSize, highlighted ? theme_.textColor : theme_.labelText, barClip);
     if ((flags & TabItemFlags::UnsavedDocument) != 0u)
     {
         drawList->addCircleFilled(Vec2(tabRect.x + padding + metrics.width + metrics.height * 0.4f,
                                           tabRect.y + tabRect.height * 0.5f),
-                metrics.height * 0.14f, theme_.textColor, clip);
+                metrics.height * 0.14f, theme_.textColor, barClip);
     }
     if (open)
     {
         if (closeHovered)
             drawList->addRectFilledRounded(closeRect, theme_.borderRadius, theme_.buttonHovered,
-                    clip);
+                    barClip);
         const Color color = closed ? theme_.textDisabled : theme_.menuSubmenuArrow;
         const float radius = closeRect.height * 0.2f;
         const float cx = closeRect.x + closeRect.width * 0.5f;
         const float cy = closeRect.y + closeRect.height * 0.5f;
         drawList->addLine(Vec2(cx - radius, cy - radius), Vec2(cx + radius, cy + radius), color,
-                clip);
+                barClip);
         drawList->addLine(Vec2(cx + radius, cy - radius), Vec2(cx - radius, cy + radius), color,
-                clip);
+                barClip);
     }
 
     if (!selected) return false;
@@ -3630,7 +3735,8 @@ bool Context::tabItemButton(StringView labelText, unsigned flags)
     if (tabBarDepth_ <= 0 || tabItemOpenInCurrentBar()) return false;
     TabBarSubmitState& submit = tabBarStack_[tabBarDepth_ - 1];
     DrawList* drawList = currentDrawList();
-    if (!drawList) return false;
+    TabBarState* state = tabBars_.find(submit.id);
+    if (!drawList || !state) return false;
     const StringView text = visibleLabel(labelText);
     const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
     const float padding = theme_.windowPadding;
@@ -3639,6 +3745,8 @@ bool Context::tabItemButton(StringView labelText, unsigned flags)
     // não escolhe nada nem abre conteúdo: devolve o clique e quem trata dele é o
     // chamador.
     const unsigned band = flags & (TabItemFlags::Leading | TabItemFlags::Trailing);
+    const WidgetId id =
+            combineIds(submit.id, combineIds(makeWidgetId(labelText), 0x54414242544eull));
     float x = submit.cursorX;
     if (band == TabItemFlags::Leading)
     {
@@ -3652,30 +3760,35 @@ bool Context::tabItemButton(StringView labelText, unsigned flags)
     }
     else
     {
+        // it has a place among the tabs, in the order they are submitted
+        if (!tabListContains(state->seenThisFrame, id)) state->seenThisFrame.push_back(id);
+        state->widths.put(id, width);
+        submit.buttonsWidth += width;
         const float afterLeading =
                 submit.tabsX + submit.leadingButtonWidth + submit.leadingTabWidth;
         if (submit.cursorX < afterLeading) submit.cursorX = afterLeading;
         x = submit.cursorX;
-        submit.cursorX += width;
+        if (const float* position = state->positions.find(id)) x = *position;
+        else
+            submit.cursorX += width;
     }
     const Rect rect(x, submit.row.y, width, submit.row.height);
-    const Rect tabClip = intersect(rect, contentClip());
-    const WidgetId id =
-            combineIds(submit.id, combineIds(makeWidgetId(labelText), 0x54414242544eull));
+    const Rect barClip = tabStripClip(*state, submit, band);
+    const Rect tabClip = intersect(rect, barClip);
     const bool hovered = itemHovered(rect, tabClip, id);
     const bool clicked = itemClicked(rect, tabClip, id);
     // Com o aspecto de um botão: o fundo da barra quando o ponteiro não está por
     // cima, e a linha de cima e de baixo como uma tab.
     drawList->addRectFilled(rect, hovered ? theme_.buttonHovered : theme_.panelColor,
-            contentClip());
+            barClip);
     drawList->addLine(Vec2(rect.x, rect.y), Vec2(rect.x + rect.width, rect.y), theme_.borderColor,
-            contentClip(), 1.0f);
+            barClip, 1.0f);
     drawList->addLine(Vec2(rect.x, rect.y + rect.height - 1.0f),
             Vec2(rect.x + rect.width, rect.y + rect.height - 1.0f), theme_.borderColor,
-            contentClip(), 1.0f);
+            barClip, 1.0f);
     drawText(*drawList, theme_.font, text,
             Vec2(rect.x + padding, rect.y + (rect.height - metrics.height) * 0.5f), theme_.fontSize,
-            hovered ? theme_.textColor : theme_.labelText, contentClip());
+            hovered ? theme_.textColor : theme_.labelText, barClip);
     return clicked;
 }
 
