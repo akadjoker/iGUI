@@ -4094,6 +4094,10 @@ private:
     // inputText for a numeric field: keeps the typed text across frames while
     // the field is focused (see numericEditId_). Returns whether the text was
     // edited this frame; text holds what to parse.
+    // The text field once its hover and click are known.
+    bool inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, bool hovered,
+            StringView hint, String& value, unsigned flags, InputTextCharFilter filter);
+    void keepNumericEdit(WidgetId id, const String& text, bool edited);
     bool editNumericText(StringView label, String& text, double value, const Rect& bounds,
             unsigned flags = 0u);
     // O campo de texto de um número: o texto sai do formato (formatNumericValue) e

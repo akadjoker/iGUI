@@ -268,6 +268,40 @@ unsigned long long twosComplementBits(double value, int bits)
     return bits >= 64 ? raw : raw & ((1ull << bits) - 1ull);
 }
 
+// "%.0f" and "%.3f" without the zeros at the end or a "-0", for the values where the plain
+// arithmetic cannot round another way than snprintf; 0 for the others.
+int formatPlainNumber(char* out, int outSize, double value, bool integer)
+{
+    const double magnitude = value < 0.0 ? -value : value;
+    if (outSize < 24 || !(magnitude < 1.0e9)) return 0;
+    const double scaled = integer ? magnitude : magnitude * 1000.0;
+    const double whole = floor(scaled);
+    const double rest = scaled - whole;
+    if (rest > 0.499 && rest < 0.501) return 0;
+    unsigned long long digits = static_cast<unsigned long long>(whole) + (rest > 0.5 ? 1u : 0u);
+    const bool negative = value < 0.0 && digits != 0u;
+    int decimals = integer ? 0 : 3;
+    while (decimals > 0 && digits % 10u == 0u)
+    {
+        digits /= 10u;
+        --decimals;
+    }
+    char reversed[24];
+    int count = 0;
+    for (; decimals > 0; --decimals, digits /= 10u)
+        reversed[count++] = static_cast<char>('0' + digits % 10u);
+    if (count > 0) reversed[count++] = '.';
+    do
+    {
+        reversed[count++] = static_cast<char>('0' + digits % 10u);
+        digits /= 10u;
+    } while (digits != 0u);
+    if (negative) reversed[count++] = '-';
+    for (int i = 0; i < count; ++i) out[i] = reversed[count - 1 - i];
+    out[count] = 0;
+    return count;
+}
+
 // bits e isSigned dizem o tipo de um inteiro (0 bits: sem tipo conhecido).
 int formatNumericValue(char* out, int outSize, double value, bool integer, const char* format,
         int bits = 0, bool isSigned = true)
@@ -278,10 +312,14 @@ int formatNumericValue(char* out, int outSize, double value, bool integer, const
         if (integer)
         {
             const double rounded = value < 0.0 ? -floor(-value + 0.5) : floor(value + 0.5);
+            const int plain = formatPlainNumber(out, outSize, rounded, true);
+            if (plain > 0) return plain;
             return snprintf(out, static_cast<size_t>(outSize), "%.0f", rounded);
         }
         // Até três casas, sem os zeros do fim: "0.75", "2", "1234.5". É o que
         // deixa escrever à mão por cima do que lá está (um "0.000" não deixava).
+        const int plain = formatPlainNumber(out, outSize, value, false);
+        if (plain > 0) return plain;
         int length = snprintf(out, static_cast<size_t>(outSize), "%.3f", value);
         if (length > 0 && length < outSize && strchr(out, '.'))
         {
@@ -8310,6 +8348,14 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     releaseTextFocusOutside(id, textClip);
     const bool hovered = itemHovered(rect, clip, id);
     itemClicked(rect, clip, id);
+    return inputTextBody(id, rect, clip, hovered, hint, value, flags, filter);
+}
+
+bool Context::inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, bool hovered,
+        StringView hint, String& value, unsigned flags, InputTextCharFilter filter)
+{
+    DrawList* drawList = currentDrawList();
+    const Rect textClip = intersect(rect, clip);
     const bool focused = hasKeyboardFocus(id);
     const bool password = (flags & InputTextFlags::Password) != 0u;
     const float leftPadding = theme_.windowPadding * 0.5f;
@@ -8799,16 +8845,8 @@ bool parseDoubleText(const String& text, double& result)
 
 } // namespace
 
-bool Context::editNumericText(StringView labelText, String& text, double value, const Rect& bounds,
-        unsigned flags)
+void Context::keepNumericEdit(WidgetId id, const String& text, bool edited)
 {
-    const WidgetId id = makeWidgetId(labelText);
-    // Resume the user's text unless the application changed the value since;
-    // then the field shows the new value, with the caret at its end.
-    if (numericEditId_ == id && numericEditValue_ == value) text = numericEditText_;
-    else if (numericEditId_ == id && textInputWidget_ == id)
-        textCursor_ = textAnchor_ = text.size();
-    const bool edited = inputText(labelText, text, bounds, flags);
     if (focusedWidget_ == id)
     {
         numericEditId_ = id;
@@ -8819,6 +8857,19 @@ bool Context::editNumericText(StringView labelText, String& text, double value, 
         numericEditId_ = InvalidWidgetId;
     }
     if (edited) item_.edited = true;
+}
+
+bool Context::editNumericText(StringView labelText, String& text, double value, const Rect& bounds,
+        unsigned flags)
+{
+    const WidgetId id = makeWidgetId(labelText);
+    // Resume the user's text unless the application changed the value since;
+    // then the field shows the new value, with the caret at its end.
+    if (numericEditId_ == id && numericEditValue_ == value) text = numericEditText_;
+    else if (numericEditId_ == id && textInputWidget_ == id)
+        textCursor_ = textAnchor_ = text.size();
+    const bool edited = inputText(labelText, text, bounds, flags);
+    keepNumericEdit(id, text, edited);
     return edited;
 }
 
@@ -8828,11 +8879,14 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     const bool integer = kind.integer;
     const bool singlePrecision = kind.singlePrecision;
     const WidgetId id = makeWidgetId(labelText);
-    if (currentWindow() && focusedWidget_ != id && numericEditId_ != id)
+    const bool idle = currentWindow() && focusedWidget_ != id && numericEditId_ != id;
+    Rect rect;
+    Rect clip;
+    if (idle)
     {
         // Out of view there is no text to format; it still takes its turn at Tab.
-        const Rect rect = contentRect(bounds);
-        const Rect clip = contentClip();
+        rect = contentRect(bounds);
+        clip = contentClip();
         if (outOfView(rect, clip))
         {
             itemHovered(rect, clip, id);
@@ -8843,12 +8897,47 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     char buffer[64];
     formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, integer, format, kind.bits,
             kind.isSigned);
+    if ((flags & InputTextFlags::DisplayEmptyRefVal) != 0u && value == 0.0) buffer[0] = 0;
+    bool hovered = false;
+    InputTextCharFilter filter = nullptr;
+    const bool direct = idle && (flags & InputTextFlags::Password) == 0u;
+    if (direct)
+    {
+        DrawList* drawList = currentDrawList();
+        filter = nextCharFilter_;
+        nextCharFilter_ = nullptr;
+        if (!drawList) return false;
+        hovered = itemHovered(rect, clip, id);
+        itemClicked(rect, clip, id);
+        if (focusedWidget_ != id)
+        {
+            // Nobody is writing in it: the box and the number, as inputTextBody draws them.
+            drawFrame(*drawList, rect, hovered ? theme_.buttonHovered : theme_.buttonBackground,
+                    hovered ? theme_.inputBorderHover : theme_.inputBorder, theme_.borderRadius,
+                    clip);
+            const StringView shown(buffer);
+            const TextMetrics metrics = measureText(theme_.font, shown, theme_.fontSize);
+            const float available = rect.width - theme_.windowPadding;
+            const float offset = metrics.width > available ? available - metrics.width : 0.0f;
+            drawText(*drawList, theme_.font, shown,
+                    Vec2(rect.x + theme_.windowPadding * 0.5f + offset,
+                            rect.y + (rect.height - metrics.height) * 0.5f),
+                    theme_.fontSize, theme_.buttonText, intersect(rect, clip));
+            return false;
+        }
+    }
     String text(buffer);
-    if ((flags & InputTextFlags::DisplayEmptyRefVal) != 0u && value == 0.0) text.clear();
     // O valor é o que o campo tinha quando o texto foi escrito: é o que faz o
     // campo mostrar o que o utilizador escreveu enquanto o escreve, e o valor novo
     // quando a aplicação o muda por fora (ver editNumericText).
-    const bool edited = editNumericText(labelText, text, value, bounds, flags);
+    bool edited = false;
+    if (direct)
+    {
+        edited = inputTextBody(id, rect, clip, hovered, StringView(), text, flags, filter);
+        keepNumericEdit(id, text, edited);
+    }
+    else
+        edited = editNumericText(labelText, text, value, bounds, flags);
     double parsed = value;
     bool valid = edited && parseNumericValue(text, parsed, integer, singlePrecision, format,
                                    kind.bits, kind.isSigned);
@@ -8867,7 +8956,7 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     // A referência é o valor que o chamador vai guardar: um float guarda o double
     // arredondado, e sem isto o frame seguinte já não batia com ela e o texto
     // escrito era trocado pelo valor reformatado a meio da escrita.
-    if (numericEditId_ == makeWidgetId(labelText))
+    if (numericEditId_ == id)
         numericEditValue_ = singlePrecision ? roundedToFloat(value) : value;
     if (changed) item_.edited = true;
     return changed;

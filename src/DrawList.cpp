@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <new>
 
 namespace ig
 {
@@ -669,7 +670,11 @@ struct UnitArc
     const Vec2* points;
     uint32_t quarter;
     uint32_t stride;
-    Vec2 computed[4u * 16u + 1u];
+    // Written only for a count the table does not have.
+    union
+    {
+        Vec2 computed[4u * 16u + 1u];
+    };
 
     explicit UnitArc(uint32_t segments)
             : points(unitCircle().points),
@@ -683,7 +688,7 @@ struct UnitArc
         {
             const float angle = 6.28318530717958647692f * static_cast<float>(i) /
                                 static_cast<float>(count);
-            computed[i] = Vec2(cosf(angle), sinf(angle));
+            new (&computed[i]) Vec2(cosf(angle), sinf(angle));
         }
         points = computed;
         quarter = segments;
