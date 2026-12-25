@@ -810,6 +810,16 @@ public:
     {
         return false;
     }
+    // A popup the arrows and Enter work in without the focus (a Menu): it gets each key before the widget that has the focus.
+    virtual bool popupTakesKeys() const
+    {
+        return false;
+    }
+    // The owner of a popup that goes on getting the moves of the pointer while it is open (a MenuBar).
+    virtual bool hoveredWithPopup() const
+    {
+        return false;
+    }
 
     /// @brief Set whether parent scroll offset affects this widget.
     void setScrollable(bool s)

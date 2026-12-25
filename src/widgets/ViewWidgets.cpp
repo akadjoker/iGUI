@@ -222,12 +222,8 @@ void FloatWindow::paint(PaintContext& ctx)
 
 void FloatWindow::onMousePress(MouseEvent& e)
 {
-    if (docked_)
-    {
-        if (content_) content_->onMousePress(e);
-        return;
-    }
-    if (e.button != 0) return;
+    // (the content is a child: what is over it got the event before this window did)
+    if (docked_ || e.button != 0) return;
 
     // Close button
     if (closable_ && closeButtonRect().contains(e.x, e.y))
@@ -266,11 +262,7 @@ void FloatWindow::onMousePress(MouseEvent& e)
         dragOffX_ = e.x - floatX_;
         dragOffY_ = e.y - floatY_;
         e.consumed = true;
-        return;
     }
-
-    // Forward to content
-    if (content_ && !minimized_) content_->onMousePress(e);
 }
 
 void FloatWindow::onMouseRelease(MouseEvent& e)
@@ -285,9 +277,7 @@ void FloatWindow::onMouseRelease(MouseEvent& e)
     {
         resizing_ = false;
         e.consumed = true;
-        return;
     }
-    if (content_ && !minimized_) content_->onMouseRelease(e);
 }
 
 void FloatWindow::onMouseMove(MouseEvent& e)
@@ -312,11 +302,7 @@ void FloatWindow::onMouseMove(MouseEvent& e)
         return;
     }
 
-    if (docked_)
-    {
-        if (content_) content_->onMouseMove(e);
-        return;
-    }
+    if (docked_) return;
 
     // Button hover tracking
     int old = hoveredBtn_;
@@ -325,8 +311,6 @@ void FloatWindow::onMouseMove(MouseEvent& e)
     else if (minimizable_ && minimizeButtonRect().contains(e.x, e.y))
         hoveredBtn_ = 2;
     if (hoveredBtn_ != old) markDirty();
-
-    if (content_ && !minimized_) content_->onMouseMove(e);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

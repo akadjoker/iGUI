@@ -662,6 +662,8 @@ void TreeView::rebuildFlat()
     for (auto* r: roots_) flattenNode(r, 0);
     revisionSeen_ = TreeNode::revision();
     flatDirty_ = false;
+    // (rows that went away may leave it scrolled past the last one)
+    scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll());
 }
 
 void TreeView::flattenNode(TreeNode* n, int depth)
@@ -1020,7 +1022,8 @@ void TreeView::onMousePress(MouseEvent& e)
         if (e.shift)
         {
             // The rows between the selected one and this one, both ends in.
-            const int from = rowOf(selected_);
+            int from = rowOf(selected_);
+            if (from < 0) from = idx; // (it is in a node that was closed)
             extra_.clear();
             for (int i = from < idx ? from : idx; i <= (from < idx ? idx : from); ++i)
                 if (flatRows_[i].node != selected_) extra_.push_back(flatRows_[i].node);
@@ -1111,7 +1114,9 @@ void TreeView::onMouseScroll(MouseEvent& e)
 
 bool TreeView::isDragSource() const
 {
-    if (!dragEnabled_ || draggingBar_ || hoverRow_ < 0 ||
+    if (!dragEnabled_) return false;
+    const_cast<TreeView*>(this)->rebuildFlat(); // (asked before the press: the nodes may have changed since the last paint)
+    if (draggingBar_ || hoverRow_ < 0 ||
             hoverRow_ >= static_cast<int>(flatRows_.size()))
         return false;
     const Rect abs = absoluteRect();

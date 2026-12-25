@@ -197,7 +197,7 @@ void Dialog::onKeyPress(KeyEvent& e)
         e.consumed = true;
     }
     // Enter → accept
-    else if (e.key == ig::retained::Key::Return)
+    else if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         for (auto& b: buttons_)
             if (b.role == Role::Accept)
@@ -501,6 +501,8 @@ MessageBox::MessageBox(const String& title, const String& message, Buttons butto
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    // The window's close button answers as Escape does.
+    closed.connect([this] { close(buttons_ == Ok ? ResultOk : ResultCancel); });
 
     float fw = 400, fh = 180;
     setFloatSize(fw, fh);
@@ -684,6 +686,7 @@ InputBox::InputBox(const String& title, const String& prompt)
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    closed.connect([this] { onCancel(); });
 
     float fw = 440, fh = 236;
     setFloatSize(fw, fh);
