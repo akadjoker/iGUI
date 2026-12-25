@@ -50,9 +50,9 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `Text` / `TextUnformatted` | `label` | existe |
 | `"texto##id"` / `"##id"` num rótulo | `visibleLabel` (id com a string toda, desenha só o que vem antes do `##`) | existe; um `label("a##b")` desenha `a##b` (o `Text` do ImGui também não trata de `##`) |
 | `TextColored` / `TextV` | `textColored` (item próprio, com o layout a avançar) | existe |
-| `LabelText` | `label` + `sameLine` + `label` | parcial: não é um item próprio |
+| `LabelText` | `labelText(label, value)` | existe: o valor e o rótulo são um só item, com um só rect |
 | `TextDisabled` | `textDisabled` (usa `theme.textDisabled`) | existe |
-| `TextWrapped` / `PushTextWrapPos` | `textWrapped` (largura opcional) | parcial: sem stack de wrap positions |
+| `TextWrapped` / `PushTextWrapPos` | `textWrapped` (largura opcional), `pushTextWrapPos`/`popTextWrapPos` | existe no `textWrapped`; a largura dada na chamada ganha à pilha, e uma posição 0 ou negativa é a margem direita (não há "sem quebra") |
 | `Bullet` / `BulletText` | `bulletText` (com wrap, o segundo alinha sob o primeiro) e `TreeStyle::bullet` no `treeNode`/`collapsingHeader` | existe (o bullet de um nó de árvore é o ponto em vez da seta, e a linha abre e fecha na mesma) |
 | `SeparatorText` | `separatorText` | existe |
 | `SetTooltip` | `tooltip` | existe |
@@ -67,7 +67,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `CheckboxFlags` (bitfield int/unsigned) | `checkboxFlags` | existe (`unsigned`; o desenho e o clique são os do `checkbox`) |
 | `RadioButton` | `radioButton` | existe |
 | `ImageButton` / `SmallImageButton` | `imageButton` / `smallImageButton` | existe |
-| `Selectable` com flags | `selectable(label, selected, SelectableFlags, width)` + `isItemDoubleClicked()` | parcial: `SpanColumns` (dentro de uma tabela) e `AllowOverlap` existem, o desativado vem do `beginDisabled`; falta o alinhamento do texto (é sempre à esquerda) |
+| `Selectable` com flags | `selectable(label, selected, SelectableFlags, width)` + `isItemDoubleClicked()` | existe: `SpanColumns` (dentro de uma tabela) e `AllowOverlap`, o desativado vem do `beginDisabled` e o alinhamento horizontal do texto é o `Theme::selectableTextAlign` (0 à esquerda, 1 à direita; um texto que não cabe fica à esquerda), também com `pushStyleVar`; não há alinhamento vertical |
 
 ## Sliders, drags e inputs numéricos
 
@@ -82,7 +82,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `DragInt2/3/4` | `dragInt2/3/4` | existe |
 | `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O `inputScalar` tem botões de passo (`step`, e `fastStep` com o Control), que repetem enquanto se carrega |
 | `DragFloatRange2` / `DragIntRange2` | `dragFloatRange2` / `dragIntRange2` | existe: duas caixas (mínimo e máximo) com o rótulo no fim, cada uma limitada pela outra e pelo tecto/fundo da gama |
-| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange` | parcial: existem estes quatro (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). Faltam o `ClampZeroRange` e o `NoRoundToFormat`/`NoSpeedTweak` (não há arredondamento ao formato nem escalas de teclado); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes não recebem flags nem formato |
+| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange`, `RoundToFormat` | parcial: existem estes cinco (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). O arredondamento ao formato é opcional (no ImGui é o normal, e aqui o `RoundToFormat` liga-o). Não há `ClampZeroRange` porque não tem o que mudar: um intervalo com mínimo igual ao máximo já prende o valor. Falta o `NoSpeedTweak` (não há escalas de teclado); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
 | `ImGuiSliderFlags_ClampOnInput` / `AlwaysClamp` (o Ctrl+clique pode sair do intervalo) | `AllowOutOfRange` | existe, com outro nome: no ImGui é o comportamento por omissão e o flag é o que limita |
 | `InputFloat` / `InputFloat2/3/4` | `inputFloat` / `inputFloat2/3/4` | existe |
 | `InputInt` | `inputInt` | existe |
@@ -100,8 +100,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `InputTextMultiline` | `inputTextMultiline` | existe |
 | `InputTextWithHint` | `inputTextWithHint` (a dica sai na cor do texto desativado enquanto o campo está vazio) | existe |
 | `CallbackCompletion`, `CallbackHistory` | `InputTextFlags::CaptureTab`/`CaptureUpDown` + `isKeyPressed` + `setInputTextSelection` | existe, sem callback: o campo fica com a tecla, o chamador muda o texto e põe o cursor |
-| `CallbackCharFilter`, `CallbackResize` | os `Chars*` / — | parcial: só os filtros dos flags; o texto é um `String`, que cresce sozinho |
-| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`) | parcial: existem estes doze. Faltam o `NoUndoRedo` e o `ParseEmptyRefVal`/`DisplayEmptyRefVal`; o `inputTextMultiline` não recebe flags (só `followTail`) |
+| `CallbackCharFilter`, `CallbackResize` | `setNextInputTextFilter(filter, user)`, os `Chars*` | existe o filtro de caracteres (vale para o campo seguinte, de uma ou várias linhas; só aceita ou rejeita, não troca o carácter); o `CallbackResize` não faz falta, o texto é um `String` que cresce sozinho |
+| `ImGuiInputTextFlags_*` | `InputTextFlags` (`CharsDecimal`, `CharsHexadecimal`, `CharsScientific`, `CharsUppercase`, `CharsNoBlank`, `ReadOnly`, `Password`, `AllowTabInput`, `EnterReturnsTrue`, `AutoSelectAll`, `CaptureTab`, `CaptureUpDown`, `NoUndoRedo`, `ParseEmptyRefVal`, `DisplayEmptyRefVal`) | parcial: existem estes quinze (o `ParseEmptyRefVal`/`DisplayEmptyRefVal` são dos campos numéricos, com zero como valor de referência); o `inputTextMultiline` recebe o `ReadOnly`, os `Chars*`, o `AllowTabInput`, o `AutoSelectAll`, o `CaptureTab` e o `NoUndoRedo`, e ignora o `EnterReturnsTrue`, o `Password` e o `CaptureUpDown` |
 | Seleção dentro do `InputText` (rato, Shift+setas, Ctrl+setas, duplo clique, Ctrl+A/C/X/V, desfazer) | `inputText`/`inputTextMultiline` | existe |
 
 ## Combos, listas e seleção
@@ -188,7 +188,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `SetTooltip` (texto) | `tooltip(text)` | existe |
 | `BeginTooltip`/`EndTooltip` com widgets dentro | `beginTooltip`/`endTooltip` | existe (a caixa mede-se pelo conteúdo; nada lá dentro reage ao rato, para não roubar o hover a quem a pediu) |
 | `BeginItemTooltip`/`SetItemTooltip` | `beginTooltip`/`tooltip` logo depois do widget | existe: valem para o último item; o `tooltip` é texto de uma só linha, sem formato |
-| Atraso configurável por item, flags de hover | `setTooltipDelay`, `setHoverDelay` + `isItemHovered(ItemHoverFlags)` | parcial: há flags de hover (atraso, parado), mas o atraso é global, não por item |
+| Atraso configurável por item, flags de hover | `setTooltipDelay`, `setHoverDelay`, `setNextItemHoverDelay` + `isItemHovered(ItemHoverFlags)` | existe: o atraso do item seguinte vale para os flags de atraso e para o tooltip dele |
 
 ## Popups e modais
 
@@ -199,7 +199,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `MenuItem`/`BeginMenu` dentro de um popup ou de uma janela | `menuItem`/`menuCheckbox`/`menuSeparator`/`beginSubMenu` | existe: num popup os itens são linhas do layout dele (uma faixa da altura do item, com o mesmo realce e o atalho à direita), e num menu continuam a ser as faixas encostadas às bordas; o submenu abre ao lado do item, com a caixa por cima do popup |
 | `BeginPopup(..., ImGuiWindowFlags_MenuBar)` (um popup com barra de menus) | `beginMenuBar(rect)` dentro do `beginPopup` | existe (a barra leva o rect do chamador, como em todo o iGUI), e um clique nos itens desse menu não fecha o popup: o menu é dele, e os itens saem fora da caixa do popup |
 | `BeginPopupModal`/`EndPopup`/`CloseCurrentPopup` | `beginPopupModal(titulo, p_open)`/`endPopup`/`closeCurrentPopup` | existe: abre-se com o `openPopup` do título, sai centrado, com barra de título própria (e um X quando o chamador dá o `bool *open`), desenhado por cima de todas as janelas e com o resto da interface atrás de um véu; fecha com o Escape, o X ou o `closeCurrentPopup` - e **não** fecha com um clique fora (é o que o distingue de um popup, e o que trava os atalhos enquanto está aberto). A `messageBox` e a `beginDialog` continuam a ser as caixas de OK/Cancelar |
-| `BeginPopupContextItem`/`Window`/`Void` | `beginItemContextMenu(id)`, `beginWindowContextMenu(id, overItems)`, `beginContextMenu(id, rect)` | parcial: falta a variante fora de todas as janelas (`Void`) |
+| `BeginPopupContextItem`/`Window`/`Void` | `beginItemContextMenu`, `beginWindowContextMenu`, `beginContextMenu`, `beginVoidContextMenu` | existe: o `beginVoidContextMenu` chama-se fora de qualquer janela |
 | `BeginTooltip` como popup | — | **não existe** |
 
 ## Menus
@@ -213,7 +213,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Um menu com widgets lá dentro (o "Options" do menu de ficheiros do demo: um child a rolar, um slider, um input e um combo dentro do menu) | `beginMenu`/`beginSubMenu` | existe: o corpo de um menu aberto é um contentor de layout (o cursor, a largura e o clip são os do popup), por isso um slider, um child ou um combo lá dentro ficam no menu e o item seguinte cai por baixo deles. Como no ImGui, o id do menu entra na pilha de ids (o mesmo rótulo em dois menus são widgets diferentes) |
 | `MenuItem` com atalho (`"Open", "Ctrl+O"`) e checkbox/selected | `menuItem(label, shortcut, enabled, selected)` / `menuCheckbox` | existe: o atalho é desenhado à direita, em baixo-relevo, e conta para a largura do popup; quem o trata é a aplicação (é texto) |
 | `MenuItem` com enabled/disabled | `menuItem(label, enabled)` | existe |
-| `BeginPopupMenu`/`ImGuiPopupFlags`, `BeginMenu` com `enabled` | `beginMenu`, `beginSubMenu(label, enabled)`, `menuItem(label, enabled)`, `openPopup(id, PopupFlags)` | parcial: o `beginMenu` não tem `enabled` e os `PopupFlags` não escolhem o botão do rato |
+| `BeginPopupMenu`/`ImGuiPopupFlags`, `BeginMenu` com `enabled` | `beginMenu(label, enabled)`, `beginSubMenu(label, enabled)`, `menuItem(label, enabled)`, `openPopup(id, PopupFlags)`, `PopupFlags::MouseButtonLeft`/`MouseButtonMiddle` nos menus de contexto | existe: o botão dos menus de contexto é o direito por omissão |
 
 ## Drag & drop
 
@@ -237,8 +237,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `SameLine`, `Spacing`, `Dummy`, `Indent`, `Unindent`, `NewLine` | `sameLine`, `spacing`, `dummy`, `indent`, `unindent`, `newLine` | existe |
-| `BeginChild`/`EndChild` | `beginChild(id, altura, border, largura)` | parcial: a altura é obrigatória, só rola na vertical e não se pode abrir dentro de uma célula de tabela ou linha de propriedades |
-| `ImGuiChildFlags_*`: Borders, ResizeX/Y, AutoResize, AlwaysAutoResize, NavFlattened | o parâmetro `border` do `beginChild` | parcial: só `Borders`; não há `ResizeX/Y`, `AutoResize` nem `AlwaysAutoResize` |
+| `BeginChild`/`EndChild` | `beginChild(id, altura, border, largura)`, `beginChild(id, ChildOptions)` | parcial: não se pode abrir dentro de uma célula de tabela ou linha de propriedades |
+| `ImGuiChildFlags_*`: Borders, ResizeX/Y, AutoResize, AlwaysAutoResize, NavFlattened | `ChildOptions`: `border`, `resizeX`, `resizeY`, `autoHeight`, `minimumSize`, `maximumSize` | parcial: não há largura automática nem `NavFlattened`; o tamanho arrastado não vai para o ficheiro de estado |
 | `BeginGroup`/`EndGroup` | `beginGroup`/`endGroup` | existe: o bloco é um item lá fora (a margem muda lá dentro, `sameLine` a seguir salta o bloco todo), tem rect e responde ao hover, sem id nem clique (o `beginPropertyRow` continua a ser a linha rótulo/valor alinhada) |
 | A altura de uma linha é a do item mais alto dela | `LayoutState::lineTop`/`lineHeight` | existe (era a do último item, o que puxava a linha seguinte para cima quando o último item de um `sameLine` era mais baixo) |
 | `Columns`/`BeginColumns` (API antiga) | — | **não existe** |
@@ -246,7 +246,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `PushItemWidth`/`PopItemWidth`/`SetNextItemWidth`/`CalcItemWidth` | `pushItemWidth`/`popItemWidth`/`setNextItemWidth`/`calcItemWidth` | existe (uma guarda de profundidade: um `pushItemWidth` dentro de outro bloco herda a largura de fora em vez de a repor) |
 | `AlignTextToFramePadding` | `alignTextToFramePadding` | existe: desloca o próximo texto (o `label`, o `textDisabled` e o `textColored`), não o cursor - o widget da mesma linha fica onde estava |
 | `SetCursorPos`/`GetCursorPos`/`GetContentRegionAvail` | `setCursor`/`cursor`/`availableWidth`/`availableHeight` | existe |
-| Scroll horizontal, scrollbar customizada | `TableStyle::scrollX`; `Theme::scrollbarWidth`/`scrollbarMinThumb` | parcial: só as tabelas rolam na horizontal (janelas e `beginChild` não); da barra só se muda o tamanho e as cores do tema |
+| Scroll horizontal, scrollbar customizada | `WindowOptions::scrollX`, `ChildOptions::scrollX`, `setScrollX`, `TableStyle::scrollX`; `Theme::scrollbarWidth`/`scrollbarMinThumb` | parcial: da barra só se muda o tamanho |
 | `GetWindowPos/Size/Width/Height`, `SetWindowPos/Size`, `SetNextWindowSizeConstraints` | `windowBounds`, `setWindowPosition`/`setWindowSize`, `WindowOptions::minimumSize`/`maximumSize` | existe |
 | `ImGuiWindowFlags_NoTitleBar` | `WindowOptions::titleBar = false` | existe |
 | `ImGuiWindowFlags_NoMove` / `NoResize` | `WindowOptions::move` / `resize` | existe |
@@ -254,7 +254,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Geometria fixa por frame (`SetNextWindowSize(..., Always)`) | `WindowOptions::fixedBounds` | existe |
 | `AlwaysAutoResize`, `NoBackground`/`SetNextWindowBgAlpha`, `NoInputs`, `NoBringToFrontOnFocus`, `SetNextWindowPos` com pivot | `WindowOptions::autoResize`, `backgroundAlpha`, `inputs`, `raiseOnFocus`, `pivot` | existe |
 | Scroll da própria janela, `SetScrollY`, `SetScrollHereY`, `GetScrollMaxY` | `WindowOptions::scroll`, `setScrollY`, `scrollToItem`, `maximumScrollY` (também no `beginChild`) | existe na vertical, e a janela só rola quando o pede (no ImGui rola por omissão) |
-| `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | `WindowOptions` (`titleBar`, `resize`, `scroll`, `inputs`, `raiseOnFocus`), `beginMenuBar` sem flag | parcial: `NoDecoration` faz-se com `titleBar`/`resize`/`scroll` a falso, e uma janela nova só ganha o foco se nenhuma o tiver; não há `NoScrollWithMouse` nem `NoNav*` |
+| `NoScrollWithMouse`, `NoFocusOnAppearing`, `MenuBar`, `NoDecoration`, `NoNav*`, `NoDocking` | `WindowOptions` (`titleBar`, `resize`, `scroll`, `inputs`, `raiseOnFocus`, `scrollWithMouse`, `navigation`, `focusOnAppearing`), `beginMenuBar` sem flag | parcial: `NoDecoration` faz-se com `titleBar`/`resize`/`scroll` a falso; o `navigation` junta o `NoNavInputs` e o `NoNavFocus`, não separados |
 
 ## Fontes
 
@@ -278,7 +278,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `Image` | `image(texture, w, h, uv, tint)` | existe |
-| `ImageButton` / `ImageWithBg` | `imageButton` | parcial: sem fundo próprio |
+| `ImageButton` / `ImageWithBg` | `imageButton` (com `tint` e `background`) | parcial: o `imageButton` tem fundo e tinta próprios; o `image` sem botão não tem fundo |
 | Texturas dinâmicas (`ImTextureRef`/`ImTextureData`, atlas gerido pelo backend) | `TextureId` + `addImage` | parcial: o backend cria a textura, não há protocolo de atualização incremental |
 
 ## Estado do item e da janela
@@ -290,7 +290,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `GetItemRectMin/Max/Size`, `GetItemID` | `itemRect()`, `itemId()` | existe |
 | `GetItemFlags` | — | **não existe** |
 | `IsItemHovered` com flags (`Delay`, `Stationary`, `AllowWhenBlockedBy*`, `AllowWhenDisabled`, `RectOnly`) | `isItemHovered(ItemHoverFlags)` | existe: `Delay`, `Stationary`, `AllowWhenBlockedByActiveItem`, `AllowWhenBlockedByPopup` e `RectOnly` (falta o `AllowWhenDisabled`, que aqui é o `beginDisabled` a cortar tudo) |
-| `IsItemHoverable`, `SetItemAllowOverlap`, `SetNextItemAllowOverlap` | `SelectableFlags::AllowOverlap` | parcial: só no `selectable`; não há `IsItemHoverable` nem sobreposição para os outros itens |
+| `IsItemHoverable`, `SetItemAllowOverlap`, `SetNextItemAllowOverlap` | `setNextItemAllowOverlap`, `SelectableFlags::AllowOverlap` | parcial: a sobreposição serve qualquer item (como no ImGui, precisa de um frame com o ponteiro em cima); não há `IsItemHoverable` |
 | `IsWindowFocused/Hovered/Appearing/Collapsed`, `IsAnyItemHovered/Active` | `isWindowFocused`/`isWindowHovered`/`isWindowAppearing`, `isAnyItemHovered`/`Active`/`Focused` | parcial: falta só o `Collapsed` (o iGUI não tem janelas recolhidas, tem minimizadas) |
 | `GetWindowDrawList`, `ImDrawList` público, `IsRectVisible` | `windowDrawList()` + `windowDrawClip()`, `foregroundDrawList()` e os `draw*` do `Context` | existe, menos o `IsRectVisible` |
 | `SetItemTooltip` | `tooltip` | existe: texto de uma só linha, sem formato |
@@ -300,10 +300,10 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `IsKeyPressed/IsKeyDown/IsKeyReleased/IsKeyChordPressed`, `GetKeyPressedAmount` | `isKeyPressed`/`isKeyDown`/`isKeyReleased`/`shortcut` | existe para letras, algarismos, F1 a F12, modificadores e a pontuação comum; falta o `GetKeyPressedAmount` |
-| `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `isPointerDoubleClicked`, `pointerPosition`, `pointerPressedPosition`, `setPointerCursor` | parcial: o arrasto é a diferença das posições; não há clique/largada sem rect |
+| `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `isPointerClicked`, `isPointerReleased`, `isPointerDoubleClicked`, `isPointerDragging`, `pointerDragDelta`, `pointerPosition`, `setPointerCursor` | existe |
 | `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Ctrl+Tab troca de janela |
 | `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
-| `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `shortcut(key, control, shift)` | parcial: o `Shortcut` é só Control/Shift, sem Alt/Super nem encaminhamento; não há `SetNextFrameWantCapture*` nem `SetKeyOwner` |
+| `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `shortcut(key, control, shift)`, `shortcut(key, control, shift, alt, super)` | parcial: o `Shortcut` tem Control, Shift, Alt e Super, sem encaminhamento; não há `SetNextFrameWantCapture*` nem `SetKeyOwner` |
 | `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `Theme` + `FrameInfo` + `setWindowStatePath` | **não existe** objeto de configuração global |
 
 ## Ferramentas do demo (não são widgets)
@@ -334,7 +334,7 @@ resolvem o mesmo problema, mas não como exemplos prontos:
 | Console | `inputTextMultiline` (`followTail`) + `inputText` com `CaptureTab`/`CaptureUpDown`; widget de consola no modo retido | parcial: no modo imediato compõe-se, o widget pronto é do modo retido |
 | Custom rendering | `draw*` do Context, `windowDrawList`/`foregroundDrawList` | existe |
 | Documents | `beginTabBar` (documento por guardar, fecho) + `beginDockSpace`/`beginDockPanel` | existe: os widgets, não o exemplo |
-| Log | `inputTextMultiline(followTail)`, `beginChild` | parcial: não há filtro de linhas (`ImGuiTextFilter`) |
+| Log | `inputTextMultiline(followTail)`, `beginChild`, `TextFilter` + `inputTextFilter` | existe: o filtro diz linha a linha o que passa (termos separados por vírgulas, `-termo` exclui, sem distinguir maiúsculas em ASCII) e quem desenha as linhas é a aplicação |
 | Property editor | `beginPropertyRow`, `tableTreeCell` | existe |
 | Simple layout | `beginChild` + `sameLine` + `splitter` | existe |
 | Simple overlay | `beginWindow` com `WindowOptions` (`titleBar`, `inputs`, `pivot`, `backgroundAlpha`, `autoResize`) | existe |

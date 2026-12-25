@@ -162,6 +162,9 @@ if(IGUI_BUILD_TESTS)
         igui_drag_drop_tests
         igui_context_debug_tests
         igui_context_menus_tests
+        igui_child_options_tests
+        igui_small_flags_tests
+        igui_input_gaps_tests
         igui_table_options_tests
         igui_menu_levels_tests
         igui_code_editor_tests
@@ -243,6 +246,18 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_context_debug_tests tests/test_context_debug.cpp)
         target_link_libraries(igui_context_debug_tests PRIVATE igui)
         add_test(NAME igui_context_debug COMMAND igui_context_debug_tests)
+        add_executable(igui_child_options_tests tests/test_child_options.cpp)
+        target_link_libraries(igui_child_options_tests PRIVATE igui)
+        add_test(NAME igui_child_options COMMAND igui_child_options_tests)
+        add_executable(igui_small_flags_tests tests/test_small_flags.cpp)
+        target_link_libraries(igui_small_flags_tests PRIVATE igui)
+        target_link_options(igui_small_flags_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_small_flags COMMAND igui_small_flags_tests)
+
+        add_executable(igui_input_gaps_tests tests/test_input_gaps.cpp)
+        target_link_libraries(igui_input_gaps_tests PRIVATE igui)
+        target_link_options(igui_input_gaps_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_input_gaps COMMAND igui_input_gaps_tests)
         add_executable(igui_context_menus_tests tests/test_context_menus.cpp)
         target_link_libraries(igui_context_menus_tests PRIVATE igui)
         add_test(NAME igui_context_menus COMMAND igui_context_menus_tests)
