@@ -1520,7 +1520,10 @@ public:
             /// Numeric inputs: a field left empty writes zero.
             ParseEmptyRefVal = 1u << 13,
             /// Numeric inputs: zero shows as an empty field.
-            DisplayEmptyRefVal = 1u << 14
+            DisplayEmptyRefVal = 1u << 14,
+            /// Several lines: Ctrl+Enter breaks the line and Enter alone does not, so with
+            /// EnterReturnsTrue it is Enter that confirms.
+            CtrlEnterForNewLine = 1u << 15
         };
     };
     // O tipo do valor de um *Scalar (o ImGuiDataType do ImGui): é o que permite ter
@@ -1589,10 +1592,11 @@ public:
     // followTail keeps the view pinned to the last line as value grows (a
     // console/log), unless the user scrolled up to read back.
     // Of the InputTextFlags it takes ReadOnly (selecting and copying still work),
-    // the Chars* filters (line breaks always pass), AllowTabInput, AutoSelectAll
-    // and CaptureTab. EnterReturnsTrue and Password are ignored, and so is
-    // CaptureUpDown: the arrows are always the field's. followTail comes first,
-    // so pass it before the flags.
+    // the Chars* filters (line breaks always pass), AllowTabInput, AutoSelectAll,
+    // CaptureTab, CaptureUpDown (the arrows no longer move the caret), Password (the
+    // line breaks still show) and NoUndoRedo. With EnterReturnsTrue it is true only on
+    // Ctrl+Enter, which then breaks no line; CtrlEnterForNewLine swaps the two keys.
+    // followTail comes first, so pass it before the flags.
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
             bool followTail = false, unsigned flags = InputTextFlags::None);
     // Syntax-highlighted source editor: line buffer, (line, column) cursor
@@ -2103,6 +2107,11 @@ public:
     // reading, not for clicking.
     bool beginTooltip();
     void endTooltip();
+    /// @brief The same box with no item and no delay: beside the pointer, or with its corner
+    ///        at `position` on the display, kept inside it. Submit it on every frame it is to
+    ///        show and close it with endTooltip() when true.
+    bool beginTooltipAtPointer();
+    bool beginTooltipAt(const Vec2& position);
     // Tooltips appear after this much stationary hover time. The default is 0.45 seconds.
     void setTooltipDelay(float seconds);
     float tooltipDelay() const;
@@ -2162,21 +2171,50 @@ public:
     ///        Draws nothing and returns false when the provider lists no faces.
     bool fontSelector(StringView label, float width = 0.0f);
     // ── Text log ─────────────────────────────────────────────────────────────
+    struct LogOptions
+    {
+        /// Closed nodes and headers answer as open while the log is less than this many
+        /// indent() deep; what they keep does not change. 0 opens none.
+        int autoOpenDepth = 0;
+        /// "[x]" and "(x)" before what is ticked, "[ OK ]" for a button, "### Header ###",
+        /// "> Node" and "---" for a separator.
+        bool decorations = false;
+    };
     /// @brief Appends to `out` the text of everything submitted until logFinish(), in
     ///        submission order: a new line when it goes down, a space otherwise, four
     ///        spaces for each indent() made since here. Items scrolled out of view are
     ///        included. Not captured: widget states and shapes (ticks, slider fills,
     ///        arrows, separators), what a closed node, a collapsed window or a virtual
     ///        list does not submit, custom DrawList text, text a widget shortens to fit
-    ///        (it is logged shortened) and anything drawn by endFrame(). Nodes are not
-    ///        opened for the log. `out` must live until logFinish(). Ignored while a
-    ///        log is already open; endFrame() closes it.
-    void logToString(ct::String& out);
+    ///        (it is logged shortened) and anything drawn by endFrame(). `out` must live
+    ///        until logFinish(). Ignored while a log is already open; endFrame() closes it.
+    void logToString(ct::String& out)
+    {
+        logToString(out, LogOptions());
+    }
+    void logToString(ct::String& out, const LogOptions& options);
     /// @brief The same, and logFinish() puts the text in the clipboard.
-    void logToClipboard();
+    void logToClipboard()
+    {
+        logToClipboard(LogOptions());
+    }
+    void logToClipboard(const LogOptions& options);
+    /// @brief The same, and logFinish() writes the text to the standard output.
+    void logToConsole()
+    {
+        logToConsole(LogOptions());
+    }
+    void logToConsole(const LogOptions& options);
+    /// @brief The same, and logFinish() adds the text to the end of a file.
+    void logToFile(StringView path)
+    {
+        logToFile(path, LogOptions());
+    }
+    void logToFile(StringView path, const LogOptions& options);
     /// @brief Adds text to the open log as it is.
     void logText(StringView text);
-    void logFinish();
+    /// @brief Closes the log. False when none was open or the file could not be written.
+    bool logFinish();
     bool isLogging() const
     {
         return logOut_ != nullptr;
@@ -2315,15 +2353,18 @@ public:
             /// the picker, the hue bar or wheel. The choice goes to setColorEditOptions
             /// and groups the call fixes are not offered.
             OptionsMenu = 1u << 13,
-            /// The float channels given to colorEdit3/4 are hue, saturation and value.
-            /// The Color overloads ignore it.
+            /// The channels given to colorEdit3/4 are hue, saturation and value (a Color
+            /// holds them in r, g and b). The picker ignores it.
             InputHsv = 1u << 14,
             /// The picker shows no opacity bar.
             NoAlphaBar = 1u << 15,
             /// No swatch beside the fields, so no way into the picker.
             NoSmallPreview = 1u << 16,
             /// The picker ignores the reference colour it is given.
-            NoSidePreview = 1u << 17
+            NoSidePreview = 1u << 17,
+            /// The swatch can be dragged to another one or to a palette, and takes what is
+            /// dropped on it.
+            DragDrop = 1u << 18
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
@@ -2337,6 +2378,22 @@ public:
             unsigned flags = ColorEditFlags::None);
     bool colorEdit4(StringView label, Color& value, float width = 0.0f,
             unsigned flags = ColorEditFlags::None);
+    /// @brief Rows of swatches as wide as the space there is. A click puts the colour in
+    ///        `value` and the one equal to it is outlined; each can be dragged to a palette
+    ///        or to a swatch with ColorEditFlags::DragDrop. `swatch` is the side of one, 0 for
+    ///        the height of a widget. True when `value` changed.
+    bool colorPalette(StringView id, Span<const Color> colors, Color& value, float swatch = 0.0f);
+    /// @brief The same with colours to change: a right click stores `value` in the swatch and
+    ///        a colour dropped on it replaces it. True when `value` or a colour changed.
+    bool colorPaletteEdit(StringView id, Span<Color> colors, Color& value, float swatch = 0.0f);
+    /// @brief What a dragged colour carries, for a drag source or target of the application:
+    ///        the type, and the colour as 0xRRGGBBAA in the data.
+    static WidgetId colorDragType()
+    {
+        return 0x494755495f434f4cull;
+    }
+    static uint64_t packDragColor(const Color& color);
+    static Color unpackDragColor(uint64_t data);
     void image(TextureId texture, float width, float height, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
     void image(TextureId texture, float width, float height, const Vec2& uvMin,
@@ -2434,6 +2491,21 @@ public:
             int& firstVisibleRow, int& lastVisibleRow, bool border = true, float width = 0.0f);
     Rect virtualTreeItemRect(int row, int depth, float indentWidth = 16.0f) const;
     void endVirtualTree();
+    /// @brief Columns side by side, filled from left to right with nextColumn(); after the last
+    ///        one it goes back to the first, below what is there. A border can be dragged and
+    ///        the widths are kept by id. 1 to 32 columns; close with endColumns() when true.
+    bool beginColumns(StringView id, int count, bool border = true, float width = 0.0f);
+    void nextColumn();
+    void endColumns();
+    /// @brief The current column, 0 outside of beginColumns().
+    int columnIndex() const;
+    /// @brief How many there are, 1 outside of beginColumns().
+    int columnCount() const;
+    /// @brief Width of a column (-1 for the current one), 0 when there is no such column.
+    float columnWidth(int column = -1) const;
+    /// @brief Takes effect on the next frame. The column beside it gives or takes the difference.
+    void setColumnWidth(int column, float width);
+
     // Lightweight immediate table. Call tableNextColumn() before each cell.
     bool beginTable(StringView id, int columns, float width = 0.0f);
     // Weighted table columns. All weights must be positive; they are copied
@@ -3647,12 +3719,37 @@ private:
     int fontDepth_;
     void clearStyleStacks();
     ct::String* logOut_ = nullptr;
-    ct::String logClipboard_;
+    ct::String logBuffer_;
     float logLineY_ = 0.0f;
     int logDepth_ = 0;
     bool logLineOpen_ = false;
     bool logWrote_ = false;
+    enum class LogTarget : uint8_t
+    {
+        String,
+        Clipboard,
+        Console,
+        File
+    };
+    LogTarget logTarget_ = LogTarget::String;
+    LogOptions logOptions_;
+    ct::String logPath_;
+    const char* logPrefix_ = "";
+    const char* logSuffix_ = "";
+    bool openLog(ct::String& out, LogTarget target, const LogOptions& options);
     void logRendered(StringView text, const Vec2& position, float logicalSize);
+    // Goes around the next text drawn, when the log has decorations.
+    void decorateLog(const char* prefix, const char* suffix = "")
+    {
+        if (!logOut_ || !logOptions_.decorations) return;
+        logPrefix_ = prefix;
+        logSuffix_ = suffix;
+    }
+    void logRule();
+    bool logOpensNode() const
+    {
+        return logOut_ && logDepth_ < logOptions_.autoOpenDepth;
+    }
     bool activeWidgetEdited_;
     WidgetId hotWidget_;
     // Tempo acumulado desde o primeiro frame, para o que anima sozinho (a barra
@@ -4154,6 +4251,8 @@ private:
     LayoutState tooltipLayout_;
     Vec2 tooltipOrigin_;
     Vec2 tooltipSize_;
+    Vec2 freeTooltipSize_;
+    bool tooltipFree_ = false;
     DrawList tooltipDrawList_;
     DrawList tooltipBoxDrawList_; // the boxes, under what is in them
     ct::Vector<ChildState>::size_type tooltipChildDepth_;
@@ -4349,6 +4448,10 @@ private:
             const TextMetrics& metrics, const Rect& hitBounds = Rect());
     bool radioButtonImpl(StringView label, bool selected, const Rect& bounds,
             const TextMetrics& metrics, const Rect& hitBounds = Rect());
+    bool colorPaletteImpl(StringView id, const Color* colors, Color* editable, size_t count,
+            Color& value, float swatch);
+    // The last item as a source of `color`; true when another one was dropped in `target`.
+    bool dragColor(const Color& color, const Rect& bounds, Color* target);
     bool colorButtonImpl(StringView label, const Color& value, const Rect& bounds,
             const TextMetrics& metrics,
             unsigned flags = 0u);
@@ -4541,6 +4644,10 @@ private:
     // campo do combo não os usa.
     void releaseTextFocusOutside(WidgetId id, const Rect& bounds);
     // With an anchor the field has a selection, from anchor to cursor.
+    // Password in several lines: a '*' for each code point, the line breaks as they are.
+    static void maskLines(const String& text, String& out);
+    static size_t maskedOffset(const String& text, size_t offset);
+    String textMask_;
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,
             unsigned flags = 0u, String::size_type* anchor = nullptr);
     // Offset of the caret position nearest to x (from the start of the line).
@@ -4606,6 +4713,17 @@ private:
     // Carrega a ordem guardada das colunas da tabela que acabou de abrir (e larga o
     // arrasto que já não é submetido): ver TableStyle::reorderable.
     void configureTable(const TableStyle& style);
+    struct ColumnsEntry
+    {
+        WidgetId table;
+        bool border;
+    };
+    ct::Vector<ColumnsEntry> columnsStack_;
+    ct::HashMap<WidgetId, ct::Vector<float>> columnShares_;
+    float columnGrab_ = 0.0f;
+    bool inColumns() const;
+    void measureColumnRow();
+    void dragColumnBorders();
     void loadTableOrder(const TableStyle& style);
     // Monta a rolagem da tabela que acabou de abrir (as barras, a roda e o arrasto
     // da barra), a partir da medida do frame anterior: ver TableStyle::scrollY.

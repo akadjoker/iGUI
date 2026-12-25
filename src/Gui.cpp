@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include <ct/sort.hpp>
+#include <ct/stream.hpp>
 
 namespace ig
 {
@@ -2210,6 +2211,7 @@ void Context::popFont(int count)
 
 void Context::clearStyleStacks()
 {
+    columnsStack_.clear();
     buttonRepeat_.clear();
     textWrapStack_.clear();
     itemFlagStack_.clear();
@@ -3387,6 +3389,7 @@ bool Context::buttonImpl(StringView labelText, const Rect& bounds, const TextMet
 
     const Vec2 textPosition(rect.x + (rect.width - metrics.width) * 0.5f,
             rect.y + (rect.height - metrics.height) * 0.5f);
+    decorateLog("[ ", " ]");
     drawText(*drawList, theme_.font, text, textPosition, scaledFontSize(), theme_.buttonText, clip);
     return clicked;
 }
@@ -3413,6 +3416,7 @@ bool Context::smallButtonImpl(StringView labelText, const Rect& bounds, const Te
     const bool clicked = itemClicked(rect, clip, id);
     drawFrame(*drawList, rect, hovered ? theme_.buttonHovered : theme_.buttonBackground,
             hovered ? theme_.inputBorderHover : theme_.buttonBorder, theme_.borderRadius, clip);
+    decorateLog("[ ", " ]");
     drawText(*drawList, theme_.font, text,
             Vec2(rect.x + (rect.width - metrics.width) * 0.5f,
                     rect.y + (rect.height - metrics.height) * 0.5f),
@@ -3523,6 +3527,7 @@ bool Context::checkboxImpl(StringView labelText, bool& value, const Rect& bounds
 
     const Vec2 textPosition(box.x + boxSize + theme_.windowPadding * 0.5f,
             widget.y + (widget.height - metrics.height) * 0.5f);
+    decorateLog(value ? "[x] " : "[ ] ");
     drawText(*drawList, theme_.font, text, textPosition, scaledFontSize(), theme_.labelText, clip);
     if (clicked) item_.edited = true;
     return clicked;
@@ -3570,6 +3575,7 @@ bool Context::toggleSwitchImpl(StringView labelText, bool& value, const Rect& bo
     drawList->addCircleFilled(Vec2(handleX, track.y + radius), radius * 0.72f, theme_.switchThumb,
             clip);
 
+    decorateLog(value ? "[x] " : "[ ] ");
     drawText(*drawList, theme_.font, text,
             Vec2(rect.x + rect.width + theme_.windowPadding * 0.5f,
                     rect.y + (rect.height - metrics.height) * 0.5f),
@@ -3608,6 +3614,7 @@ bool Context::radioButtonImpl(StringView labelText, bool selected, const Rect& b
 
     const Vec2 textPosition(box.x + box.width + theme_.windowPadding * 0.5f,
             box.y + (box.height - metrics.height) * 0.5f);
+    decorateLog(selected ? "(x) " : "( ) ");
     drawText(*drawList, theme_.font, text, textPosition, scaledFontSize(), theme_.labelText, clip);
     if (clicked) item_.edited = true;
     return clicked;
@@ -3756,6 +3763,7 @@ bool Context::collapsingHeaderImpl(StringView labelText, bool& expanded, bool* o
                            Rect(rect.x, rect.y, closeRect.x > rect.x ? closeRect.x - rect.x : 0.0f,
                                    rect.height))
                  : clip;
+    decorateLog("### ", " ###");
     drawText(*drawList, theme_.font, text,
             Vec2(arrowX + arrowSize + theme_.windowPadding,
                     rect.y + (rect.height - metrics.height) * 0.5f),
@@ -3775,7 +3783,7 @@ bool Context::collapsingHeaderImpl(StringView labelText, bool& expanded, bool* o
         drawList->addLine(Vec2(cx + radius, cy - radius), Vec2(cx - radius, cy + radius), color,
                 clip);
     }
-    return expanded;
+    return expanded || logOpensNode();
 }
 
 bool Context::treeNode(StringView labelText, bool& expanded, const Rect& bounds)
@@ -3845,11 +3853,12 @@ bool Context::treeNode(StringView labelText, bool& expanded, const TreeStyle& st
     }
 
     const TextMetrics metrics = measureText(theme_.font, text, scaledFontSize());
+    decorateLog("> ");
     drawText(*drawList, theme_.font, text,
             Vec2(arrowX + arrowSize + theme_.windowPadding * 0.75f,
                     rect.y + (rect.height - metrics.height) * 0.5f),
             scaledFontSize(), theme_.labelText, clip);
-    return expanded;
+    return expanded || logOpensNode();
 }
 
 void Context::spanTreeRow(Rect& rect)
@@ -8814,7 +8823,7 @@ bool Context::editTextBuffer(String& value, String::size_type& cursor, bool mult
             cursor = nextCodePoint(value, cursor);
         moved(KeyCode::Right);
     }
-    if (multiline && (upPressed_ || downPressed_))
+    if (multiline && (upPressed_ || downPressed_) && (flags & InputTextFlags::CaptureUpDown) == 0u)
     {
         const int column = columnOf(value, cursor);
         const String::size_type start = lineStart(value, cursor);
@@ -9165,6 +9174,21 @@ bool Context::inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, boo
     return enterReturnsTrue ? enterReturns : changed;
 }
 
+void Context::maskLines(const String& text, String& out)
+{
+    out.clear();
+    for (String::size_type at = 0u; at < text.size(); at = nextCodePoint(text, at))
+        out.push_back(text[at] == '\n' ? '\n' : '*');
+}
+
+size_t Context::maskedOffset(const String& text, size_t offset)
+{
+    size_t count = 0u;
+    for (String::size_type at = 0u; at < offset && at < text.size(); at = nextCodePoint(text, at))
+        ++count;
+    return count;
+}
+
 bool Context::inputTextMultiline(StringView labelText, String& value, const Rect& bounds,
         bool followTail, unsigned flags)
 {
@@ -9266,6 +9290,9 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     }
 
     const bool focused = hasKeyboardFocus(id);
+    const bool password = (flags & InputTextFlags::Password) != 0u;
+    const bool enterReturnsTrue = (flags & InputTextFlags::EnterReturnsTrue) != 0u;
+    bool confirmed = false;
     bool changed = false;
     bool followCaret = false;
     if (focused)
@@ -9299,13 +9326,21 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
                     begin = end + 1u;
                 }
                 return textOffsetAt(value, begin, lineEnd(value, begin),
-                        point.x - textArea.x - padding, false);
+                        point.x - textArea.x - padding, password);
             };
             selectTextWithPointer(value, id, offsetAt(pointer_.pressedPosition[left]),
                     offsetAt(pointer_.position));
         }
         charFilter_ = filter;
         charFilterUser_ = nextCharFilterUser_;
+        if (enterPressed_)
+        {
+            const bool swapped = (flags & InputTextFlags::CtrlEnterForNewLine) != 0u;
+            const bool confirms =
+                    keyControl_[static_cast<uint32_t>(KeyCode::Enter)] != swapped;
+            confirmed = enterReturnsTrue && confirms;
+            if (confirmed || (swapped && confirms)) enterPressed_ = false;
+        }
         changed = editTextBuffer(value, textCursor_, true, flags, &textAnchor_);
         charFilter_ = nullptr;
         // The wheel may leave the caret behind; moving it brings the view back.
@@ -9351,43 +9386,53 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     drawFrame(*drawList, rect, background,
             focused ? theme_.focusColor : (hovered ? theme_.inputBorderHover : theme_.inputBorder),
             theme_.borderRadius, clip);
+    if (password) maskLines(value, textMask_);
+    const String& shown = password ? textMask_ : value;
+    const auto shownOffset = [&](String::size_type offset) -> String::size_type
+    { return password ? maskedOffset(value, offset) : offset; };
+    const String::size_type caret = focused ? shownOffset(textCursor_) : 0u;
     String composed;
     const bool composing = focused && wantsTextInput_ && !preEdit_.empty();
     if (composing)
     {
-        composed.append(value.data(), textCursor_);
-        composed.append(preEdit_.data(), preEdit_.size());
-        composed.append(value.data() + textCursor_, value.size() - textCursor_);
+        composed.append(shown.data(), caret);
+        if (password)
+            for (size_t i = maskedOffset(preEdit_, preEdit_.size()); i > 0u; --i)
+                composed.push_back('*');
+        else
+            composed.append(preEdit_.data(), preEdit_.size());
+        composed.append(shown.data() + caret, shown.size() - caret);
     }
     const Vec2 textPosition(textArea.x + padding, textArea.y + padding - static_cast<float>(*scroll) * lineHeight);
     if (focused && !composing && textAnchor_ != textCursor_)
     {
-        const String::size_type from = inputTextSelectionStart();
-        const String::size_type to = inputTextSelectionEnd();
+        const String::size_type from = shownOffset(inputTextSelectionStart());
+        const String::size_type to = shownOffset(inputTextSelectionEnd());
         String::size_type begin = 0u;
         float y = textPosition.y;
         while (begin <= to && y < textClip.bottom())
         {
-            const String::size_type end = lineEnd(value, begin);
+            const String::size_type end = lineEnd(shown, begin);
             if (end >= from && y + lineHeight > textClip.y)
             {
                 const String::size_type a = from > begin ? from : begin;
                 const String::size_type b = to < end ? to : end;
-                const float x0 = measureText(theme_.font, StringView(value.data() + begin, a - begin),
+                const float x0 = measureText(theme_.font,
+                        StringView(shown.data() + begin, a - begin),
                         scaledFontSize()).width;
-                float x1 = measureText(theme_.font, StringView(value.data() + begin, b - begin),
+                float x1 = measureText(theme_.font, StringView(shown.data() + begin, b - begin),
                         scaledFontSize()).width;
                 // A selected line break shows as a thin tail.
                 if (to > end) x1 += scaledFontSize() * 0.35f;
                 drawList->addRectFilled(Rect(textPosition.x + x0, y, x1 - x0, lineHeight),
                         theme_.selectionColor, textClip);
             }
-            if (end >= value.size()) break;
+            if (end >= shown.size()) break;
             begin = end + 1u;
             y += lineHeight;
         }
     }
-    drawText(*drawList, theme_.font, composing ? StringView(composed) : StringView(value),
+    drawText(*drawList, theme_.font, composing ? StringView(composed) : StringView(shown),
             textPosition, scaledFontSize(), theme_.buttonText, textClip);
     if (hasScrollbar)
     {
@@ -9397,24 +9442,28 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
     {
         String::size_type lineStart = 0u;
         uint32_t line = 0u;
-        for (String::size_type i = 0u; i < textCursor_; ++i)
+        for (String::size_type i = 0u; i < caret; ++i)
         {
-            if (value[i] == '\n')
+            if (shown[i] == '\n')
             {
                 lineStart = i + 1u;
                 ++line;
             }
         }
-        const StringView linePrefix(value.data() + lineStart, textCursor_ - lineStart);
+        const StringView linePrefix(shown.data() + lineStart, caret - lineStart);
         const TextMetrics prefixMetrics = measureText(theme_.font, linePrefix, scaledFontSize());
         float caretX = textPosition.x + prefixMetrics.width;
         const float caretY = textArea.y + padding +
                              (static_cast<float>(line) - static_cast<float>(*scroll)) * lineHeight;
         if (composing)
         {
-            const float width = measureText(theme_.font, StringView(preEdit_), scaledFontSize()).width;
+            const size_t before =
+                    password ? maskedOffset(preEdit_, preEditCursor_) : preEditCursor_;
+            const StringView typed(composed.data() + caret, composed.size() - shown.size());
+            const float width = measureText(theme_.font, typed, scaledFontSize()).width;
             drawList->addRectFilled(Rect(caretX, caretY + lineHeight - 1.0f, width, 1.0f), theme_.buttonText, textClip);
-            caretX += measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), scaledFontSize()).width;
+            caretX += measureText(theme_.font, StringView(typed.data(), before), scaledFontSize())
+                              .width;
         }
         if (wantsTextInput_)
             textInputRect_ = Rect(clamp(caretX, textClip.x, textClip.right()),
@@ -9424,7 +9473,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
                     textClip);
     }
     if (changed) item_.edited = true;
-    return changed;
+    return enterReturnsTrue ? confirmed : changed;
 }
 
 namespace
@@ -11636,6 +11685,27 @@ bool Context::beginTooltip()
     const float width = tooltipSize_.x > 0.0f ? tooltipSize_.x + theme_.tooltipPadX * 2.0f : 180.0f;
     const float height = tooltipSize_.y > 0.0f ? tooltipSize_.y + theme_.tooltipPadY * 2.0f : 40.0f;
     openTooltipContent(tooltipPlace(width, height));
+    tooltipFree_ = false;
+    if (scopes_) openScope(ScopeTooltip);
+    return true;
+}
+
+bool Context::beginTooltipAtPointer()
+{
+    return beginTooltipAt(tooltipPlace(freeTooltipSize_.x + theme_.tooltipPadX * 2.0f,
+            freeTooltipSize_.y + theme_.tooltipPadY * 2.0f));
+}
+
+bool Context::beginTooltipAt(const Vec2& position)
+{
+    if (!currentWindow() || tooltipOpen_) return false;
+    const float right = frame_.displaySize.x - freeTooltipSize_.x - theme_.tooltipPadX * 2.0f;
+    const float bottom = frame_.displaySize.y - freeTooltipSize_.y - theme_.tooltipPadY * 2.0f;
+    // A NaN goes to the corner.
+    const float x = position.x > 0.0f ? fminf(position.x, larger(right, 0.0f)) : 0.0f;
+    const float y = position.y > 0.0f ? fminf(position.y, larger(bottom, 0.0f)) : 0.0f;
+    openTooltipContent(Vec2(x, y));
+    tooltipFree_ = true;
     if (scopes_) openScope(ScopeTooltip);
     return true;
 }
@@ -11669,7 +11739,7 @@ void Context::endTooltip()
 {
     if (scopes_ && !closeScope(ScopeTooltip)) return;
     if (!tooltipOpen_ || dragPreviewOpen_) return;
-    tooltipSize_ = closeTooltipContent();
+    (tooltipFree_ ? freeTooltipSize_ : tooltipSize_) = closeTooltipContent();
 }
 
 // Draws the box and gives the size of what was submitted
@@ -13270,6 +13340,20 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
                 scaledFontSize(), theme_.labelText, contentClip());
     advanceLayout(Rect(button.x, button.y,
             swatch + (labelled ? theme_.padding + metrics.width : 0.0f), height));
+    if (preview && (flags & ColorEditFlags::DragDrop) != 0u)
+    {
+        Color dropped;
+        if (dragColor(shown, Rect(button.x - layout_.origin.x, button.y - layout_.origin.y, swatch,
+                                     swatch),
+                    &dropped))
+        {
+            channels[0] = static_cast<float>(dropped.r) / 255.0f;
+            channels[1] = static_cast<float>(dropped.g) / 255.0f;
+            channels[2] = static_cast<float>(dropped.b) / 255.0f;
+            if (count > 3) channels[3] = static_cast<float>(dropped.a) / 255.0f;
+            changed = true;
+        }
+    }
     if ((flags & ColorEditFlags::OptionsMenu) != 0u)
         colorOptionsMenu(makeWidgetId("##row"),
                 Rect(rowStart.x, rowStart.y, button.x + swatch - rowStart.x, height), callFlags,
@@ -13343,13 +13427,108 @@ bool Context::colorEdit4(StringView labelText, Color& value, float width, unsign
     float channels[4] = { static_cast<float>(value.r) / 255.0f, static_cast<float>(value.g) / 255.0f,
         static_cast<float>(value.b) / 255.0f, static_cast<float>(value.a) / 255.0f };
     if (!colorEditN(labelText, channels, 4, width,
-                flags & ~unsigned(ColorEditFlags::Hdr | ColorEditFlags::InputHsv), true))
+                flags & ~unsigned(ColorEditFlags::Hdr),
+                (flags & ColorEditFlags::InputHsv) == 0u))
         return false;
     value = Color(static_cast<uint8_t>(channels[0] * 255.0f + 0.5f),
             static_cast<uint8_t>(channels[1] * 255.0f + 0.5f),
             static_cast<uint8_t>(channels[2] * 255.0f + 0.5f),
             static_cast<uint8_t>(channels[3] * 255.0f + 0.5f));
     return true;
+}
+
+uint64_t Context::packDragColor(const Color& color)
+{
+    return static_cast<uint64_t>(color.r) << 24u | static_cast<uint64_t>(color.g) << 16u |
+           static_cast<uint64_t>(color.b) << 8u | static_cast<uint64_t>(color.a);
+}
+
+Color Context::unpackDragColor(uint64_t data)
+{
+    return Color(static_cast<uint8_t>(data >> 24u), static_cast<uint8_t>(data >> 16u),
+            static_cast<uint8_t>(data >> 8u), static_cast<uint8_t>(data));
+}
+
+bool Context::dragColor(const Color& color, const Rect& bounds, Color* target)
+{
+    const WidgetId source = item_.id;
+    char text[12] = "";
+    if (pointer_.pressed[buttonIndex(PointerButton::Left)])
+        snprintf(text, sizeof(text), "#%02X%02X%02X%02X", static_cast<unsigned>(color.r),
+                static_cast<unsigned>(color.g), static_cast<unsigned>(color.b),
+                static_cast<unsigned>(color.a));
+    if (!item_.disabled)
+        beginDragSource(source, colorDragType(), packDragColor(color), text, bounds);
+    DragDropPayload payload;
+    if (!target || item_.disabled || !dragDrop_.active || dragDrop_.payload.source == source ||
+            !acceptDragDropTarget(colorDragType(), bounds, payload))
+        return false;
+    *target = unpackDragColor(payload.data);
+    return true;
+}
+
+bool Context::colorPalette(StringView id, Span<const Color> colors, Color& value, float swatch)
+{
+    return colorPaletteImpl(id, colors.data(), nullptr, colors.size(), value, swatch);
+}
+
+bool Context::colorPaletteEdit(StringView id, Span<Color> colors, Color& value, float swatch)
+{
+    return colorPaletteImpl(id, colors.data(), colors.data(), colors.size(), value, swatch);
+}
+
+bool Context::colorPaletteImpl(StringView idText, const Color* colors, Color* editable,
+        size_t count, Color& value, float swatch)
+{
+    DrawList* drawList = currentDrawList();
+    if (!currentWindow() || !drawList || !colors || count == 0u) return false;
+    const float side = swatch > 0.0f && swatch < 4096.0f ? swatch : scaledWidgetHeight();
+    const float gap = theme_.itemSpacing * 0.5f;
+    const float fit = (availableWidth() + gap) / (side + gap);
+    const size_t columns = fit > 1.0f && fit < 65536.0f ? static_cast<size_t>(fit) : 1u;
+    const Vec2 start = layout_.cursor;
+    bool changed = false;
+    pushId(idText);
+    const float step = side + gap;
+    for (size_t i = 0u; i < count; ++i)
+    {
+        const Rect bounds(start.x - layout_.origin.x + static_cast<float>(i % columns) * step,
+                start.y - layout_.origin.y + static_cast<float>(i / columns) * step, side, side);
+        const Color color = colors[i];
+        pushId(static_cast<uint64_t>(i));
+        const bool clicked = colorButtonImpl("##swatch", color, bounds, TextMetrics(),
+                ColorEditFlags::NoLabel | ColorEditFlags::AlphaPreview);
+        Color dropped;
+        if (dragColor(color, bounds, editable ? &dropped : nullptr) && !(dropped == color))
+        {
+            editable[i] = dropped;
+            changed = true;
+        }
+        popId();
+        if (editable && !item_.disabled && !(value == color) &&
+                pointerPressedIn(intersect(contentRect(bounds), contentClip()),
+                        buttonIndex(PointerButton::Right)))
+        {
+            editable[i] = value;
+            changed = true;
+        }
+        if (clicked && !(value == color))
+        {
+            value = color;
+            changed = true;
+        }
+        if (value == colors[i])
+            drawList->addRect(contentRect(bounds), theme_.focusColor, contentClip(), 2.0f);
+    }
+    popId();
+    const size_t across = count < columns ? count : columns;
+    const size_t rows = (count + columns - 1u) / columns;
+    const Rect whole(start.x, start.y, static_cast<float>(across) * (side + gap) - gap,
+            static_cast<float>(rows) * (side + gap) - gap);
+    advanceLayout(whole);
+    setItemHoverRect(whole);
+    item_.edited = changed;
+    return changed;
 }
 
 DrawList& Context::windowDrawList()
@@ -16768,6 +16947,147 @@ void Context::endTable()
     advanceLayout(bounds);
 }
 
+bool Context::beginColumns(StringView idText, int count, bool border, float width)
+{
+    if (count < 1) count = 1;
+    if (count > 32) count = 32;
+    if (!beginTable(idText, count, width)) return false;
+    const ct::Vector<float>::size_type size = static_cast<ct::Vector<float>::size_type>(count);
+    const ct::Vector<float>* shares = columnShares_.find(table_->id);
+    if (!shares || shares->size() != size)
+    {
+        ct::Vector<float> even;
+        even.assign(size, 1.0f / static_cast<float>(count));
+        columnShares_.put(table_->id, even);
+        shares = columnShares_.find(table_->id);
+    }
+    table_->columnWeights.clear();
+    table_->totalColumnWeight = 0.0f;
+    for (ct::Vector<float>::size_type i = 0u; shares && i < size; ++i)
+    {
+        table_->columnWeights.push_back((*shares)[i]);
+        table_->totalColumnWeight += (*shares)[i];
+    }
+    TableStyle style;
+    style.rowHeight = 1.0f;
+    configureTable(style);
+    ColumnsEntry entry;
+    entry.table = table_->id;
+    entry.border = border;
+    columnsStack_.push_back(entry);
+    nextColumn();
+    return true;
+}
+
+bool Context::inColumns() const
+{
+    return tableActive_ && !columnsStack_.empty() && table_->id == columnsStack_.back().table;
+}
+
+// The tallest item counts, not only the last one.
+void Context::measureColumnRow()
+{
+    if (table_->column < 0 || !layout_.hasExtent) return;
+    const float height = layout_.contentExtent.y - table_->rowY;
+    if (height > table_->rowHeight) table_->rowHeight = height;
+}
+
+void Context::nextColumn()
+{
+    if (!inColumns()) return;
+    measureColumnRow();
+    if (!tableNextColumn() || table_->column == 0) return;
+    layout_.origin.x += theme_.itemSpacing;
+    layout_.cursor.x += theme_.itemSpacing;
+}
+
+int Context::columnIndex() const
+{
+    return inColumns() && table_->column > 0 ? table_->column : 0;
+}
+
+int Context::columnCount() const
+{
+    return inColumns() ? table_->columns : 1;
+}
+
+float Context::columnWidth(int column) const
+{
+    if (!inColumns()) return 0.0f;
+    return tableColumnWidth(column < 0 ? table_->column : column);
+}
+
+void Context::setColumnWidth(int column, float width)
+{
+    if (!inColumns() || column < 0 || column >= table_->columns || table_->columns < 2) return;
+    ct::Vector<float>* shares = columnShares_.find(table_->id);
+    if (!shares || !(width >= 0.0f) || !(table_->contentWidth > 0.0f)) return;
+    const int beside = column + 1 < table_->columns ? column + 1 : column - 1;
+    float& mine = (*shares)[static_cast<ct::Vector<float>::size_type>(column)];
+    float& other = (*shares)[static_cast<ct::Vector<float>::size_type>(beside)];
+    const float pair = mine + other;
+    const float minimum = fminf(32.0f / table_->contentWidth, pair * 0.5f);
+    mine = clamp(width / table_->contentWidth, minimum, pair - minimum);
+    other = pair - mine;
+}
+
+void Context::dragColumnBorders()
+{
+    DrawList* drawList = currentDrawList();
+    if (!drawList) return;
+    const float top = table_->bounds.y;
+    const float height = table_->rowY + table_->rowHeight - top;
+    if (height <= 0.0f) return;
+    const Rect clip = tableFrameClip();
+    const uint32_t left = buttonIndex(PointerButton::Left);
+    for (int i = 1; i < table_->columns; ++i)
+    {
+        const float x = tableColumnX(i);
+        const Rect grip = intersect(Rect(x - 4.0f, top, 8.0f, height), clip);
+        const WidgetId id = combineIds(table_->id, 0x434f4c5500ull + static_cast<uint64_t>(i));
+        const bool usable = !isDisabled();
+        if (usable && activeWidget_ == InvalidWidgetId && pointerPressedIn(grip, left))
+        {
+            activeWidget_ = id;
+            columnGrab_ = pointer_.pressedPosition[left].x - x;
+        }
+        const bool dragged = activeWidget_ == id;
+        const bool over = usable && activeWidget_ == InvalidWidgetId && pointerOver(grip);
+        if (dragged)
+        {
+            const float wanted = pointer_.position.x - columnGrab_ - tableColumnX(i - 1);
+            setColumnWidth(i - 1, larger(wanted, 0.0f));
+            if (pointer_.released[left] || !pointer_.down[left]) activeWidget_ = InvalidWidgetId;
+        }
+        if (dragged || over) pointerCursor_ = PointerCursor::ResizeHorizontal;
+        drawList->addRectFilled(Rect(floorf(x), top, 1.0f, height),
+                dragged || over ? theme_.focusColor : theme_.borderColor, clip);
+    }
+}
+
+void Context::endColumns()
+{
+    int depth = -1;
+    while (!columnsStack_.empty() && depth < 0)
+    {
+        for (int i = tableDepth_; tableActive_ && depth < 0 && i >= tableBase_; --i)
+            if (tables_[i].id == columnsStack_.back().table) depth = i;
+        if (depth < 0) columnsStack_.pop_back();
+    }
+    if (depth < 0)
+    {
+        if (scopes_) noteError(DebugEvent::Unopened, "columns", "");
+        return;
+    }
+    // Tables left open inside go first.
+    for (int i = tableDepth_; i > depth; --i) endTable();
+    if (!inColumns()) return;
+    measureColumnRow();
+    if (columnsStack_.back().border) dragColumnBorders();
+    columnsStack_.pop_back();
+    endTable();
+}
+
 bool Context::beginPropertyRow(StringView labelText, float labelWidth)
 {
     if (!currentWindow() || propertyRowActive_ || tableActive_) return false;
@@ -17329,6 +17649,7 @@ void Context::separator(float thickness)
     const Rect clip = contentClip();
     const Rect line(layout_.cursor.x, layout_.cursor.y, availableWidth(), thickness);
     drawList->addRectFilled(line, theme_.titleBarBackground, clip);
+    logRule();
     advanceLayout(line);
 }
 
@@ -17344,6 +17665,7 @@ void Context::separatorText(StringView text, float width)
     const float available = availableWidth();
     const float resolvedWidth = width > 0.0f && width < available ? width : available;
     const float lineY = layout_.cursor.y + metrics.height * 0.5f;
+    decorateLog("--- ", " ---");
     drawText(*drawList, theme_.font, visible, layout_.cursor, scaledFontSize(), theme_.labelText,
             clip);
     const float lineX = layout_.cursor.x + metrics.width + theme_.windowPadding;
@@ -18220,20 +18542,38 @@ void Context::drawText(DrawList& drawList, FontId font, StringView text, const V
         drawList.addText(text, position, font, logicalSize, color, clip);
 }
 
-void Context::logToString(ct::String& out)
+bool Context::openLog(ct::String& out, LogTarget target, const LogOptions& options)
 {
-    if (logOut_) return;
+    if (logOut_) return false;
+    if (target != LogTarget::String) out.clear();
     logOut_ = &out;
+    logTarget_ = target;
+    logOptions_ = options;
+    logPrefix_ = logSuffix_ = "";
     logDepth_ = 0;
     logLineOpen_ = false;
     logWrote_ = false;
+    return true;
 }
 
-void Context::logToClipboard()
+void Context::logToString(ct::String& out, const LogOptions& options)
 {
-    if (logOut_) return;
-    logClipboard_.clear();
-    logToString(logClipboard_);
+    openLog(out, LogTarget::String, options);
+}
+
+void Context::logToClipboard(const LogOptions& options)
+{
+    openLog(logBuffer_, LogTarget::Clipboard, options);
+}
+
+void Context::logToConsole(const LogOptions& options)
+{
+    openLog(logBuffer_, LogTarget::Console, options);
+}
+
+void Context::logToFile(StringView path, const LogOptions& options)
+{
+    if (openLog(logBuffer_, LogTarget::File, options)) logPath_ = String(path.data(), path.size());
 }
 
 void Context::logText(StringView text)
@@ -18244,18 +18584,34 @@ void Context::logText(StringView text)
     logWrote_ = true;
 }
 
-void Context::logFinish()
+bool Context::logFinish()
 {
-    if (!logOut_) return;
+    if (!logOut_) return false;
     if (logWrote_ && logLineOpen_) logOut_->push_back('\n');
-    if (logOut_ == &logClipboard_ && !logClipboard_.empty())
-        backend_.setClipboardText(StringView(logClipboard_.data(), logClipboard_.size()));
     logOut_ = nullptr;
+    if (logTarget_ == LogTarget::String) return true;
+    const size_t size = logBuffer_.size();
+    if (logTarget_ == LogTarget::File)
+    {
+        ct::FileStream file(logPath_, ct::FileStream::Append);
+        return file.is_open() && file.write(logBuffer_.data(), size) == size;
+    }
+    if (logBuffer_.empty()) return true;
+    if (logTarget_ == LogTarget::Clipboard)
+    {
+        backend_.setClipboardText(StringView(logBuffer_.data(), logBuffer_.size()));
+        return true;
+    }
+    const bool written = fwrite(logBuffer_.data(), 1u, size, stdout) == size;
+    return fflush(stdout) == 0 && written;
 }
 
 void Context::logRendered(StringView text, const Vec2& position, float logicalSize)
 {
-    if (text.empty()) return;
+    const char* prefix = logPrefix_;
+    const char* suffix = logSuffix_;
+    logPrefix_ = logSuffix_ = "";
+    if (text.empty() && !prefix[0]) return;
     ct::String& out = *logOut_;
     if (logLineOpen_ && position.y > logLineY_ + logicalSize * 0.5f)
     {
@@ -18265,13 +18621,30 @@ void Context::logRendered(StringView text, const Vec2& position, float logicalSi
     else if (logLineOpen_)
         out.push_back(' ');
     logLineY_ = position.y;
-    for (StringView::size_type i = 0u; i < text.size(); ++i)
+    const auto write = [&](StringView part)
     {
-        if (!logLineOpen_)
-            for (int space = 0; space < logDepth_ * 4; ++space) out.push_back(' ');
-        out.push_back(text[i]);
-        logLineOpen_ = text[i] != '\n';
-    }
+        for (StringView::size_type i = 0u; i < part.size(); ++i)
+        {
+            if (!logLineOpen_)
+                for (int space = 0; space < logDepth_ * 4; ++space) out.push_back(' ');
+            out.push_back(part[i]);
+            logLineOpen_ = part[i] != '\n';
+        }
+    };
+    write(prefix);
+    write(text);
+    write(suffix);
+    logWrote_ = true;
+}
+
+// A line of its own.
+void Context::logRule()
+{
+    if (!logOut_ || !logOptions_.decorations) return;
+    if (logLineOpen_) logOut_->push_back('\n');
+    for (int space = 0; space < logDepth_ * 4; ++space) logOut_->push_back(' ');
+    logOut_->append("---\n");
+    logLineOpen_ = false;
     logWrote_ = true;
 }
 
