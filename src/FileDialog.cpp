@@ -288,8 +288,29 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
             content.height);
     const Rect previewPanel(imageDialog ? fileContent.right() + theme_.itemSpacing : 0.0f,
             content.y, previewWidth, content.height);
-    const Rect nameHeader(fileContent.x, fileContent.y, fileContent.width * 0.66f, toolHeight);
-    const Rect sizeHeader(nameHeader.right(), fileContent.y, fileContent.width * 0.14f, toolHeight);
+    // The size and date columns hold their text, as long as the name keeps a third.
+    const float smallSize = scaledFontSize() * 0.85f;
+    const float sizeText = measureText(theme_.font, "0000.0 KB", smallSize).width + 8.0f;
+    const float dateText = measureText(theme_.font, "0000-00-00 00:00", smallSize).width + 8.0f;
+    float sizeShare = 0.14f;
+    float dateShare = 0.20f;
+    if (fileContent.width > 0.0f)
+    {
+        sizeShare = clamp(sizeText / fileContent.width, sizeShare, 1.0f);
+        dateShare = clamp(dateText / fileContent.width, dateShare, 1.0f);
+        const float most = 2.0f / 3.0f;
+        if (sizeShare + dateShare > most)
+        {
+            const float shrink = most / (sizeShare + dateShare);
+            sizeShare *= shrink;
+            dateShare *= shrink;
+        }
+    }
+    const float sizeStart = 1.0f - sizeShare - dateShare;
+    const float dateStart = 1.0f - dateShare;
+    const Rect nameHeader(fileContent.x, fileContent.y, fileContent.width * sizeStart, toolHeight);
+    const Rect sizeHeader(nameHeader.right(), fileContent.y, fileContent.width * sizeShare,
+            toolHeight);
     const Rect modifiedHeader(sizeHeader.right(), fileContent.y,
             fileContent.right() - sizeHeader.right(), toolHeight);
     const float buttonsWidth = 88.0f;
@@ -923,43 +944,48 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     const Color forwardColor = state.forwardHistory.empty() ? disabledIcon : iconColor;
     modalDrawList_.addRectFilled(backButton, hoverBack ? hover : theme_.dialogBtnBg, viewport);
     modalDrawList_.addRect(backButton, theme_.dialogBorder, viewport);
-    modalDrawList_.addLine(Vec2(backButton.x + 17.0f, backButton.y + 7.0f),
-            Vec2(backButton.x + 10.0f, backButton.y + 14.0f), backColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(backButton.x + 10.0f, backButton.y + 14.0f),
-            Vec2(backButton.x + 17.0f, backButton.y + 21.0f), backColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(backButton.x + 10.0f, backButton.y + 14.0f),
-            Vec2(backButton.x + 22.0f, backButton.y + 14.0f), backColor, viewport, 1.5f);
+    // The icons are drawn for a 28 px button.
+    const float k = backButton.height / 28.0f;
+    modalDrawList_.addLine(Vec2(backButton.x + 17.0f * k, backButton.y + 7.0f * k),
+            Vec2(backButton.x + 10.0f * k, backButton.y + 14.0f * k), backColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(backButton.x + 10.0f * k, backButton.y + 14.0f * k),
+            Vec2(backButton.x + 17.0f * k, backButton.y + 21.0f * k), backColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(backButton.x + 10.0f * k, backButton.y + 14.0f * k),
+            Vec2(backButton.x + 22.0f * k, backButton.y + 14.0f * k), backColor, viewport, 1.5f);
     modalDrawList_.addRectFilled(forwardButton, hoverForward ? hover : theme_.dialogBtnBg,
             viewport);
     modalDrawList_.addRect(forwardButton, theme_.dialogBorder, viewport);
-    modalDrawList_.addLine(Vec2(forwardButton.x + 11.0f, forwardButton.y + 7.0f),
-            Vec2(forwardButton.x + 18.0f, forwardButton.y + 14.0f), forwardColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(forwardButton.x + 18.0f, forwardButton.y + 14.0f),
-            Vec2(forwardButton.x + 11.0f, forwardButton.y + 21.0f), forwardColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(forwardButton.x + 6.0f, forwardButton.y + 14.0f),
-            Vec2(forwardButton.x + 18.0f, forwardButton.y + 14.0f), forwardColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(forwardButton.x + 11.0f * k, forwardButton.y + 7.0f * k),
+            Vec2(forwardButton.x + 18.0f * k, forwardButton.y + 14.0f * k), forwardColor,
+            viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(forwardButton.x + 18.0f * k, forwardButton.y + 14.0f * k),
+            Vec2(forwardButton.x + 11.0f * k, forwardButton.y + 21.0f * k), forwardColor,
+            viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(forwardButton.x + 6.0f * k, forwardButton.y + 14.0f * k),
+            Vec2(forwardButton.x + 18.0f * k, forwardButton.y + 14.0f * k), forwardColor,
+            viewport, 1.5f);
     modalDrawList_.addRectFilled(upButton, hoverUp ? hover : theme_.dialogBtnBg, viewport);
     modalDrawList_.addRect(upButton, theme_.dialogBorder, viewport);
-    modalDrawList_.addLine(Vec2(upButton.x + 9.0f, upButton.y + 15.0f),
-            Vec2(upButton.x + 14.0f, upButton.y + 10.0f), iconColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(upButton.x + 14.0f, upButton.y + 10.0f),
-            Vec2(upButton.x + 19.0f, upButton.y + 15.0f), iconColor, viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(upButton.x + 14.0f, upButton.y + 10.0f),
-            Vec2(upButton.x + 14.0f, upButton.y + 21.0f), iconColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(upButton.x + 9.0f * k, upButton.y + 15.0f * k),
+            Vec2(upButton.x + 14.0f * k, upButton.y + 10.0f * k), iconColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(upButton.x + 14.0f * k, upButton.y + 10.0f * k),
+            Vec2(upButton.x + 19.0f * k, upButton.y + 15.0f * k), iconColor, viewport, 1.5f);
+    modalDrawList_.addLine(Vec2(upButton.x + 14.0f * k, upButton.y + 10.0f * k),
+            Vec2(upButton.x + 14.0f * k, upButton.y + 21.0f * k), iconColor, viewport, 1.5f);
     modalDrawList_.addRectFilled(newFolderButton, hoverNewFolder ? hover : theme_.dialogBtnBg,
             viewport);
     modalDrawList_.addRect(newFolderButton, theme_.dialogBorder, viewport);
-    const Rect folderTab(newFolderButton.x + 6.0f, newFolderButton.y + 8.0f,
-            newFolderButton.width * 0.37f, 5.0f);
-    const Rect folderGlyph(newFolderButton.x + 5.0f, newFolderButton.y + 12.0f,
-            newFolderButton.width - 10.0f, newFolderButton.height * 0.42f);
+    const Rect folderTab(newFolderButton.x + 6.0f * k, newFolderButton.y + 8.0f * k,
+            newFolderButton.width * 0.37f, 5.0f * k);
+    const Rect folderGlyph(newFolderButton.x + 5.0f * k, newFolderButton.y + 12.0f * k,
+            newFolderButton.width - 10.0f * k, newFolderButton.height * 0.42f);
     modalDrawList_.addRectFilled(folderTab, iconColor, viewport);
     modalDrawList_.addRectFilled(folderGlyph, iconColor, viewport);
-    const float plusX = newFolderButton.right() - 8.0f;
-    const float plusY = newFolderButton.y + 8.0f;
-    modalDrawList_.addLine(Vec2(plusX - 3.0f, plusY), Vec2(plusX + 3.0f, plusY), iconColor,
+    const float plusX = newFolderButton.right() - 8.0f * k;
+    const float plusY = newFolderButton.y + 8.0f * k;
+    modalDrawList_.addLine(Vec2(plusX - 3.0f * k, plusY), Vec2(plusX + 3.0f * k, plusY), iconColor,
             viewport, 1.5f);
-    modalDrawList_.addLine(Vec2(plusX, plusY - 3.0f), Vec2(plusX, plusY + 3.0f), iconColor,
+    modalDrawList_.addLine(Vec2(plusX, plusY - 3.0f * k), Vec2(plusX, plusY + 3.0f * k), iconColor,
             viewport, 1.5f);
     modalDrawList_.addRectFilled(pathBox, theme_.inputBg, viewport);
     modalDrawList_.addRect(pathBox, theme_.inputBorderHover, viewport);
@@ -1000,37 +1026,40 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                                          : (viewHover[i] ? hover : theme_.dialogBtnBg);
         modalDrawList_.addRectFilled(viewButtons[i], background, viewport);
         modalDrawList_.addRect(viewButtons[i], theme_.dialogBorder, viewport);
-        const float x = viewButtons[i].x + 7.0f;
-        const float y = viewButtons[i].y + 7.0f;
+        const float x = viewButtons[i].x + 7.0f * k;
+        const float y = viewButtons[i].y + 7.0f * k;
         if (viewModes[i] == FileDialogView::Icons)
         {
-            const float cell = 5.0f;
+            const float cell = 5.0f * k;
             modalDrawList_.addRectFilled(Rect(x, y, cell, cell), iconColor, viewport);
-            modalDrawList_.addRectFilled(Rect(x + 8.0f, y, cell, cell), iconColor, viewport);
-            modalDrawList_.addRectFilled(Rect(x, y + 8.0f, cell, cell), iconColor, viewport);
-            modalDrawList_.addRectFilled(Rect(x + 8.0f, y + 8.0f, cell, cell), iconColor, viewport);
+            modalDrawList_.addRectFilled(Rect(x + 8.0f * k, y, cell, cell), iconColor, viewport);
+            modalDrawList_.addRectFilled(Rect(x, y + 8.0f * k, cell, cell), iconColor, viewport);
+            modalDrawList_.addRectFilled(Rect(x + 8.0f * k, y + 8.0f * k, cell, cell),
+                    iconColor, viewport);
         }
         else if (viewModes[i] == FileDialogView::List)
         {
             for (uint32_t row = 0u; row < 3u; ++row)
             {
-                const float rowY = y + static_cast<float>(row) * 5.0f;
-                modalDrawList_.addRectFilled(Rect(x, rowY, 2.5f, 2.5f), iconColor, viewport);
-                modalDrawList_.addLine(Vec2(x + 5.5f, rowY + 1.25f), Vec2(x + 15.0f, rowY + 1.25f),
+                const float rowY = y + static_cast<float>(row) * 5.0f * k;
+                modalDrawList_.addRectFilled(Rect(x, rowY, 2.5f * k, 2.5f * k),
+                        iconColor, viewport);
+                modalDrawList_.addLine(Vec2(x + 5.5f * k, rowY + 1.25f * k),
+                        Vec2(x + 15.0f * k, rowY + 1.25f * k),
                         iconColor, viewport, 1.5f);
             }
         }
         else
         {
-            modalDrawList_.addRect(Rect(x, y, 15.0f, 14.0f), iconColor, viewport);
-            modalDrawList_.addLine(Vec2(x + 5.0f, y), Vec2(x + 5.0f, y + 14.0f), iconColor,
-                    viewport, 1.0f);
-            modalDrawList_.addLine(Vec2(x + 10.0f, y), Vec2(x + 10.0f, y + 14.0f), iconColor,
-                    viewport, 1.0f);
-            modalDrawList_.addLine(Vec2(x, y + 4.5f), Vec2(x + 15.0f, y + 4.5f), iconColor,
-                    viewport, 1.0f);
-            modalDrawList_.addLine(Vec2(x, y + 9.5f), Vec2(x + 15.0f, y + 9.5f), iconColor,
-                    viewport, 1.0f);
+            modalDrawList_.addRect(Rect(x, y, 15.0f * k, 14.0f * k), iconColor, viewport);
+            modalDrawList_.addLine(Vec2(x + 5.0f * k, y), Vec2(x + 5.0f * k, y + 14.0f * k),
+                    iconColor, viewport, 1.0f);
+            modalDrawList_.addLine(Vec2(x + 10.0f * k, y), Vec2(x + 10.0f * k, y + 14.0f * k),
+                    iconColor, viewport, 1.0f);
+            modalDrawList_.addLine(Vec2(x, y + 4.5f * k), Vec2(x + 15.0f * k, y + 4.5f * k),
+                    iconColor, viewport, 1.0f);
+            modalDrawList_.addLine(Vec2(x, y + 9.5f * k), Vec2(x + 15.0f * k, y + 9.5f * k),
+                    iconColor, viewport, 1.0f);
         }
     }
 
@@ -1150,11 +1179,11 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 const String modified =
                         navigationEntry ? String() : fileDialogTime(entry->modifiedTime);
                 drawText(modalDrawList_, theme_.font, size,
-                        Vec2(item.x + item.width * 0.66f,
+                        Vec2(item.x + item.width * sizeStart,
                                 item.y + (item.height - scaledFontSize()) * 0.5f),
                         scaledFontSize() * 0.85f, theme_.dialogText, entriesClip);
                 drawText(modalDrawList_, theme_.font, modified,
-                        Vec2(item.x + item.width * 0.80f,
+                        Vec2(item.x + item.width * dateStart,
                                 item.y + (item.height - scaledFontSize()) * 0.5f),
                         scaledFontSize() * 0.85f, theme_.dialogText, entriesClip);
             }
