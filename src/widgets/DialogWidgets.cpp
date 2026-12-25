@@ -7,6 +7,12 @@
 #include <algorithm>
 #include <cmath>
 
+ig::retained::DialogIcons& ig::retained::dialogIcons()
+{
+    static DialogIcons icons;
+    return icons;
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 //  Dialog
 // ═════════════════════════════════════════════════════════════════════════════
@@ -44,6 +50,22 @@ String wrapMessage(const String& text, size_t limit)
     }
     out += text.substr(lineStart);
     return out;
+}
+
+// The last of the row is the one that accepts.
+void dressButtons(Widget* row)
+{
+    const DialogIcons& icons = dialogIcons();
+    if (icons.accept == IconId::None || row->children().empty()) return;
+    for (Widget* child: row->children())
+    {
+        Button* button = widget_cast<Button>(child);
+        if (!button) continue;
+        const bool last = child == row->children().back();
+        button->setIconId(last ? icons.accept : icons.cancel);
+        if (last) button->setLook(Button::Look::Primary);
+        button->setSize(96, 0);
+    }
 }
 
 } // namespace
@@ -571,6 +593,7 @@ void MessageBox::buildUI()
             break;
         }
     }
+    dressButtons(btnRow);
 }
 
 void MessageBox::close(Result r)
@@ -722,6 +745,7 @@ void InputBox::buildUI()
     acceptButton_ = ok;
     ok->setSize(80, 0);
     ok->clicked.connect([this] { onOk(); });
+    dressButtons(btnRow);
 }
 
 void InputBox::setText(const String& t)

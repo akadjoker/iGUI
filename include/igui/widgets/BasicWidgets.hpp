@@ -47,6 +47,13 @@ public:
         elide_ = on;
         invalidateLayoutIfHintChanged(hint_); // a label with no text, or a short one, asks for the same either way
     }
+    /// @brief The same, cut in the middle: of a path the start and the end say most.
+    void setElideMiddle(bool on)
+    {
+        elideMiddle_ = on;
+        setElide(on);
+        markDirty();
+    }
     bool elide() const
     {
         return elide_;
@@ -79,6 +86,7 @@ private:
     Color color_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's text colour
     TextAlign align_ = TextAlign::LEFT;
     bool elide_ = false;
+    bool elideMiddle_ = false;
     float textSize_ = 0.0f;
     int lines_ = 1;
     mutable HintMemo hint_;               // what sizeHint() was last time: setText asks for a layout only when it changes
@@ -256,6 +264,18 @@ public:
         return look_;
     }
 
+    /// @brief Draw the icon and the text faint, as of something that has nothing to say now: it still works.
+    void setQuiet(bool quiet)
+    {
+        if (quiet_ == quiet) return;
+        quiet_ = quiet;
+        markDirty();
+    }
+    bool isQuiet() const
+    {
+        return quiet_;
+    }
+
     /// @brief The size of the icon (0, the default: the text's height beside a label, the height of
     ///        the button without one).
     void setIconSize(float size);
@@ -290,6 +310,7 @@ private:
     Color bgColor_ = Color(0, 0, 0, 0);
     IconId iconId_ = IconId::None;
     Look look_ = Look::Normal;
+    bool quiet_ = false;
     float iconSize_ = 0.0f;
     float iconGap() const
     {

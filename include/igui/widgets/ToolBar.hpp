@@ -284,6 +284,7 @@ private:
         Signal<>::SlotId actionDestroyed = 0;
     };
 
+    bool takesRoom(size_t index) const;
     void syncAction(int id);
     static void disconnectAction(Item& item);
     Item* findItem(int id);

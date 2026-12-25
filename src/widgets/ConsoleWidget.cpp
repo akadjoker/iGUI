@@ -450,6 +450,19 @@ void ConsoleWidget::setShowDetails(bool v)
     markDirty();
 }
 
+void ConsoleWidget::setDetailsOnDemand(bool on)
+{
+    if (detailsOnDemand_ == on) return;
+    detailsOnDemand_ = on;
+    invalidateLayout();
+    markDirty();
+}
+
+bool ConsoleWidget::detailsShown() const
+{
+    return showDetails_ && (!detailsOnDemand_ || detailsSerial_ != kNoSerial);
+}
+
 void ConsoleWidget::setDetailsHeight(float h)
 {
     if (!(h >= 0.f) || (detailsSized_ && h == detailsH_)) return;
@@ -467,7 +480,7 @@ float ConsoleWidget::listSpace() const
 
 float ConsoleWidget::shownDetailsHeight() const
 {
-    if (!showDetails_) return 0.f;
+    if (!detailsShown()) return 0.f;
     const float room = listSpace() - kHandleH;
     if (room < 2.f * kMinPartH) return std::max(0.f, room * 0.5f);
     const float most = detailsSized_ ? room - kMinPartH : room * 0.4f;
@@ -476,14 +489,14 @@ float ConsoleWidget::shownDetailsHeight() const
 
 Rect ConsoleWidget::logRect(const Rect& abs) const
 {
-    const float taken = showDetails_ ? shownDetailsHeight() + kHandleH : 0.f;
+    const float taken = detailsShown() ? shownDetailsHeight() + kHandleH : 0.f;
     return { abs.x, abs.y + toolbarHeight(), abs.w, std::max(0.f, listSpace() - taken) };
 }
 
 ig::detail::SplitterHandle ConsoleWidget::handle(const Rect& abs) const
 {
     const Rect log = logRect(abs);
-    return { { abs.x, log.bottom(), abs.w, showDetails_ ? kHandleH : 0.f }, false };
+    return { { abs.x, log.bottom(), abs.w, detailsShown() ? kHandleH : 0.f }, false };
 }
 
 void ConsoleWidget::syncDetails()
@@ -492,6 +505,7 @@ void ConsoleWidget::syncDetails()
     const LogEntry* entry = selectedEntry();
     const size_t serial = entry ? selected_ : kNoSerial;
     if (serial == detailsSerial_) return;
+    if (detailsOnDemand_ && (serial == kNoSerial) != (detailsSerial_ == kNoSerial)) invalidateLayout();
     detailsSerial_ = serial;
     details_->setText(entry ? entry->message : String());
     details_->setCursorPos(0, 0);
@@ -500,7 +514,7 @@ void ConsoleWidget::syncDetails()
 
 void ConsoleWidget::hoverAt(float x, float y)
 {
-    const bool over = showDetails_ && handle(absoluteRect()).rect.contains(x, y);
+    const bool over = detailsShown() && handle(absoluteRect()).rect.contains(x, y);
     if (over != hoverHandle_) markDirty();
     hoverHandle_ = over;
     cursor_ = over || draggingHandle_ ? CursorType::SizeV : CursorType::Arrow;
@@ -528,7 +542,7 @@ void ConsoleWidget::paint(PaintContext& ctx)
 
     if (showToolbar_) paintToolbar(ctx, toolbar);
     paintLog(ctx, logRect(r));
-    if (showDetails_)
+    if (detailsShown())
     {
         paintHandle(ctx, r);
         details_->paint(ctx);
@@ -871,7 +885,7 @@ void ConsoleWidget::onMousePress(MouseEvent& e)
     Rect input = { r.x, r.bottom() - inputH, r.w, inputH };
     const Rect logArea = logRect(r);
 
-    if (e.button == 0 && showDetails_ && handle(r).rect.contains(e.x, e.y))
+    if (e.button == 0 && detailsShown() && handle(r).rect.contains(e.x, e.y))
     {
         draggingHandle_ = true;
         handleGesture_.begin({ e.x, e.y }, shownDetailsHeight(), ig::detail::SplitterPart::Handle, false, false);

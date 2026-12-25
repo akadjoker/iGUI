@@ -161,7 +161,7 @@ void Label::paint(PaintContext& ctx)
     const bool cut = elide_ && abs.w > 0 && !text_.empty() && textW > room;
     if (cut)
     {
-        cutText = ctx.fitText(text_, room);
+        cutText = elideMiddle_ ? ctx.fitTextMiddle(text_, room) : ctx.fitText(text_, room);
         textW = ctx.font.GetTextWidth(cutText.c_str());
     }
     const String& shown = cut ? cutText : text_;
@@ -454,11 +454,11 @@ void Button::paint(PaintContext& ctx)
                 bg = pressed_ ? Theme::shade(t.dialogBtnPrimary, 0, 0.25f)
                               : (hovered_ ? t.dialogBtnPrimaryHover : t.dialogBtnPrimary);
             else if (look_ == Look::Flat && isChecked())
-                bg = t.toolbarChecked;
+                bg = quiet_ && !hovered_ ? t.panelColor : t.toolbarChecked;
         }
         if (!isEnabledInTree()) bg = t.panelColor;
         const bool bare = look_ == Look::Flat && bgColor_.a == 0 &&
-                          (!isEnabledInTree() || (!pressed_ && !hovered_ && !isChecked()));
+                          (!isEnabledInTree() || (!pressed_ && !hovered_ && (!isChecked() || quiet_)));
         if (bare) bg.a = 0;
 
         const bool shaded = !bare && t.controlGradient > 0.0f && isEnabledInTree();
@@ -500,9 +500,10 @@ void Button::paint(PaintContext& ctx)
 
     if (overrideFont_) ctx.pushFont(overrideFont_);
     ctx.font.SetFontSize(t.fontSize);
-    Color face = isEnabledInTree() ? t.textColor : t.textDisabled;
+    const bool faint = !isEnabledInTree() || (quiet_ && !hovered_);
+    Color face = faint ? t.textDisabled : t.textColor;
     if (look_ == Look::Primary && isEnabledInTree()) face = Color(255, 255, 255, 255);
-    else if (look_ == Look::Flat && isEnabledInTree() && isChecked())
+    else if (look_ == Look::Flat && !faint && isChecked())
         face = t.isLight() ? t.textColor : Color(255, 255, 255, 255);
     ctx.font.SetColor(face);
     ctx.font.SetBatch(&ctx.text);
@@ -545,7 +546,7 @@ void Button::paint(PaintContext& ctx)
     {
         float iy = abs.y + (abs.h - iconSz) * 0.5f;
         Color tint = t.iconColor;
-        if (!isEnabledInTree()) tint.a = static_cast<unsigned char>(tint.a * 0.35f);
+        if (faint) tint.a = static_cast<unsigned char>(tint.a * 0.35f);
         ctx.drawIcon(iconId_, tx, iy, iconSz, tint);
         tx += iconW;
     }

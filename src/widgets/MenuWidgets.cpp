@@ -446,7 +446,10 @@ void Menu::paint(PaintContext& ctx)
             {
                 const float cx = abs.x + kIconW * 0.5f;
                 const float cy = y + itemH * 0.5f;
-                ctx.drawIcon(a->icon(), cx - kIconSize * 0.5f, cy - kIconSize * 0.5f, kIconSize, tc);
+                Color tint = tc;
+                if (!a->isEnabled() && ig::retained::imageIconColored(a->icon()))
+                    tint.a = static_cast<unsigned char>(255 * ig::retained::kDisabledIconAlpha);
+                ctx.drawIcon(a->icon(), cx - kIconSize * 0.5f, cy - kIconSize * 0.5f, kIconSize, tint);
                 // checked: a frame around the icon, where an item with no icon has the tick
                 if (a->isCheckable() && a->isChecked())
                 {

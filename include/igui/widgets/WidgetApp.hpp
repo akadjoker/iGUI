@@ -926,6 +926,12 @@ public:
     /// @brief Key presses that no widget consumed, or that came while nothing had
     ///        the focus: where an application puts its shortcuts (Ctrl+S, Delete...).
     Signal<KeyEvent&> unhandledKey;
+
+    /// @brief Whether a key that a focused FloatWindow did not consume goes on to the shortcuts and to
+    ///        unhandledKey: false keeps it from the window behind. Without a filter all go on.
+    ct::Function<bool(FloatWindow&, const KeyEvent&)> floatKeyFilter;
+    /// @brief addFloat puts a window that nobody placed in the centre.
+    bool centerFloats = false;
     Signal<const String&> shortcutConflict;
 
 private:
@@ -946,6 +952,7 @@ private:
     void dispatchMouseRelease(float x, float y, int btn);
     void dispatchMouseScroll(float x, float y, float sx, float sy);
     bool dispatchShortcut(const KeyEvent& e);
+    bool leavesWindow(const KeyEvent& e) const;
     void dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke);
     void dispatchTextInput(const ct::Vector<uint32_t>& chars);
 

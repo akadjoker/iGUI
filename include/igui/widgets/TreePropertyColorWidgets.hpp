@@ -449,6 +449,10 @@ public:
     /// @brief Add a clickable button property.
     int addButton(const String& name, ct::Function<void()> onClick = nullptr,
             const String& desc = "");
+    /// @brief The icon before the words of a button row.
+    void setButtonIcon(int row, IconId icon);
+    /// @brief A command of one row: an icon at its right end, or at the end of the title of a section.
+    void addRowAction(int row, IconId icon, const String& tooltip, ct::Function<void()> onClick);
     /// @brief Add a visual separator row.
     int addSeparator();
     /// @brief Add a min/max range slider property.
@@ -484,6 +488,8 @@ public:
     /// @brief Make a vector row hold whole numbers: its components are drawn without decimals and a drag or a typed
     ///        number is rounded to the nearest integer (a Vector2i).
     void setIntegerVector(int row, bool integer);
+    /// @brief What is drawn before the numbers of a vector row in place of X, Y, Z, W ("W" and "H" of a size).
+    void setVectorLabels(int row, const char* first, const char* second, const char* third = "Z", const char* fourth = "W");
     /// @brief Set the unit drawn after the number of a float or int row (addFloat and addInt take
     ///        it from the row name when that ends with the unit in brackets, "Length (m)").
     void setSuffix(int row, const String& suffix);
@@ -496,9 +502,57 @@ public:
 
     /// @brief Mark a row as changed from its default (a bar at the left edge, in the focus colour). Off by default.
     void setRowMarked(int row, bool marked);
+    /// @brief Put a dot at the left of a row whose value is not the one it starts with. With the pointer over the row it
+    ///        is the reset icon, and a click there emits resetRequested. It needs the room of setLabelInset.
+    void setRowChanged(int row, bool changed);
+    bool rowChanged(int row) const
+    {
+        return row >= 0 && row < (int) rows_.size() && rows_[row].changed;
+    }
+    void setResetIcon(IconId icon)
+    {
+        resetIcon_ = icon;
+        markDirty();
+    }
+    Signal<int> resetRequested;
+    /// @brief The icon before the title of a section.
+    void setSectionIcon(int row, IconId icon, const Color& tint);
+    /// @brief Open or close a section; sectionToggled is only for the ones a person opens or closes.
+    void setSectionOpen(int row, bool open);
+    Signal<int, bool> sectionToggled;
+    /// @brief How much of the width the names have (0.4), and where they start (8 pixels).
+    void setLabelRatio(float ratio)
+    {
+        labelRatio_ = ratio;
+        markDirty();
+    }
+    float labelRatio() const
+    {
+        return labelRatio_;
+    }
+    /// @brief Whether the line between the names and the values can be dragged; labelRatioChanged is for the ones a person moves.
+    void setLabelDraggable(bool on)
+    {
+        labelDraggable_ = on;
+    }
+    Signal<float> labelRatioChanged;
+    /// @brief The command of the row under the pointer; -1 for none.
+    int hoveredAction() const
+    {
+        return hoveredAction_;
+    }
+    void setLabelInset(float pixels)
+    {
+        labelInset_ = pixels;
+        markDirty();
+    }
     bool rowMarked(int row) const
     {
         return row >= 0 && row < (int) rows_.size() && rows_[row].marked;
+    }
+    int rowCount() const
+    {
+        return (int) rows_.size();
     }
     /// @brief The row under a window-space y; -1 outside the rows.
     int rowAt(float y) const;
@@ -537,6 +591,8 @@ public:
     struct PropSection
     {
         bool expanded = true;
+        IconId icon = IconId::None;
+        Color tint = { 255, 255, 255, 255 };
     };
     struct PropString
     {
@@ -579,6 +635,7 @@ public:
         int components = 2;
         float min = 0.f, max = 1.f;
         bool integer = false;
+        const char* labels[4] = { "X", "Y", "Z", "W" };
         ct::Function<void(float, float)> onChange2;
         ct::Function<void(float, float, float)> onChange3;
         ct::Function<void(float, float, float, float)> onChange4;
@@ -586,6 +643,7 @@ public:
     struct PropButton
     {
         ct::Function<void()> onClick;
+        IconId icon = IconId::None;
     };
     struct PropSeparator
     {
@@ -599,6 +657,12 @@ public:
     using PropData = std::variant<PropSection, PropString, PropFloat, PropInt, PropBool, PropColor,
             PropCombo, PropVec, PropButton, PropSeparator, PropRange>;
 
+    struct RowAction
+    {
+        IconId icon = IconId::None;
+        String tooltip;
+        ct::Function<void()> onClick;
+    };
     struct PropRow
     {
         PropType type;
@@ -607,6 +671,8 @@ public:
         PropData data;
         float dragStep = 0.0f; // value per pixel when dragged; 0 = the range over the field width
         bool marked = false;
+        bool changed = false;
+        ct::Vector<RowAction> actions;
     };
 
     // ── Typed accessors (convenience) ────────────────────────────────────
@@ -634,11 +700,20 @@ private:
     void startEdit(int row);
     void commitEdit();
     void cancelEdit();
+    void toggleSection(int row);
+    void paintNumber(PaintContext& ctx, const Rect& box, const PropVec& data, int component, float textY);
     void paintRow(PaintContext& ctx, const Rect& abs, int idx, float y);
     void paintDescPanel(PaintContext& ctx, const Rect& abs);
+    // The room of the icons at the right end of a row; which one is at x (-1 none); whether x is on the line of the names.
+    float actionsWidth(const PropRow& row) const;
+    int actionAt(int row, float x) const;
+    bool overLabelLine(int row, float x) const;
     float gridHeight() const;
     float maxScroll() const;
+protected:
     float visibleTotalHeight() const;
+
+private:
     float totalHeight() const;
     const ct::Vector<int>& visibleRows() const; // the cached list: a reference, valid until the rows change
     int hitRow(float localY) const;
@@ -651,6 +726,11 @@ private:
     float scrollOffset_ = 0.f;
     float rowHeight_ = 24.f;
     float labelRatio_ = 0.4f;
+    float labelInset_ = 8.f;
+    bool labelDraggable_ = false;
+    bool draggingLabel_ = false;
+    int hoveredAction_ = -1;
+    IconId resetIcon_ = IconId::None;
     float descHeight_ = 0.f;
 
     bool editing_ = false;

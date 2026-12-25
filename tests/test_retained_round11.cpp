@@ -57,6 +57,71 @@ bool refuses(const char* text)
     return !nt::parseDecimal(text, strlen(text), v) && v == -12345.0;
 }
 
+bool sums(const char* text, double expected)
+{
+    double v = -12345.0;
+    return nt::parseExpression(text, v) && near(v, expected);
+}
+
+bool noSum(const char* text)
+{
+    double v = -12345.0;
+    return !nt::parseExpression(text, v) && v == -12345.0;
+}
+
+void testSums()
+{
+    check(sums("1,5", 1.5) && sums(" -2 ", -2), "a number is a sum");
+    check(sums("1+2*3", 7) && sums("(1+2)*3", 9), "* before +, and brackets");
+    check(sums("10-2-3", 5) && sums("12/2/3", 2), "from the left");
+    check(sums("1024/3", 1024.0 / 3.0) && sums("0,5*4", 2), "a division, a comma");
+    check(sums("-(2+3)", -5) && sums("2*-3", -6) && sums("2e3+1", 2001), "signs and exponents");
+    check(noSum("1+") && noSum("(1") && noSum("1)") && noSum("*2") && noSum("2 3"), "a part is missing");
+    check(noSum("1/0") && noSum("a+1") && noSum("") && noSum("1.2.3+1"), "not a number");
+}
+
+// The icons at the right end of a row and of a title, and the line of the names that a person drags.
+void testRowActions()
+{
+    Harness h;
+    auto* grid = h.root()->createChild<PropertyGrid>();
+    grid->setRect({ 10, 10, 300, 200 });
+    int added = 0, removed = 0, moved = 0;
+    const int title = grid->addSection("Layers");
+    grid->addRowAction(title, IconId::Eye, "Add", [&added] { ++added; });
+    const int row = grid->addBool("Row", false, nullptr);
+    grid->addRowAction(row, IconId::Eye, "Up", nullptr);
+    // The command takes the grid out of the tree.
+    grid->addRowAction(row, IconId::EyeOff, "Remove", [&removed, grid] { ++removed; grid->parent()->removeChild(grid); });
+    grid->labelRatioChanged.connect([&moved](float) { ++moved; });
+    h.relayout();
+    h.frames(2);
+    h.click(296.0f, 22.0f);
+    h.frames(1);
+    Rect area;
+    check(added == 1 && grid->rowRect(row, area), "the icon of a title does its command and does not fold it");
+    const float line = 10.0f + 300.0f * 0.4f;
+    h.moveTo(line, 46.0f);
+    h.down();
+    h.moveTo(line + 60.0f, 46.0f);
+    h.up();
+    check(moved == 0 && grid->labelRatio() == 0.4f, "the line of the names stays where it is when nobody allows it");
+    grid->setLabelDraggable(true);
+    h.moveTo(line, 46.0f);
+    h.down();
+    h.moveTo(line + 60.0f, 46.0f);
+    h.moveTo(line + 900.0f, 46.0f);
+    h.moveTo(line + 30.0f, 46.0f);
+    h.up();
+    h.moveTo(line + 90.0f, 46.0f);
+    check(moved == 3 && grid->labelRatio() > 0.49f && grid->labelRatio() < 0.51f, "it follows the pointer until the button goes up");
+    h.moveTo(296.0f, 46.0f);
+    check(grid->hoveredAction() == 1 && grid->tooltip() == "Remove", "the icon under the pointer says what it does");
+    h.click(296.0f, 46.0f);
+    h.frames(1);
+    check(removed == 1, "a command may take the grid away");
+}
+
 void testParseRule()
 {
     check(parses("12", 12), "12");
@@ -502,6 +567,8 @@ void testScrollToLineWithFolds()
 
 int main()
 {
+    testSums();
+    testRowActions();
     testParseRule();
     testClamp();
     testFixedAgainstSnprintf();

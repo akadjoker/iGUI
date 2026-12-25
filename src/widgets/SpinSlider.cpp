@@ -550,7 +550,7 @@ void SpinSlider::evaluateInputText()
     // that is not a number (or that could be read two ways) leaves the value as it was. A number outside [min, max] is brought to the
     // limit by setValue (it is never wrapped and never refused), and the field shows the limit.
     double v = 0.0;
-    if (!numtext::parseDecimal(text, v)) return;
+    if (!numtext::parseExpression(text, v)) return;
     setValue(v);
 }
 

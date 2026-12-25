@@ -153,6 +153,8 @@ public:
     {
         return showDetails_;
     }
+    /// @brief Give the details room only while a message is selected (default false).
+    void setDetailsOnDemand(bool on);
     /// @brief The height the details ask for; the list and the details each keep a minimum when there is room.
     ///        Until it is set, or the handle dragged, they take no more than two fifths.
     void setDetailsHeight(float h);
@@ -300,6 +302,8 @@ private:
     static constexpr float kHandleH = 5.f;
     static constexpr float kMinPartH = 36.f;
     bool showDetails_ = false;
+    bool detailsOnDemand_ = false;
+    bool detailsShown() const;
     float detailsH_ = 96.f;
     bool detailsSized_ = false;
     TextEdit* details_ = nullptr;

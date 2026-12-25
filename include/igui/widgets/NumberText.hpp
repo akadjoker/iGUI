@@ -23,6 +23,10 @@ inline bool parseDecimal(const String& text, double& out)
     return parseDecimal(text.c_str(), text.size(), out);
 }
 
+/// parseDecimal, or a sum of such numbers: + - * / and brackets, as people do them ("3*(2+0.5)", "1024/3"). False as parseDecimal, and for what
+/// does not end (a sum with a part missing) or is not a number (a division by zero).
+bool parseExpression(const String& text, double& out);
+
 /// parseDecimal, then the value brought into [lo, hi]: a typed number outside the field's range becomes its limit, never anything else (it
 /// does not wrap and is not refused). `clamped` (may be null) says that it happened, for a field that shows it. False: not a number.
 bool parseClamped(const String& text, double lo, double hi, double& out, bool* clamped = nullptr);

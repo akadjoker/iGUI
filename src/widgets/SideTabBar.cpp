@@ -517,7 +517,8 @@ void SideTabBar::paint(PaintContext& ctx)
         if (p.icon != IconId::None)
         {
             // coloured icons: their own colours, fainter when the button is idle or disabled
-            const Color tint = coloredIcons_ ? Color(255, 255, 255, !p.enabled ? 80 : (active || hovered) ? 255 : 200) : fg;
+            const bool colored = coloredIcons_ || ig::retained::imageIconColored(p.icon);
+            const Color tint = colored ? Color(255, 255, 255, !p.enabled ? 80 : (active || hovered) ? 255 : 200) : fg;
             ctx.drawIcon(p.icon, br.x + (br.w - iconSize_) * 0.5f, top, iconSize_, tint);
         }
         else if (!p.label.empty())

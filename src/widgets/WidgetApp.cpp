@@ -1153,8 +1153,18 @@ void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
         we.consumed = true;
         return;
     }
-    if (ke.down && !we.consumed && deletions_ == deletionsBefore && !dispatchShortcut(we))
+    if (ke.down && !we.consumed && deletions_ == deletionsBefore && leavesWindow(we) && !dispatchShortcut(we))
         unhandledKey.emit(we);
+}
+
+bool WidgetApp::leavesWindow(const KeyEvent& e) const
+{
+    for (Widget* w = s_.focused_; w; w = w->parent())
+    {
+        if (widget_cast<Dialog>(w)) return false;
+        if (auto* window = widget_cast<FloatWindow>(w)) return !floatKeyFilter || floatKeyFilter(*window, e);
+    }
+    return true;
 }
 
 void WidgetApp::bubbleKey(KeyEvent& e, void (Widget::*handler)(KeyEvent&))
@@ -1541,6 +1551,11 @@ void WidgetApp::notifyWidgetRemoved(Widget* w)
 void WidgetApp::addFloatImpl(FloatWindow* fw)
 {
     if (!fw) return;
+    // Its constructor may have put it somewhere, and the state file may have its place.
+    const float x = fw->floatX(), y = fw->floatY();
+    if (centerFloats && x == FloatWindow::kUnplaced && y == FloatWindow::kUnplaced && s_.width_ > 0 && s_.height_ > 0)
+        fw->setFloatPos(std::max(0.0f, (static_cast<float>(s_.width_) - fw->floatW()) * 0.5f),
+                std::max(0.0f, (static_cast<float>(s_.height_) - fw->floatH()) * 0.5f));
     applyWindowState(fw);
     s_.floats_.push_back(fw);
     fw->layout();
