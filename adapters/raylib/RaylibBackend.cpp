@@ -439,36 +439,66 @@ bool Backend::setClipboardText(StringView text)
     return true;
 }
 
-bool Backend::ensureFontTexture()
+bool Backend::sendPixels(::Texture2D& texture, const TextureUpdate& part)
 {
-    if (fontTexture_.id != 0u) return true;
-    if (!::IsWindowReady() || !fontAtlas_.valid()) return false;
-
-    const Span<const uint8_t> alpha = fontAtlas_.pixels();
-    fontPixels_.resize(alpha.size() * 4u);
-    for (Span<const uint8_t>::size_type i = 0u; i < alpha.size(); ++i)
+    if (!part.whole)
     {
-        const Span<const uint8_t>::size_type pixel = i * 4u;
-        fontPixels_[pixel] = 255u;
-        fontPixels_[pixel + 1u] = 255u;
-        fontPixels_[pixel + 2u] = 255u;
-        fontPixels_[pixel + 3u] = alpha[i];
+        const ::Rectangle area = { static_cast<float>(part.x), static_cast<float>(part.y),
+            static_cast<float>(part.width), static_cast<float>(part.height) };
+        ::UpdateTextureRec(texture, area, fontPixels_.data());
+        return true;
     }
-
     ::Image image = {};
     image.data = fontPixels_.data();
-    image.width = static_cast<int>(fontAtlas_.width());
-    image.height = static_cast<int>(fontAtlas_.height());
+    image.width = static_cast<int>(part.width);
+    image.height = static_cast<int>(part.height);
     image.mipmaps = 1;
     image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-    fontTexture_ = ::LoadTextureFromImage(image);
-    if (fontTexture_.id == 0u) return false;
+    const ::Texture2D made = ::LoadTextureFromImage(image);
+    if (made.id == 0u) return false;
     // A font atlas contains alpha coverage, not pixel art. Bilinear sampling
     // keeps the high-resolution glyphs smooth when their logical size differs
     // from the baked size.
-    ::SetTextureFilter(fontTexture_, TEXTURE_FILTER_BILINEAR);
-    fontAtlas_.setTexture(textureId(fontTexture_));
+    ::SetTextureFilter(made, TEXTURE_FILTER_BILINEAR);
+    if (texture.id != 0u) ::UnloadTexture(texture);
+    texture = made;
     return true;
+}
+
+bool Backend::ensureFontTexture()
+{
+    if (fontTexture_.id != 0u && fontAtlas_.pendingUpdate().empty()) return true;
+    if (!::IsWindowReady() || !fontAtlas_.valid()) return false;
+    const TextureUpdate part = fontAtlas_.pixelsToSend(fontPixels_, fontTexture_.id == 0u);
+    const TextureId old = fontAtlas_.texture();
+    if (!sendPixels(fontTexture_, part)) return false;
+    fontAtlas_.setUploaded();
+    fontAtlas_.setTexture(textureId(fontTexture_));
+    // A larger texture is another one, and the frame was built with the name of the old.
+    if (part.whole) replacedFont_ = old;
+    return true;
+}
+
+bool Backend::syncTexture(DynamicTexture& image)
+{
+    if (!::IsWindowReady() || image.width() == 0 || image.height() == 0) return false;
+    if (image.pendingUpdate().empty()) return true;
+    ::Texture2D texture = {};
+    texture.id = static_cast<unsigned int>(image.texture().value);
+    texture.width = image.width();
+    texture.height = image.height();
+    texture.mipmaps = 1;
+    texture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    if (!sendPixels(texture, image.pixelsToSend(fontPixels_, texture.id == 0u))) return false;
+    image.setUploaded(textureId(texture));
+    return true;
+}
+
+void Backend::releaseTexture(DynamicTexture& image)
+{
+    if (image.texture().value != 0u && ::IsWindowReady())
+        ::rlUnloadTexture(static_cast<unsigned int>(image.texture().value));
+    image.setUploaded(TextureId());
 }
 
 bool Backend::renderGeometry(const DrawData& data, const GeometryCommand& command)
@@ -487,7 +517,9 @@ bool Backend::renderGeometry(const DrawData& data, const GeometryCommand& comman
     // changes. Select the image after it so glyph quads sample their atlas
     // instead of Raylib's solid-white default texture.
     ::rlBegin(RL_TRIANGLES);
-    ::rlSetTexture(static_cast<unsigned int>(command.texture.value));
+    const bool replaced = command.texture.value != 0u && command.texture == replacedFont_;
+    ::rlSetTexture(replaced ? fontTexture_.id
+                            : static_cast<unsigned int>(command.texture.value));
     // Emit triangles with inverted winding so they are front-facing under
     // Raylib's default backface culling (GL_CULL_FACE is enabled by rlgl).
     for (uint32_t tri = 0u; tri + 2u < command.indexCount; tri += 3u)
@@ -530,14 +562,14 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
         }
         const FontGlyph* glyph = fontAtlas_.glyph(command.font, codepoint);
         if (!glyph) continue;
+        if (!ensureFontTexture()) return false; // it may have been baked just now
         if (glyph->width != 0u && glyph->height != 0u)
         {
             const ::Rectangle source = { static_cast<float>(glyph->x), static_cast<float>(glyph->y),
                 static_cast<float>(glyph->width), static_cast<float>(glyph->height) };
             const ::Rectangle destination = { floorf(penX + glyph->offsetX * scale + 0.5f),
                 floorf(penY + glyph->offsetY * scale + 0.5f),
-                static_cast<float>(glyph->width) * scale,
-                static_cast<float>(glyph->height) * scale };
+                glyph->boxWidth * scale, glyph->boxHeight * scale };
             ::DrawTexturePro(fontTexture_, source, destination, ::Vector2{ 0.0f, 0.0f }, 0.0f,
                     nativeColor(command.color));
         }
@@ -578,6 +610,7 @@ void Backend::setPointerCursor(PointerCursor cursor)
 bool Backend::render(const DrawData& data)
 {
     if (!::IsWindowReady()) return false;
+    if (fontTexture_.id != 0u && !ensureFontTexture()) return false;
 
     // Raw rlBegin/rlEnd immediate mode bypasses Raylib's 2D state management.
     // rlEnd() bumps the depth per draw, so with the depth test enabled later
@@ -608,6 +641,7 @@ bool Backend::render(const DrawData& data)
         ::EndScissorMode();
         if (!rendered) return false;
     }
+    replacedFont_ = TextureId();
     return true;
 }
 

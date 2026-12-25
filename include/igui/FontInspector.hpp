@@ -23,6 +23,12 @@ struct FontInspector
     /// @brief Submits the inspector at the layout cursor. Without a texture (see
     ///        FontAtlas::setTexture) only the numbers show.
     void draw(Context& ui, const FontAtlas& atlas);
+    /// @brief The same under a row that changes the atlas: glyphs on demand, raster density,
+    ///        Grow and Compact. For a backend that updates the texture.
+    void drawEditable(Context& ui, FontAtlas& atlas);
+
+private:
+    float density_ = 0.0f;
 };
 
 } // namespace ig

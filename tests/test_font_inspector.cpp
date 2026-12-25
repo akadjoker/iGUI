@@ -96,6 +96,43 @@ void testInspector(ig::FontAtlas& atlas)
     check(inspector.face == 0, "an empty atlas is harmless");
 }
 
+void testEditable()
+{
+    ig::FontAtlas atlas;
+    atlas.setTexture(ig::TextureId(5u));
+    ig::TestBackend backend;
+    ig::Context context(backend, &atlas);
+    ig::Harness harness(context);
+    ig::FontInspector inspector;
+    const auto page = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", ig::Rect(0.0f, 0.0f, 700.0f, 780.0f))) return;
+        inspector.drawEditable(c, atlas);
+        c.endWindow();
+    };
+    harness.frame(page);
+    harness.frame(page);
+    const uint32_t height = atlas.height();
+    // A click on everything in the first rows: the switch, the buttons, the slider.
+    bool changed[3] = { false, false, false };
+    for (float y = 40.0f; y < 130.0f; y += 8.0f)
+        for (float x = 20.0f; x < 420.0f; x += 40.0f)
+        {
+            harness.click(x, y, page);
+            harness.frame(page);
+            changed[0] = changed[0] || atlas.dynamic();
+            changed[1] = changed[1] || atlas.height() > height;
+            changed[2] = changed[2] || atlas.rasterDensity() != 1.0f;
+        }
+    check(changed[0], "glyphs on demand from the window");
+    check(changed[1], "a taller atlas from the window");
+    check(changed[2], "the density from the window");
+    atlas.requestRasterDensity(NAN);
+    atlas.requestDynamic(false);
+    harness.frame(page);
+    check(atlas.rasterDensity() == 1.0f && !atlas.dynamic(), "and back when asked");
+}
+
 } // namespace
 
 int main()
@@ -104,6 +141,7 @@ int main()
     if (!atlas.valid()) return 1;
     testGlyphs(atlas);
     testInspector(atlas);
+    testEditable();
     if (gFailures == 0) printf("all font inspector checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }

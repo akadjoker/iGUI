@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DrawData.hpp"
+#include "DynamicTexture.hpp"
 
 namespace ig
 {
@@ -65,6 +66,12 @@ public:
     /// @brief BackendFlags of what it really does; none unless the backend says so.
     virtual unsigned capabilities() const { return BackendFlags::None; }
 
+    /// @brief Makes or brings up to date the texture of an image the application changes.
+    ///        Call it before the frame that draws it. False when the backend cannot.
+    virtual bool syncTexture(DynamicTexture&) { return false; }
+    /// @brief Gives the texture back; the image can be synchronised again later.
+    virtual void releaseTexture(DynamicTexture&) {}
+
     // Platform clipboard hooks. Backends that cannot access a native clipboard
     // can keep the defaults; text input will simply ignore those requests.
     virtual String clipboardText()
@@ -84,6 +91,10 @@ public:
     virtual ~TextProvider()
     {
     }
+
+    /// @brief Called when a frame begins, before any text of it: the moment to change what
+    ///        the texture coordinates of the last frame point at.
+    virtual void newFrame() {}
 
     virtual TextMetrics measureText(FontId font, StringView text, float logicalSize) const = 0;
     virtual bool appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,

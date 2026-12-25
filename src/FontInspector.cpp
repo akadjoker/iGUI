@@ -151,8 +151,8 @@ void FontInspector::draw(Context& ui, const FontAtlas& atlas)
                     withAlpha(ui.theme().focusColor, 120u));
             glyphImage(ui, atlas, *chosen,
                     Rect(at.x + chosen->offsetX * scale, baseline + chosen->offsetY * scale,
-                            static_cast<float>(chosen->width) * scale,
-                            static_cast<float>(chosen->height) * scale));
+                            chosen->boxWidth * scale,
+                            chosen->boxHeight * scale));
             ui.setCursor(at);
             ui.dummy(wide > 1.0f ? wide : 1.0f, 100.0f);
         }
@@ -194,8 +194,8 @@ void FontInspector::draw(Context& ui, const FontAtlas& atlas)
                     glyphImage(ui, atlas, glyph,
                             Rect(cell.x + 3.0f + glyph.offsetX * scale,
                                     cell.y + 2.0f + (atlas.ascent(font) + glyph.offsetY) * scale,
-                                    static_cast<float>(glyph.width) * scale,
-                                    static_cast<float>(glyph.height) * scale));
+                                    glyph.boxWidth * scale,
+                                    glyph.boxHeight * scale));
                     ui.popId();
                 }
             }
@@ -203,6 +203,35 @@ void FontInspector::draw(Context& ui, const FontAtlas& atlas)
         }
     }
     ui.popId();
+}
+
+void FontInspector::drawEditable(Context& ui, FontAtlas& atlas)
+{
+    ui.pushId("font atlas");
+    ui.label("Loader: stb_truetype");
+    bool dynamic = atlas.dynamic();
+    if (ui.checkbox("Glyphs on demand", dynamic)) atlas.requestDynamic(dynamic);
+    ui.sameLine();
+    if (ui.button("Grow")) atlas.requestGrow();
+    ui.sameLine();
+    if (ui.button("Compact")) atlas.requestCompact();
+    float density = atlas.rasterDensity();
+    // Applied when the slider is let go: each value bakes every glyph again.
+    if (density_ > 0.0f) density = density_;
+    if (ui.sliderFloat("Raster density", density, 0.25f, 4.0f)) density_ = density;
+    if (density_ > 0.0f && !ui.isItemActive())
+    {
+        atlas.requestRasterDensity(density_);
+        density_ = 0.0f;
+    }
+    if (atlas.droppedGlyphs() != 0u)
+    {
+        char line[64];
+        snprintf(line, sizeof(line), "%u glyphs did not fit", atlas.droppedGlyphs());
+        ui.textDisabled(line);
+    }
+    ui.popId();
+    draw(ui, atlas);
 }
 
 } // namespace ig

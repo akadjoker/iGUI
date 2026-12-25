@@ -443,34 +443,61 @@ bool Backend::setClipboardText(StringView text)
     return ::SDL_SetClipboardText(copy.c_str()) == 0;
 }
 
+bool Backend::sendPixels(SDL_Texture*& texture, const TextureUpdate& part)
+{
+    SDL_Texture* target = texture;
+    if (part.whole)
+    {
+        target = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                static_cast<int>(part.width), static_cast<int>(part.height));
+        if (!target) return false;
+    }
+    SDL_Rect area = { static_cast<int>(part.x), static_cast<int>(part.y),
+        static_cast<int>(part.width), static_cast<int>(part.height) };
+    bool sent = SDL_UpdateTexture(target, &area, fontPixels_.data(), area.w * 4) == 0;
+    if (part.whole)
+    {
+        sent = sent && SDL_SetTextureBlendMode(target, SDL_BLENDMODE_BLEND) == 0 &&
+               SDL_SetTextureScaleMode(target, SDL_ScaleModeLinear) == 0;
+        // The old one goes only when the new one is good.
+        SDL_Texture* gone = sent ? texture : target;
+        if (sent) texture = target;
+        if (gone) SDL_DestroyTexture(gone);
+    }
+    return sent;
+}
+
 bool Backend::ensureFontTexture()
 {
-    if (fontTexture_) return true;
+    if (fontTexture_ && fontAtlas_.pendingUpdate().empty()) return true;
     if (!renderer_ || !fontAtlas_.valid()) return false;
-    const Span<const uint8_t> alpha = fontAtlas_.pixels();
-    fontPixels_.resize(alpha.size() * 4u);
-    for (Span<const uint8_t>::size_type i = 0; i < alpha.size(); ++i)
-    {
-        const Span<const uint8_t>::size_type pixel = i * 4u;
-        fontPixels_[pixel + 0u] = 255u;
-        fontPixels_[pixel + 1u] = 255u;
-        fontPixels_[pixel + 2u] = 255u;
-        fontPixels_[pixel + 3u] = alpha[i];
-    }
-    fontTexture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
-            static_cast<int>(fontAtlas_.width()), static_cast<int>(fontAtlas_.height()));
-    if (!fontTexture_) return false;
-    if (SDL_UpdateTexture(fontTexture_, nullptr, fontPixels_.data(),
-                static_cast<int>(fontAtlas_.width() * 4u)) != 0 ||
-            SDL_SetTextureBlendMode(fontTexture_, SDL_BLENDMODE_BLEND) != 0 ||
-            SDL_SetTextureScaleMode(fontTexture_, SDL_ScaleModeLinear) != 0)
-    {
-        SDL_DestroyTexture(fontTexture_);
-        fontTexture_ = nullptr;
-        return false;
-    }
+    const TextureUpdate part = fontAtlas_.pixelsToSend(fontPixels_, !fontTexture_);
+    const TextureId old = fontAtlas_.texture();
+    if (!sendPixels(fontTexture_, part)) return false;
+    fontAtlas_.setUploaded();
     fontAtlas_.setTexture(textureId(fontTexture_));
+    // A larger texture is another one, and the frame was built with the name of the old.
+    if (part.whole) replacedFont_ = old;
     return true;
+}
+
+bool Backend::syncTexture(DynamicTexture& image)
+{
+    if (!renderer_ || image.width() == 0 || image.height() == 0) return false;
+    if (image.pendingUpdate().empty()) return true;
+    SDL_Texture* texture =
+            reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(image.texture().value));
+    if (!sendPixels(texture, image.pixelsToSend(fontPixels_, !texture))) return false;
+    image.setUploaded(textureId(texture));
+    return true;
+}
+
+void Backend::releaseTexture(DynamicTexture& image)
+{
+    if (image.texture().value != 0u)
+        SDL_DestroyTexture(
+                reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(image.texture().value)));
+    image.setUploaded(TextureId());
 }
 
 bool Backend::setClip(const Rect& clip)
@@ -504,8 +531,9 @@ bool Backend::renderGeometry(const DrawData& data, const GeometryCommand& comman
     }
 
     SDL_Texture* texture =
-            command.texture.value == 0u
-                    ? nullptr
+            command.texture.value == 0u ? nullptr
+            : command.texture.value == replacedFont_.value
+                    ? fontTexture_
                     : reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(command.texture.value));
     // Untextured geometry (including modal scrims) also needs alpha blending.
     if (!texture && SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND) != 0) return false;
@@ -542,6 +570,7 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
         }
         const FontGlyph* glyphInfo = fontAtlas_.glyph(command.font, codepoint);
         if (!glyphInfo) continue;
+        if (!ensureFontTexture()) return false; // it may have been baked just now
         if (glyphInfo->width != 0u && glyphInfo->height != 0u)
         {
             SDL_Rect source = { static_cast<int>(glyphInfo->x), static_cast<int>(glyphInfo->y),
@@ -554,8 +583,8 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
                 destination.x = std::floor(destination.x + 0.5f);
                 destination.y = std::floor(destination.y + 0.5f);
             }
-            destination.w = static_cast<float>(glyphInfo->width) * scale;
-            destination.h = static_cast<float>(glyphInfo->height) * scale;
+            destination.w = glyphInfo->boxWidth * scale;
+            destination.h = glyphInfo->boxHeight * scale;
             if (SDL_RenderCopyF(renderer_, fontTexture_, &source, &destination) != 0) return false;
         }
         penX += glyphInfo->advance * scale;
@@ -594,6 +623,7 @@ void Backend::setPointerCursor(PointerCursor cursor)
 bool Backend::render(const DrawData& data)
 {
     if (!renderer_) return false;
+    if (fontTexture_ && !ensureFontTexture()) return false;
 
     // Convert the shared vertex buffer once. Geometry commands only select
     // their index ranges below; reconverting it per command is quadratic for
@@ -626,6 +656,7 @@ bool Backend::render(const DrawData& data)
         if (!rendered) return false;
     }
     SDL_RenderSetClipRect(renderer_, nullptr);
+    replacedFont_ = TextureId();
     return true;
 }
 

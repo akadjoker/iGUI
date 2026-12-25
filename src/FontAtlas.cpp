@@ -65,6 +65,8 @@ DrawVertex* writeTrimmed(DrawVertex* out, const Rect& clip, float x0, float y0, 
 
 static const uint32_t ReplacementCodepoint = 63u;
 static const uint16_t NoGlyph = 0xFFFFu;
+// Not asked for yet, in a dynamic atlas.
+static const uint16_t UnknownGlyph = 0xFFFEu;
 static const uint32_t FirstArrowCodepoint = 0x2190u;
 static const uint32_t LastArrowCodepoint = 0x2193u;
 
@@ -80,6 +82,15 @@ bool rangeContains(Span<const FontRange> ranges, uint32_t codepoint)
     for (Span<const FontRange>::size_type i = 0u; i < ranges.size(); ++i)
         if (codepoint >= ranges[i].first && codepoint <= ranges[i].last) return true;
     return false;
+}
+
+void applyMerge(FontGlyph& glyph, const FontMerge& merge)
+{
+    glyph.offsetX += merge.offset.x;
+    glyph.offsetY += merge.offset.y;
+    if (glyph.advance >= merge.minimumAdvance) return;
+    glyph.offsetX += (merge.minimumAdvance - glyph.advance) * 0.5f;
+    glyph.advance = merge.minimumAdvance;
 }
 } // namespace
 
@@ -242,7 +253,8 @@ FontAtlas::FontAtlas(Span<const uint8_t> fontData, Span<const FontRange> request
           width_(atlasWidth),
           height_(atlasHeight),
           texture_(),
-          valid_(false)
+          valid_(false),
+          requestedHeight_(atlasHeight)
 {
     loadFont(fontData, requestedBakedSize, requestedRanges);
 }
@@ -257,8 +269,10 @@ FontId FontAtlas::loadFont(Span<const uint8_t> fontData, float bakedSize,
             resolvedSize <= 0.0f)
         return FontId(0u);
     Face face;
-    face.data.assign(fontData.begin(), fontData.end());
-    face.ranges.assign(requestedRanges.begin(), requestedRanges.end());
+    Source source;
+    source.data.assign(fontData.begin(), fontData.end());
+    source.ranges.assign(requestedRanges.begin(), requestedRanges.end());
+    face.sources.push_back(source);
     face.bakedSize = resolvedSize;
     faces_.push_back(face);
     // O empacotador do stb não guarda estado entre chamadas, por isso uma face nova
@@ -310,11 +324,8 @@ float FontAtlas::ascent(FontId font) const
     return index == 0xFFFFFFFFu ? 0.0f : faces_[index].ascent;
 }
 
-void FontAtlas::rebuild()
+void FontAtlas::buildOnce()
 {
-    if (width_ == 0u || height_ == 0u || faces_.empty()) return;
-    // Two rows minimum: the first is reserved as opaque white (see below).
-    if (width_ < 2u || height_ < 2u) return;
     pixels_.resize(static_cast<ct::Vector<uint8_t>::size_type>(width_) * height_, 0u);
     // The first row is opaque white. Solid UI geometry is drawn sampling that
     // texel with this atlas as its texture, so shapes and glyphs share one
@@ -322,6 +333,9 @@ void FontAtlas::rebuild()
     // DrawList::setSolidStyle). The packer is then handed the bitmap one row in,
     // which is why every stored glyph row is offset by one.
     for (uint32_t x = 0u; x < width_; ++x) pixels_[x] = 255u;
+    dropped_ = 0u;
+    wantsRoom_ = false;
+    shelves_.clear();
 
     stbtt_pack_context pack;
     if (!stbtt_PackBegin(&pack, pixels_.data() + width_, static_cast<int>(width_),
@@ -334,6 +348,162 @@ void FontAtlas::rebuild()
         any = packFace(faces_[faceIndex], pack) || any;
     stbtt_PackEnd(&pack);
     valid_ = any;
+    // The glyphs baked later go below all of these.
+    top_ = 1u;
+    for (const Face& face: faces_)
+        for (const FontGlyph& glyph: face.glyphs)
+            if (static_cast<uint32_t>(glyph.y) + glyph.height > top_)
+                top_ = static_cast<uint32_t>(glyph.y) + glyph.height;
+    update_ = TextureUpdate();
+    update_.whole = true;
+}
+
+void FontAtlas::rebuild()
+{
+    if (width_ == 0u || height_ == 0u || faces_.empty()) return;
+    // Two rows minimum: the first is reserved as opaque white (see below).
+    if (width_ < 2u || height_ < 2u) return;
+    // requestCompact() may have left less than what was asked for.
+    if (height_ < requestedHeight_) height_ = requestedHeight_;
+    buildOnce();
+    while (dropped_ != 0u && (density_ != 1.0f || dynamic_) && height_ < maximumHeight_)
+    {
+        height_ = height_ > maximumHeight_ / 2u ? maximumHeight_ : height_ * 2u;
+        buildOnce();
+    }
+}
+
+bool FontAtlas::packSource(Face& face, size_t sourceIndex, stbtt_pack_context& pack)
+{
+    const Source& source = face.sources[sourceIndex];
+    // Os ranges desta face (os do atlas se ela não tiver nenhuns).
+    const Span<const FontRange> requestedRanges =
+            source.ranges.empty() && sourceIndex == 0u
+                    ? ranges_
+                    : Span<const FontRange>(source.ranges.data(), source.ranges.size());
+    const float size = source.merge.size > 0.0f ? source.merge.size : face.bakedSize;
+    if (source.data.empty() || requestedRanges.empty() || face.bakedSize <= 0.0f) return false;
+    stbtt_fontinfo info;
+    if (!stbtt_InitFont(&info, source.data.data(), 0)) return false;
+
+    uint32_t glyphCount = 0u;
+    ct::Vector<FontRange> accepted;
+    // A font that joins a face brings only what the face does not have, one by one.
+    ct::Vector<int> joining;
+    if (sourceIndex == 0u)
+    {
+        accepted.reserve(requestedRanges.size());
+        for (const FontRange& range: requestedRanges)
+        {
+            if (range.last < range.first) continue;
+            const uint32_t count = range.last - range.first + 1u;
+            if (count > 0x7FFFFFFFu - glyphCount) return false;
+            glyphCount += count;
+            accepted.push_back(range);
+        }
+    }
+    else
+    {
+        ct::Vector<uint8_t> taken;
+        uint32_t lowest = 0xFFFFFFFFu;
+        uint32_t highest = 0u;
+        for (const FontRange& range: requestedRanges)
+        {
+            if (range.last < range.first || range.first > 0x10FFFFu) continue;
+            if (range.first < lowest) lowest = range.first;
+            const uint32_t last = range.last > 0x10FFFFu ? 0x10FFFFu : range.last;
+            if (last > highest) highest = last;
+        }
+        if (lowest > highest) return false;
+        taken.assign(highest - lowest + 1u, 0u);
+        for (const FontGlyph& glyph: face.glyphs)
+            if (glyph.codepoint >= lowest && glyph.codepoint <= highest)
+                taken[glyph.codepoint - lowest] = 1u;
+        for (const FontRange& range: requestedRanges)
+            for (uint32_t code = range.first; code <= range.last && code <= highest; ++code)
+            {
+                if (taken[code - lowest]) continue;
+                taken[code - lowest] = 1u;
+                if (stbtt_FindGlyphIndex(&info, static_cast<int>(code)))
+                    joining.push_back(static_cast<int>(code));
+            }
+        glyphCount = static_cast<uint32_t>(joining.size());
+        accepted.push_back(FontRange(0u, glyphCount - 1u));
+    }
+    if (glyphCount == 0u) return false;
+
+    ct::Vector<stbtt_packedchar> packed(glyphCount);
+    ct::Vector<stbtt_pack_range> ranges(accepted.size());
+    uint32_t packedOffset = 0u;
+    for (size_t i = 0u; i < accepted.size(); ++i)
+    {
+        const uint32_t count = accepted[i].last - accepted[i].first + 1u;
+        ranges[i].font_size = size * density_;
+        ranges[i].first_unicode_codepoint_in_range = static_cast<int>(accepted[i].first);
+        ranges[i].array_of_unicode_codepoints = joining.empty() ? nullptr : joining.data();
+        ranges[i].num_chars = static_cast<int>(count);
+        ranges[i].chardata_for_range = packed.data() + packedOffset;
+        packedOffset += count;
+    }
+    // O retorno também é zero quando um range contém um codepoint ausente.
+    // Os restantes glifos continuam corretamente empacotados.
+    stbtt_PackFontRanges(&pack, source.data.data(), 0, ranges.data(),
+            static_cast<int>(ranges.size()));
+    if (sourceIndex == 0u)
+    {
+        int ascent = 0;
+        int descent = 0;
+        int lineGap = 0;
+        stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
+        const float scale = stbtt_ScaleForPixelHeight(&info, face.bakedSize);
+        face.ascent = static_cast<float>(ascent) * scale;
+        face.descent = static_cast<float>(descent) * scale;
+        face.lineHeight = static_cast<float>(ascent - descent + lineGap) * scale;
+    }
+
+    const size_t before = face.glyphs.size();
+    face.glyphs.reserve(before + glyphCount);
+    packedOffset = 0u;
+    for (const FontRange& range: accepted)
+    {
+        const uint32_t count = range.last - range.first + 1u;
+        for (uint32_t item = 0u; item < count; ++item)
+        {
+            const stbtt_packedchar& from = packed[packedOffset + item];
+            const uint32_t codepoint =
+                    joining.empty() ? range.first + item : static_cast<uint32_t>(joining[item]);
+            if (from.x0 == from.x1 && from.y0 == from.y1 && from.xadvance == 0.0f)
+            {
+                const int index = stbtt_FindGlyphIndex(&info, static_cast<int>(codepoint));
+                if (index != 0 && !stbtt_IsGlyphEmpty(&info, index)) ++dropped_;
+                continue;
+            }
+            FontGlyph glyph;
+            glyph.codepoint = codepoint;
+            glyph.x = from.x0;
+            glyph.y = static_cast<uint16_t>(from.y0 + 1);
+            glyph.width = static_cast<uint16_t>(from.x1 - from.x0);
+            glyph.height = static_cast<uint16_t>(from.y1 - from.y0);
+            glyph.offsetX = from.xoff / density_;
+            glyph.offsetY = from.yoff / density_;
+            glyph.advance = from.xadvance / density_;
+            glyph.boxWidth = static_cast<float>(glyph.width) / density_;
+            glyph.boxHeight = static_cast<float>(glyph.height) / density_;
+            applyMerge(glyph, source.merge);
+            placeInTexture(glyph);
+            face.glyphs.push_back(glyph);
+        }
+        packedOffset += count;
+    }
+    return face.glyphs.size() != before;
+}
+
+void FontAtlas::placeInTexture(FontGlyph& g) const
+{
+    g.u0 = static_cast<float>(g.x) / static_cast<float>(width_);
+    g.v0 = static_cast<float>(g.y) / static_cast<float>(height_);
+    g.u1 = static_cast<float>(g.x + g.width) / static_cast<float>(width_);
+    g.v1 = static_cast<float>(g.y + g.height) / static_cast<float>(height_);
 }
 
 bool FontAtlas::packFace(Face& face, stbtt_pack_context& pack)
@@ -341,89 +511,26 @@ bool FontAtlas::packFace(Face& face, stbtt_pack_context& pack)
     face.glyphs.clear();
     face.lookup.clear();
     face.advances.clear();
+    face.known.clear();
+    face.waiting.clear();
     face.lookupLimit = 0u;
-    // Os ranges desta face (os do atlas se ela não tiver nenhuns).
-    const Span<const FontRange> requestedRanges =
-            face.ranges.empty() ? ranges_
-                                : Span<const FontRange>(face.ranges.data(), face.ranges.size());
-    if (face.data.empty() || requestedRanges.empty() || face.bakedSize <= 0.0f) return false;
-    uint32_t glyphCount = 0u;
-    uint32_t rangeCount = 0u;
-    for (Span<const FontRange>::size_type i = 0u; i < requestedRanges.size(); ++i)
+    for (GlyphCacheEntry& entry: face.glyphCache) entry = GlyphCacheEntry();
+    for (size_t i = 0u; i < face.sources.size(); ++i)
     {
-        if (requestedRanges[i].last < requestedRanges[i].first) continue;
-        const uint32_t count = requestedRanges[i].last - requestedRanges[i].first + 1u;
-        if (count > 0x7FFFFFFFu - glyphCount) return false;
-        glyphCount += count;
-        ++rangeCount;
-    }
-    if (glyphCount == 0u || rangeCount == 0u) return false;
-    ct::Vector<stbtt_packedchar> packed(glyphCount);
-    ct::Vector<stbtt_pack_range> ranges(rangeCount);
-    ct::Vector<FontRange> acceptedRanges;
-    acceptedRanges.reserve(rangeCount);
-    uint32_t packedOffset = 0u;
-    uint32_t rangeIndex = 0u;
-    for (Span<const FontRange>::size_type i = 0u; i < requestedRanges.size(); ++i)
-    {
-        if (requestedRanges[i].last < requestedRanges[i].first) continue;
-        const uint32_t count = requestedRanges[i].last - requestedRanges[i].first + 1u;
-        ranges[rangeIndex].font_size = face.bakedSize;
-        ranges[rangeIndex].first_unicode_codepoint_in_range =
-                static_cast<int>(requestedRanges[i].first);
-        ranges[rangeIndex].array_of_unicode_codepoints = nullptr;
-        ranges[rangeIndex].num_chars = static_cast<int>(count);
-        ranges[rangeIndex].chardata_for_range = packed.data() + packedOffset;
-        acceptedRanges.push_back(requestedRanges[i]);
-        packedOffset += count;
-        ++rangeIndex;
-    }
-    // O retorno também é zero quando um range contém um codepoint ausente.
-    // Os restantes glifos continuam corretamente empacotados.
-    stbtt_PackFontRanges(&pack, face.data.data(), 0, ranges.data(), static_cast<int>(rangeCount));
-    stbtt_fontinfo info;
-    if (!stbtt_InitFont(&info, face.data.data(), 0)) return false;
-    int ascent = 0;
-    int descent = 0;
-    int lineGap = 0;
-    stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
-    const float scale = stbtt_ScaleForPixelHeight(&info, face.bakedSize);
-    face.ascent = static_cast<float>(ascent) * scale;
-    face.descent = static_cast<float>(descent) * scale;
-    face.lineHeight = static_cast<float>(ascent - descent + lineGap) * scale;
-
-    face.glyphs.reserve(glyphCount);
-    packedOffset = 0u;
-    for (uint32_t acceptedIndex = 0u; acceptedIndex < rangeCount; ++acceptedIndex)
-    {
-        const uint32_t count =
-                acceptedRanges[acceptedIndex].last - acceptedRanges[acceptedIndex].first + 1u;
-        for (uint32_t item = 0u; item < count; ++item)
-        {
-            const stbtt_packedchar& source = packed[packedOffset + item];
-            if (source.x0 == source.x1 && source.y0 == source.y1 && source.xadvance == 0.0f)
-                continue;
-            FontGlyph glyphInfo;
-            glyphInfo.codepoint = acceptedRanges[acceptedIndex].first + item;
-            glyphInfo.x = source.x0;
-            glyphInfo.y = static_cast<uint16_t>(source.y0 + 1);
-            glyphInfo.width = static_cast<uint16_t>(source.x1 - source.x0);
-            glyphInfo.height = static_cast<uint16_t>(source.y1 - source.y0);
-            glyphInfo.offsetX = source.xoff;
-            glyphInfo.offsetY = source.yoff;
-            glyphInfo.advance = source.xadvance;
-            glyphInfo.u0 = glyphInfo.v0 = glyphInfo.u1 = glyphInfo.v1 = 0.0f; // set below
-            face.glyphs.push_back(glyphInfo);
-        }
-        packedOffset += count;
+        const bool any = packSource(face, i, pack);
+        if (i == 0u && !any) return false;
     }
 
     // Directional arrows are essential UI symbols. Some otherwise complete
     // text fonts (including Roboto Regular) omit them, so retain them as
     // vector glyphs instead of silently substituting '?'.
+    const Source& base = face.sources[0];
+    const Span<const FontRange> baseRanges =
+            base.ranges.empty() ? ranges_
+                                : Span<const FontRange>(base.ranges.data(), base.ranges.size());
     for (uint32_t arrow = FirstArrowCodepoint; arrow <= LastArrowCodepoint; ++arrow)
     {
-        if (!rangeContains(requestedRanges, arrow)) continue;
+        if (!rangeContains(baseRanges, arrow)) continue;
         bool present = false;
         for (ct::Vector<FontGlyph>::size_type i = 0u; i < face.glyphs.size(); ++i)
             if (face.glyphs[i].codepoint == arrow)
@@ -436,38 +543,341 @@ bool FontAtlas::packFace(Face& face, stbtt_pack_context& pack)
         glyphInfo.codepoint = arrow;
         glyphInfo.x = glyphInfo.y = glyphInfo.width = glyphInfo.height = 0u;
         glyphInfo.offsetX = glyphInfo.offsetY = 0.0f;
+        glyphInfo.boxWidth = glyphInfo.boxHeight = 0.0f;
         glyphInfo.advance = face.bakedSize * 0.85f;
         glyphInfo.u0 = glyphInfo.v0 = glyphInfo.u1 = glyphInfo.v1 = 0.0f;
         face.glyphs.push_back(glyphInfo);
     }
+    indexFace(face);
+    return !face.glyphs.empty();
+}
 
+void FontAtlas::indexFace(Face& face)
+{
     uint32_t highest = 0u;
     uint16_t replacement = NoGlyph;
+    if (face.glyphs.empty() || face.glyphs.size() >= static_cast<size_t>(UnknownGlyph)) return;
     for (ct::Vector<FontGlyph>::size_type i = 0u; i < face.glyphs.size(); ++i)
     {
-        FontGlyph& g = face.glyphs[i];
-        g.u0 = static_cast<float>(g.x) / static_cast<float>(width_);
-        g.v0 = static_cast<float>(g.y) / static_cast<float>(height_);
-        g.u1 = static_cast<float>(g.x + g.width) / static_cast<float>(width_);
-        g.v1 = static_cast<float>(g.y + g.height) / static_cast<float>(height_);
+        const FontGlyph& g = face.glyphs[i];
         if (g.codepoint > highest) highest = g.codepoint;
         if (g.codepoint == ReplacementCodepoint && replacement == NoGlyph)
             replacement = static_cast<uint16_t>(i);
     }
-    if (!face.glyphs.empty() &&
-            face.glyphs.size() < static_cast<ct::Vector<FontGlyph>::size_type>(NoGlyph))
+    face.lookupLimit = highest >= 0xFFFFu ? 0x10000u : highest + 1u;
+    if (dynamic_)
     {
-        face.lookupLimit = highest >= 0xFFFFu ? 0x10000u : highest + 1u;
-        face.lookup.assign(face.lookupLimit, replacement);
-        for (ct::Vector<FontGlyph>::size_type i = 0u; i < face.glyphs.size(); ++i)
-            if (face.glyphs[i].codepoint < face.lookupLimit)
-                face.lookup[face.glyphs[i].codepoint] = static_cast<uint16_t>(i);
-        face.advances.resize(face.lookupLimit);
-        for (uint32_t i = 0u; i < face.lookupLimit; ++i)
-            face.advances[i] =
-                    face.lookup[i] != NoGlyph ? face.glyphs[face.lookup[i]].advance : 0.0f;
+        // The table of the fast path ends at the first codepoint a font could still give:
+        // from there on the slower path bakes it.
+        face.known.assign(0x10000u, UnknownGlyph);
+        for (size_t i = 0u; i < face.glyphs.size(); ++i)
+            if (face.glyphs[i].codepoint < face.known.size())
+                face.known[face.glyphs[i].codepoint] = static_cast<uint16_t>(i);
+        ct::Vector<stbtt_fontinfo> fonts;
+        for (const Source& source: face.sources)
+        {
+            stbtt_fontinfo info;
+            if (stbtt_InitFont(&info, source.data.data(), 0)) fonts.push_back(info);
+        }
+        for (uint32_t code = 0u; code < face.lookupLimit; ++code)
+        {
+            if (face.known[code] != UnknownGlyph) continue;
+            bool exists = false;
+            for (const stbtt_fontinfo& info: fonts)
+                exists = exists || stbtt_FindGlyphIndex(&info, static_cast<int>(code)) != 0;
+            if (exists) face.lookupLimit = code;
+        }
     }
-    return !face.glyphs.empty();
+    face.lookup.assign(face.lookupLimit, replacement);
+    for (ct::Vector<FontGlyph>::size_type i = 0u; i < face.glyphs.size(); ++i)
+        if (face.glyphs[i].codepoint < face.lookupLimit)
+            face.lookup[face.glyphs[i].codepoint] = static_cast<uint16_t>(i);
+    face.advances.resize(face.lookupLimit);
+    for (uint32_t i = 0u; i < face.lookupLimit; ++i)
+        face.advances[i] = face.lookup[i] != NoGlyph ? face.glyphs[face.lookup[i]].advance : 0.0f;
+}
+
+bool FontAtlas::findRoom(uint32_t width, uint32_t height, uint32_t& x, uint32_t& y) const
+{
+    if (width + 2u > width_) return false;
+    // A texel of space on each side, for the filter. The lowest shelf that fits, unless it
+    // wastes half of itself.
+    Shelf* best = nullptr;
+    for (Shelf& shelf: shelves_)
+        if (shelf.height >= height && shelf.height <= height * 2u + 4u &&
+                shelf.x + width + 1u <= width_ && (!best || shelf.height < best->height))
+            best = &shelf;
+    if (!best)
+    {
+        Shelf shelf;
+        shelf.x = 1u;
+        shelf.y = top_ + 1u;
+        shelf.height = (height + 3u) & ~3u;
+        if (shelf.y + shelf.height > height_)
+        {
+            if (shelf.y + height > height_) return false;
+            shelf.height = height;
+        }
+        top_ = shelf.y + shelf.height;
+        shelves_.push_back(shelf);
+        best = &shelves_.back();
+    }
+    x = best->x;
+    y = best->y;
+    best->x += width + 1u;
+    return true;
+}
+
+bool FontAtlas::drawGlyph(FontGlyph& glyph, const stbtt_fontinfo& info, int index,
+        float scale) const
+{
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+    stbtt_GetGlyphBitmapBox(&info, index, scale, scale, &x0, &y0, &x1, &y1);
+    if (x1 <= x0 || y1 <= y0) return true;
+    const uint32_t width = static_cast<uint32_t>(x1 - x0);
+    const uint32_t height = static_cast<uint32_t>(y1 - y0);
+    uint32_t x = 0u;
+    uint32_t y = 0u;
+    if (!findRoom(width, height, x, y)) return false;
+    stbtt_MakeGlyphBitmap(&info, pixels_.data() + static_cast<size_t>(y) * width_ + x, x1 - x0,
+            y1 - y0, static_cast<int>(width_), scale, scale, index);
+    glyph.x = static_cast<uint16_t>(x);
+    glyph.y = static_cast<uint16_t>(y);
+    glyph.width = static_cast<uint16_t>(width);
+    glyph.height = static_cast<uint16_t>(height);
+    placeInTexture(glyph);
+    update_.include(x, y, width, height);
+    return true;
+}
+
+int FontAtlas::bakeGlyph(Face& face, uint32_t codepoint) const
+{
+    if (codepoint > 0x10FFFFu || face.glyphs.size() + 1u >= static_cast<size_t>(UnknownGlyph))
+        return -1;
+    for (const Source& source: face.sources)
+    {
+        stbtt_fontinfo info;
+        if (!stbtt_InitFont(&info, source.data.data(), 0)) continue;
+        const int index = stbtt_FindGlyphIndex(&info, static_cast<int>(codepoint));
+        if (index == 0) continue;
+        const float size = source.merge.size > 0.0f ? source.merge.size : face.bakedSize;
+        const float scale = stbtt_ScaleForPixelHeight(&info, size * density_);
+        int advance = 0;
+        int bearing = 0;
+        int box[4] = { 0, 0, 0, 0 };
+        stbtt_GetGlyphHMetrics(&info, index, &advance, &bearing);
+        stbtt_GetGlyphBitmapBox(&info, index, scale, scale, &box[0], &box[1], &box[2], &box[3]);
+        FontGlyph glyph;
+        glyph.codepoint = codepoint;
+        glyph.x = glyph.y = glyph.width = glyph.height = 0u;
+        glyph.u0 = glyph.v0 = glyph.u1 = glyph.v1 = 0.0f;
+        glyph.offsetX = static_cast<float>(box[0]) / density_;
+        glyph.offsetY = static_cast<float>(box[1]) / density_;
+        glyph.advance = static_cast<float>(advance) * scale / density_;
+        glyph.boxWidth = static_cast<float>(box[2] - box[0]) / density_;
+        glyph.boxHeight = static_cast<float>(box[3] - box[1]) / density_;
+        applyMerge(glyph, source.merge);
+        if (!drawGlyph(glyph, info, index, scale))
+        {
+            // Measured now, seen when there is room.
+            face.waiting.push_back(static_cast<uint32_t>(face.glyphs.size()));
+            wantsRoom_ = true;
+        }
+        face.glyphs.push_back(glyph);
+        return static_cast<int>(face.glyphs.size()) - 1;
+    }
+    return -1;
+}
+
+bool FontAtlas::setHeight(uint32_t height)
+{
+    if (height < 2u || height == height_) return false;
+    // The rows keep their place, so nothing is drawn again.
+    pixels_.resize(static_cast<size_t>(width_) * height, 0u);
+    height_ = height;
+    for (Face& face: faces_)
+        for (FontGlyph& glyph: face.glyphs) placeInTexture(glyph);
+    update_ = TextureUpdate();
+    update_.whole = true;
+    return true;
+}
+
+void FontAtlas::compact()
+{
+    height_ = requestedHeight_;
+    rebuild();
+    uint32_t height = 16u;
+    while (height < top_ + 1u) height *= 2u;
+    if (height < height_) setHeight(height);
+}
+
+void FontAtlas::requestRasterDensity(float density)
+{
+    askedDensity_ = density > 0.0f ? density : 1.0f;
+}
+
+void FontAtlas::requestDynamic(bool enabled)
+{
+    askedDynamic_ = enabled ? 1 : 0;
+}
+
+void FontAtlas::newFrame()
+{
+    if (askedDynamic_ >= 0) setDynamic(askedDynamic_ == 1, maximumHeight_);
+    if (askedDensity_ > 0.0f) setRasterDensity(askedDensity_);
+    askedDynamic_ = -1;
+    askedDensity_ = 0.0f;
+    if (evictionWait_ > 0u) --evictionWait_;
+    if (!valid_ || (!growAsked_ && !compactAsked_ && !wantsRoom_)) return;
+    // Full, and nothing to be done about it yet.
+    if (!growAsked_ && !compactAsked_ && height_ >= maximumHeight_ && evictionWait_ > 0u) return;
+    if (compactAsked_) compact();
+    else if (height_ < maximumHeight_)
+        setHeight(height_ > maximumHeight_ / 2u ? maximumHeight_ : height_ * 2u);
+    else if (wantsRoom_ && evictionWait_ == 0u)
+    {
+        // Full: the glyphs baked on demand go, and those still in use come back. Not again
+        // for a while, or a text larger than the atlas would bake it in every frame.
+        evictionWait_ = 240u;
+        rebuild();
+    }
+    growAsked_ = compactAsked_ = false;
+    if (!wantsRoom_) return;
+    wantsRoom_ = false;
+    for (Face& face: faces_)
+    {
+        ct::Vector<uint32_t> waiting;
+        for (const uint32_t place: face.waiting)
+        {
+            FontGlyph& glyph = face.glyphs[place];
+            for (const Source& source: face.sources)
+            {
+                stbtt_fontinfo info;
+                if (!stbtt_InitFont(&info, source.data.data(), 0)) continue;
+                const int index = stbtt_FindGlyphIndex(&info, static_cast<int>(glyph.codepoint));
+                if (index == 0) continue;
+                const float size = source.merge.size > 0.0f ? source.merge.size : face.bakedSize;
+                if (!drawGlyph(glyph, info, index,
+                            stbtt_ScaleForPixelHeight(&info, size * density_)))
+                    waiting.push_back(place);
+                break;
+            }
+        }
+        face.waiting = waiting;
+        // One wider than the texture never fits: it is not waited for.
+        for (const uint32_t place: face.waiting)
+            if (face.glyphs[place].boxWidth * density_ + 2.0f <= static_cast<float>(width_))
+                wantsRoom_ = true;
+    }
+}
+
+bool FontAtlas::mergeFont(FontId into, Span<const uint8_t> fontData, Span<const FontRange> ranges,
+        const FontMerge& options)
+{
+    const uint32_t index = faceIndex(into);
+    if (index >= faces_.size() || ranges.empty() || !looksLikeFont(fontData)) return false;
+    Source source;
+    source.data.assign(fontData.begin(), fontData.end());
+    source.ranges.assign(ranges.begin(), ranges.end());
+    source.merge = options;
+    if (!(source.merge.size > 0.0f && source.merge.size < 1024.0f)) source.merge.size = 0.0f;
+    if (!(source.merge.minimumAdvance > 0.0f)) source.merge.minimumAdvance = 0.0f;
+    if (!(source.merge.offset.x > -4096.0f && source.merge.offset.x < 4096.0f))
+        source.merge.offset.x = 0.0f;
+    if (!(source.merge.offset.y > -4096.0f && source.merge.offset.y < 4096.0f))
+        source.merge.offset.y = 0.0f;
+    // Counted without what was baked on demand.
+    rebuild();
+    const size_t before = faces_[index].glyphs.size();
+    faces_[index].sources.push_back(source);
+    rebuild();
+    if (faces_[index].glyphs.size() > before) return true;
+    faces_[index].sources.pop_back();
+    rebuild();
+    return false;
+}
+
+void FontAtlas::setRasterDensity(float density)
+{
+    if (!(density > 0.0f)) density = 1.0f;
+    if (density < 0.25f) density = 0.25f;
+    if (density > 8.0f) density = 8.0f;
+    if (density == density_) return;
+    density_ = density;
+    height_ = requestedHeight_;
+    rebuild();
+}
+
+float FontAtlas::rasterDensity() const
+{
+    return density_;
+}
+
+void FontAtlas::setDynamic(bool enabled, uint32_t maximumHeight)
+{
+    // A row number has 16 bits.
+    maximumHeight_ = maximumHeight > 32768u ? 32768u : maximumHeight;
+    if (enabled == dynamic_) return;
+    dynamic_ = enabled;
+    height_ = requestedHeight_;
+    rebuild();
+}
+
+bool FontAtlas::dynamic() const
+{
+    return dynamic_;
+}
+
+void FontAtlas::requestGrow()
+{
+    growAsked_ = true;
+}
+
+void FontAtlas::requestCompact()
+{
+    compactAsked_ = true;
+}
+
+uint32_t FontAtlas::droppedGlyphs() const
+{
+    return dropped_;
+}
+
+const TextureUpdate& FontAtlas::pendingUpdate() const
+{
+    return update_;
+}
+
+TextureUpdate FontAtlas::pixelsToSend(ct::Vector<uint8_t>& rgba, bool everything) const
+{
+    TextureUpdate part = update_;
+    if (everything || part.whole)
+    {
+        part = TextureUpdate();
+        part.include(0u, 0u, width_, height_);
+        part.whole = true;
+    }
+    rgba.resize(static_cast<size_t>(part.width) * part.height * 4u);
+    uint8_t* to = rgba.data();
+    for (uint32_t y = 0u; y < part.height; ++y)
+    {
+        const uint8_t* from =
+                pixels_.data() + static_cast<size_t>(part.y + y) * width_ + part.x;
+        for (uint32_t x = 0u; x < part.width; ++x, to += 4)
+        {
+            to[0] = to[1] = to[2] = 255u;
+            to[3] = from[x];
+        }
+    }
+    return part;
+}
+
+void FontAtlas::setUploaded()
+{
+    update_ = TextureUpdate();
 }
 
 bool FontAtlas::valid() const
@@ -540,16 +950,31 @@ Span<const FontGlyph> FontAtlas::glyphs(FontId font) const
 const FontGlyph* FontAtlas::glyph(FontId font, uint32_t codepoint) const
 {
     const uint32_t index = faceIndex(font);
-    if (!valid_ || index == 0xFFFFFFFFu) return nullptr;
+    if (!valid_ || index >= faces_.size()) return nullptr;
     return lookupGlyph(faces_[index], codepoint);
 }
 
-const FontGlyph* FontAtlas::lookupGlyph(const Face& face, uint32_t codepoint) const
+const FontGlyph* FontAtlas::lookupGlyph(Face& face, uint32_t codepoint) const
 {
     if (codepoint < face.lookupLimit)
     {
         const uint16_t index = face.lookup[codepoint];
         return index != NoGlyph ? &face.glyphs[index] : nullptr;
+    }
+    if (codepoint < face.known.size())
+    {
+        uint16_t& index = face.known[codepoint];
+        if (index == UnknownGlyph)
+        {
+            const int made = bakeGlyph(face, codepoint);
+            index = made >= 0 ? static_cast<uint16_t>(made) : NoGlyph;
+            if (made < 0 && codepoint != ReplacementCodepoint)
+            {
+                const FontGlyph* other = lookupGlyph(face, ReplacementCodepoint);
+                if (other) index = static_cast<uint16_t>(other - face.glyphs.data());
+            }
+        }
+        return index < UnknownGlyph ? &face.glyphs[index] : nullptr;
     }
     GlyphCacheEntry& cached = face.glyphCache[codepoint % 256u];
     if (cached.occupied && cached.codepoint == codepoint)
@@ -565,6 +990,12 @@ const FontGlyph* FontAtlas::lookupGlyph(const Face& face, uint32_t codepoint) co
         }
         if (face.glyphs[i].codepoint == ReplacementCodepoint) replacement = static_cast<int>(i);
     }
+    if (found < 0 && dynamic_)
+    {
+        found = bakeGlyph(face, codepoint);
+        const FontGlyph* other = found < 0 ? lookupGlyph(face, ReplacementCodepoint) : nullptr;
+        if (other) replacement = static_cast<int>(other - face.glyphs.data());
+    }
     cached.occupied = true;
     cached.codepoint = codepoint;
     cached.index = found >= 0 ? found : replacement;
@@ -576,7 +1007,7 @@ TextMetrics FontAtlas::measureText(FontId font, StringView text, float logicalSi
     TextMetrics result;
     const uint32_t faceIndexValue = faceIndex(font);
     if (!valid_ || logicalSize <= 0.0f || faceIndexValue == 0xFFFFFFFFu) return result;
-    const Face& face = faces_[faceIndexValue];
+    Face& face = faces_[faceIndexValue];
     const float scale = logicalSize / face.bakedSize;
     const float* const advances = face.advances.data();
     float lineWidth = 0.0f;
@@ -620,7 +1051,7 @@ bool FontAtlas::appendTextRotated(DrawList& drawList, FontId font, StringView te
     if (!valid_ || texture_.value == 0u || !(logicalSize > 0.0f)) return false;
     const uint32_t faceIndexValue = faceIndex(font);
     if (faceIndexValue == 0xFFFFFFFFu) return true;
-    const Face& face = faces_[faceIndexValue];
+    Face& face = faces_[faceIndexValue];
     const float scale = logicalSize / face.bakedSize;
     const Vec2 down(-direction.y, direction.x);
     const float baseline = face.ascent * scale;
@@ -639,8 +1070,8 @@ bool FontAtlas::appendTextRotated(DrawList& drawList, FontId font, StringView te
         {
             const float x0 = pen + info->offsetX * scale;
             const float y0 = baseline + info->offsetY * scale;
-            const float x1 = x0 + static_cast<float>(info->width) * scale;
-            const float y1 = y0 + static_cast<float>(info->height) * scale;
+            const float x1 = x0 + info->boxWidth * scale;
+            const float y1 = y0 + info->boxHeight * scale;
             const float local[4][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
             Vec2 corners[4];
             for (int i = 0; i < 4; ++i)
@@ -667,7 +1098,7 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
     if (!valid_ || texture_.value == 0u || logicalSize <= 0.0f) return false;
     // An unknown font has no glyphs here; the text is consumed, not drawn.
     if (faceIndexValue == 0xFFFFFFFFu) return true;
-    const Face& face = faces_[faceIndexValue];
+    Face& face = faces_[faceIndexValue];
 
     const float scale = logicalSize / face.bakedSize;
     float penX = position.x;
@@ -690,7 +1121,7 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
     // past ascent/lineHeight, and a false "visible" only costs the lookups.
     const float line = face.lineHeight * scale;
     const uint16_t* const lookup = face.lookup.data();
-    const FontGlyph* const glyphs = face.glyphs.data();
+    const FontGlyph* glyphs = face.glyphs.data();
     const uint32_t lookupLimit = face.lookupLimit;
     const float clipRight = clip.x + clip.width + 2.0f;
     const float clipBottom = clip.y + clip.height + 2.0f;
@@ -740,7 +1171,10 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                 glyphInfo = index != NoGlyph ? glyphs + index : nullptr;
             }
             else
+            {
                 glyphInfo = lookupGlyph(face, codepoint);
+                glyphs = face.glyphs.data(); // one may have been baked
+            }
             if (!glyphInfo) continue;
             if (glyphInfo->width != 0u && glyphInfo->height != 0u)
             {
@@ -757,8 +1191,8 @@ bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, con
                 }
                 const float x0 = wholePixel(penX + glyphInfo->offsetX * scale);
                 const float y0 = wholePixel(penY + glyphInfo->offsetY * scale);
-                const float x1 = x0 + static_cast<float>(glyphInfo->width) * scale;
-                const float y1 = y0 + static_cast<float>(glyphInfo->height) * scale;
+                const float x1 = x0 + glyphInfo->boxWidth * scale;
+                const float y1 = y0 + glyphInfo->boxHeight * scale;
                 if (x0 >= clipLeft && y0 >= clipUpper && x1 <= edgeRight && y1 <= edgeBottom)
                     out = writeQuad(out, x0, y0, x1, y1, glyphInfo->u0, glyphInfo->v0,
                             glyphInfo->u1, glyphInfo->v1, shade);

@@ -72,6 +72,12 @@ public:
     ig::TextMetrics measureText(ig::FontId font, ig::StringView text, float logicalSize,
             float dpiScale) override;
     bool render(const ig::DrawData& data) override;
+    unsigned capabilities() const override
+    {
+        return ig::BackendFlags::TextureUpdates;
+    }
+    bool syncTexture(ig::DynamicTexture& image) override;
+    void releaseTexture(ig::DynamicTexture& image) override;
 
     // Texturas de imagem, para as widgets que recebem um TextureId.
     ig::TextureId createTexture(int width, int height, const unsigned char* rgba);
@@ -120,6 +126,8 @@ private:
     Backend& operator=(const Backend&);
 
     bool uploadAtlas();
+    // Sends the rows in rgba_ and gives the name of the texture.
+    uint32_t sendPixels(uint32_t texture, const ig::TextureUpdate& part);
     bool ensureTarget(int target, int width, int height);
     void bindTarget(int target);
     void copyTargetToWindow(int target, int x, int y, int width, int height);

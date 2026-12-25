@@ -498,48 +498,53 @@ void Backend::setFontAtlas(ig::FontAtlas* atlas)
 bool Backend::uploadAtlas()
 {
     if (!atlas_ || !atlas_->valid()) return false;
-    if (atlasUploaded_ && atlasTexture_ != 0u) return true;
-    GlFunctions& gl = impl_->gl;
-
-    const ig::Span<const uint8_t> pixels = atlas_->pixels();
-    const int width = static_cast<int>(atlas_->width());
-    const int height = static_cast<int>(atlas_->height());
-    if (width <= 0 || height <= 0) return false;
-    const ig::Span<const uint8_t>::size_type needed =
-            static_cast<ig::Span<const uint8_t>::size_type>(width) *
-            static_cast<ig::Span<const uint8_t>::size_type>(height);
-    if (pixels.size() < needed) return false;
-
-    // O atlas é uma máscara de 8 bits (um byte por pixel, a cobertura do glifo),
-    // não RGBA: compõe-se branco com essa cobertura, exatamente como o backend de
-    // SDL2 faz. Sem esta conversão uma textura RGBA ficava com um quarto dos
-    // bytes e o upload abortava.
-    const ig::Span<const uint8_t>::size_type bytes = needed * 4u;
-    if (rgba_.size() < bytes) rgba_.resize(bytes);
-    for (ig::Span<const uint8_t>::size_type i = 0; i < needed; ++i)
-    {
-        const ig::Span<const uint8_t>::size_type pixel = i * 4u;
-        rgba_[pixel + 0u] = 255u;
-        rgba_[pixel + 1u] = 255u;
-        rgba_[pixel + 2u] = 255u;
-        rgba_[pixel + 3u] = pixels[i];
-    }
-
-    if (!atlasTexture_) atlasTexture_ = uploadRgba(gl, width, height, rgba_.data());
-    else
-    {
-        gl.bindTexture(GL_TEXTURE_2D, atlasTexture_);
-        gl.pixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl.texSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
-                rgba_.data());
-    }
+    const bool first = !atlasUploaded_ || atlasTexture_ == 0u;
+    if (!first && atlas_->pendingUpdate().empty()) return true;
+    const ig::TextureUpdate part = atlas_->pixelsToSend(rgba_, first);
+    atlasTexture_ = sendPixels(atlasTexture_, part);
     if (!atlasTexture_) return false;
+    atlas_->setUploaded();
     atlasUploaded_ = true;
     // O Contexto tira daqui o TextureId da geometria sólida (o texel branco do
     // atlas), por isso é o backend que diz ao atlas qual é o nome da sua textura
     // na GPU - como fazem os backends de SDL2 e Raylib.
     atlas_->setTexture(ig::TextureId(static_cast<uint64_t>(atlasTexture_)));
     return true;
+}
+
+uint32_t Backend::sendPixels(uint32_t texture, const ig::TextureUpdate& part)
+{
+    GlFunctions& gl = impl_->gl;
+    const GLsizei width = static_cast<GLsizei>(part.width);
+    const GLsizei height = static_cast<GLsizei>(part.height);
+    if (width <= 0 || height <= 0) return texture;
+    if (!texture) return uploadRgba(gl, width, height, rgba_.data());
+    gl.bindTexture(GL_TEXTURE_2D, texture);
+    gl.pixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    // The same name with another size: what was already drawn with it stays right.
+    if (part.whole)
+        gl.texImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), width, height, 0, GL_RGBA,
+                GL_UNSIGNED_BYTE, rgba_.data());
+    else
+        gl.texSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(part.x), static_cast<GLint>(part.y),
+                width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba_.data());
+    return texture;
+}
+
+bool Backend::syncTexture(ig::DynamicTexture& image)
+{
+    if (!ready() || image.width() == 0 || image.height() == 0) return false;
+    if (image.pendingUpdate().empty()) return true;
+    const uint32_t old = static_cast<uint32_t>(image.texture().value);
+    const uint32_t texture = sendPixels(old, image.pixelsToSend(rgba_, old == 0u));
+    image.setUploaded(ig::TextureId(static_cast<uint64_t>(texture)));
+    return texture != 0u;
+}
+
+void Backend::releaseTexture(ig::DynamicTexture& image)
+{
+    destroyTexture(image.texture());
+    image.setUploaded(ig::TextureId());
 }
 
 void Backend::setWindowSize(int width, int height)
@@ -767,6 +772,7 @@ bool Backend::render(const ig::DrawData& data)
         }
         if (any)
         {
+            uploadAtlas(); // some of the glyphs may have been baked just now
             const ig::DrawData scratch = textScratch_.data(data.displaySize, data.dpiScale);
             gl.bindVertexArray(textVao_);
             gl.bindBuffer(GL_ARRAY_BUFFER, textVbo_);

@@ -42,18 +42,25 @@ public:
     void setPointerCursor(PointerCursor cursor) override;
     unsigned capabilities() const override
     {
-        return BackendFlags::PointerCursors | BackendFlags::Clipboard;
+        return BackendFlags::PointerCursors | BackendFlags::Clipboard |
+               BackendFlags::TextureUpdates;
     }
+    bool syncTexture(DynamicTexture& image) override;
+    void releaseTexture(DynamicTexture& image) override;
     String clipboardText() override;
     bool setClipboardText(StringView text) override;
 
 private:
     FontAtlas fontAtlas_;
     ::Texture2D fontTexture_;
+    // The name the font texture had when the frame being drawn was built.
+    TextureId replacedFont_;
     bool cursorHidden_ = false;
     ct::Vector<uint8_t> fontPixels_;
 
     bool ensureFontTexture();
+    // Sends the rows in fontPixels_, to a new texture when the update is of all the image.
+    bool sendPixels(::Texture2D& texture, const TextureUpdate& part);
     bool renderGeometry(const DrawData& data, const GeometryCommand& command);
     bool renderText(const DrawData& data, const TextCommand& command);
 };

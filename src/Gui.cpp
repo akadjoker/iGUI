@@ -1757,6 +1757,7 @@ void Context::beginFrame(const FrameInfo& frame)
     if (scopes_) scopes_->stack.clear();
     frame_ = frame;
     ++frameNumber_;
+    if (textProvider_) textProvider_->newFrame();
     captureKeyboard_ = nextCaptureKeyboard_;
     captureMouse_ = nextCaptureMouse_;
     nextCaptureKeyboard_ = nextCaptureMouse_ = -1;

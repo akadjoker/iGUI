@@ -5,8 +5,10 @@
 #include <ct/vector.hpp>
 
 #include "Backend.hpp"
+#include "DynamicTexture.hpp"
 
 struct stbtt_pack_context;
+struct stbtt_fontinfo;
 
 namespace ig
 {
@@ -21,6 +23,10 @@ struct FontGlyph
     float offsetX;
     float offsetY;
     float advance;
+    // The glyph box in pixels of the baked size: width and height above are those of
+    // the texture, larger when the atlas has a raster density.
+    float boxWidth;
+    float boxHeight;
     // Atlas texture coordinates of the glyph box, computed once here rather
     // than once per glyph per frame.
     float u0;
@@ -39,6 +45,17 @@ struct FontRange
               last(lastCodepoint)
     {
     }
+};
+
+/// @brief How the glyphs of a second font sit among those of the face they join.
+struct FontMerge
+{
+    /// @brief Baked size of the new glyphs; zero for the size of the face.
+    float size = 0.0f;
+    /// @brief Moves the new glyphs, in pixels of the baked size (y down).
+    Vec2 offset;
+    /// @brief The least advance; a narrower glyph is centred in it. Icons get one width.
+    float minimumAdvance = 0.0f;
 };
 
 // Defaults úteis, não um limite: a aplicação pode fornecer quaisquer ranges.
@@ -82,6 +99,41 @@ public:
     // aplicação faz uma vez, ao carregar as fontes, antes de criar a textura.
     FontId loadFont(Span<const uint8_t> fontData, float bakedSize = 0.0f,
             Span<const FontRange> ranges = Span<const FontRange>());
+    /// @brief Adds the glyphs of another font to a face, so text and icons are written with
+    ///        one FontId. A codepoint the face has already stays as it is. The bytes are
+    ///        copied. False, and nothing changed, when no glyph came out of it.
+    bool mergeFont(FontId into, Span<const uint8_t> fontData, Span<const FontRange> ranges,
+            const FontMerge& options = FontMerge());
+    /// @brief Texture pixels for each pixel of the baked size, 0.25 to 8 (1 at first). With
+    ///        the scale of the display the text stays sharp there; the measures do not
+    ///        change. The atlas gets taller when the glyphs need it. Not during a frame.
+    void setRasterDensity(float density);
+    float rasterDensity() const;
+    /// @brief Glyphs outside of the ranges are baked when a text first asks for them, and the
+    ///        atlas grows in height up to the maximum. A glyph that finds no room shows in
+    ///        the next frame, already measured in this one. The backend has to follow
+    ///        pendingUpdate(). Off at first. Not during a frame.
+    void setDynamic(bool enabled, uint32_t maximumHeight = 4096u);
+    bool dynamic() const;
+    /// @brief Asks for twice the height, at the next newFrame().
+    void requestGrow();
+    /// @brief Asks for the smallest height that holds the ranges, without the glyphs baked
+    ///        on demand (they come back when a text needs them), at the next newFrame().
+    void requestCompact();
+    /// @brief setRasterDensity() and setDynamic() when the next frame begins: these may be
+    ///        asked for in the middle of one.
+    void requestRasterDensity(float density);
+    void requestDynamic(bool enabled);
+    void newFrame() override;
+    /// @brief Glyphs of the ranges that found no room in the last build.
+    uint32_t droppedGlyphs() const;
+    /// @brief What changed in pixels() since setUploaded(). A backend sends that part, or
+    ///        makes the texture again when it is whole. One backend for each atlas.
+    const TextureUpdate& pendingUpdate() const;
+    /// @brief The rectangle to send (all of it for a texture made now) and its rows as RGBA:
+    ///        white, with the coverage as alpha.
+    TextureUpdate pixelsToSend(ct::Vector<uint8_t>& rgba, bool everything = false) const;
+    void setUploaded();
     uint32_t faceCount() const override;
     // As métricas de uma face (as sem argumento são as da primeira).
     float bakedSize(FontId font) const override;
@@ -101,7 +153,7 @@ public:
     TextMetrics measureText(FontId font, StringView text, float logicalSize) const override;
     const FontGlyph* glyph(FontId font, uint32_t codepoint) const;
     /// @brief Every glyph of a face, in the order it was baked; empty for an unknown font.
-    ///        Valid until the next loadFont().
+    ///        Valid until the atlas changes: a new face, or a glyph baked on demand.
     Span<const FontGlyph> glyphs(FontId font) const;
     bool appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip) const override;
@@ -117,16 +169,30 @@ private:
         int index = -1;
         bool occupied = false;
     };
+    // One font inside a face: the first is the one it was made with.
+    struct Source
+    {
+        ct::Vector<uint8_t> data;
+        ct::Vector<FontRange> ranges;
+        FontMerge merge;
+    };
+    struct Shelf
+    {
+        uint32_t x;
+        uint32_t y;
+        uint32_t height;
+    };
     // Uma face empacotada: as bytes ficam guardadas porque o atlas é reconstruído
     // inteiro sempre que uma face nova entra (o empacotador do stb não tem estado
     // que se guarde entre chamadas).
     struct Face
     {
-        ct::Vector<uint8_t> data;
-        // Os ranges com que esta face foi pedida (uma cópia: os do chamador podem
-        // ser temporários), e os glifos que deles saíram.
-        ct::Vector<FontRange> ranges;
+        ct::Vector<Source> sources;
         ct::Vector<FontGlyph> glyphs;
+        // Dynamic atlas: where each codepoint up to U+FFFF is in glyphs, and the glyphs
+        // that wait for room in the texture.
+        ct::Vector<uint16_t> known;
+        ct::Vector<uint32_t> waiting;
         float ascent;
         float descent;
         float lineHeight;
@@ -139,12 +205,13 @@ private:
         // The advance of each of those, beside each other: all that measuring reads.
         ct::Vector<float> advances;
         uint32_t lookupLimit;
-        mutable GlyphCacheEntry glyphCache[256];
+        GlyphCacheEntry glyphCache[256];
 
         Face()
-                : data(),
-                  ranges(),
+                : sources(),
                   glyphs(),
+                  known(),
+                  waiting(),
                   ascent(0.0f),
                   descent(0.0f),
                   lineHeight(0.0f),
@@ -157,16 +224,40 @@ private:
         }
     };
 
-    ct::Vector<uint8_t> pixels_;
-    ct::Vector<Face> faces_;
+    // Mutable: measuring and drawing bake what a dynamic atlas does not have yet.
+    mutable ct::Vector<uint8_t> pixels_;
+    mutable ct::Vector<Face> faces_;
+    mutable ct::Vector<Shelf> shelves_;
+    mutable TextureUpdate update_;
+    mutable bool wantsRoom_ = false;
     Span<const FontRange> ranges_;
     uint32_t width_;
     uint32_t height_;
     TextureId texture_;
     bool valid_;
+    bool dynamic_ = false;
+    bool growAsked_ = false;
+    bool compactAsked_ = false;
+    float askedDensity_ = 0.0f;
+    int askedDynamic_ = -1;
+    float density_ = 1.0f;
+    uint32_t requestedHeight_;
+    uint32_t maximumHeight_ = 4096u;
+    uint32_t dropped_ = 0u;
+    // Frames until a full atlas may drop the glyphs baked on demand again.
+    uint32_t evictionWait_ = 0u;
+    mutable uint32_t top_ = 0u;
     // O índice da face de um FontId (0 se o id não for de nenhuma).
     uint32_t faceIndex(FontId font) const;
-    const FontGlyph* lookupGlyph(const Face& face, uint32_t codepoint) const;
+    const FontGlyph* lookupGlyph(Face& face, uint32_t codepoint) const;
+    // The index of a glyph made now, or -1 when no font of the face has it.
+    int bakeGlyph(Face& face, uint32_t codepoint) const;
+    bool drawGlyph(FontGlyph& glyph, const stbtt_fontinfo& info, int index, float scale) const;
+    bool findRoom(uint32_t width, uint32_t height, uint32_t& x, uint32_t& y) const;
+    void placeInTexture(FontGlyph& glyph) const;
+    bool setHeight(uint32_t height);
+    void compact();
+    void buildOnce();
     // Common body of the constructors and of loadFont: packs every face into the
     // atlas the members describe (the pixels are cleared first).
     void rebuild();
@@ -174,6 +265,8 @@ private:
     // todas: os glifos de uma ficam ao lado dos da outra). Devolve false se a face
     // não deu glifos nenhuns.
     bool packFace(Face& face, stbtt_pack_context& pack);
+    bool packSource(Face& face, size_t index, stbtt_pack_context& pack);
+    void indexFace(Face& face);
 };
 
 // Lê um codepoint UTF-8. Para uma sequência inválida devolve U+FFFD e avança um byte.
