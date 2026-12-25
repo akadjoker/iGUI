@@ -188,6 +188,9 @@ public:
         bool forcePaint_ = true;        // a frame must be painted whatever else says: the first, a resize, requestFrame()
         bool inputSeen_ = false;        // update() dispatched an event, or the pointer or a button had moved, since the last paint
         bool tooltipPainted_ = false;   // whether the last frame painted the tooltip
+        double clock_ = -1.0;           // the shared clocks as this window last left them (below 0: no frame yet)
+        double awakeClock_ = -1.0;
+        uint32_t toastsPainted_ = 0;    // Toast::revision() when the last frame was painted
         double wakeAt_ = 1.0e300;       // the application clock at which time alone needs a frame (requestFrameIn), 1e300 for never
 
         // Stage system
@@ -861,7 +864,7 @@ public:
     ///        (NewFrame, update, paint, present) can skip the paint and the present of the others, and sleep (see nextFrameInMs).
     ///        Counts as a change: any property set on a widget that marks it dirty (every setter of the library does), a layout
     ///        asked for, a theme replaced, a window resized, every event update() dispatched (the pointer moving, a button, a
-    ///        key, text, the wheel, a drop), an animation or a transition running, a popup opening or closing, a toast, a
+    ///        key, text, the wheel, a drop), an animation or a transition running, a popup opening or closing, a toast fading, a
     ///        tooltip that appeared or went, a widget that asked (a caret to blink: requestFrameIn), and requestFrame().
     ///        An application that changes what is drawn without going through a widget (an overlay callback paints: while one is
     ///        set every frame is needed; a texture a VideoCanvas shows, a value only it keeps) calls requestFrame().
@@ -900,7 +903,7 @@ public:
     /// @brief Runs @p fn on the thread that drives the window, at the start of the next update(), in the order posted. May be called
     ///        from any thread (the loop is woken as by requestFrameFromAnyThread): how a worker hands a result to the widgets.
     void post(ct::Function<void()> fn);
-    /// @brief The application's clock, in seconds: the time update() has been given (the sum of the delta times), which keeps
+    /// @brief The application's clock, in seconds: the time update() has been given (one clock for all the windows), which keeps
     ///        running while frames are skipped. What a blink is counted by.
     double clockSeconds() const
     {
@@ -1021,6 +1024,9 @@ private:
     // State
     bool inited_ = false;
     float dt_ = 0.0f;
+    float animDt_ = 0.0f;         // the time for the animations, which every window shares
+    double awakeSeconds_ = 0.0;   // elapsedSeconds_ without the time asleep
+    double toastClock_ = 0.0;     // elapsedSeconds_ when the toasts were last ticked
     double elapsedSeconds_ = 0.0; // accumulated here: a short frame never rounds to 0
     uint32_t elapsedMs_ = 0;
     bool debugLayout_ = false;

@@ -349,6 +349,8 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
 //  Toast — static, no Widget, no popup
 // ═════════════════════════════════════════════════════════════════════════════
 
+uint32_t Toast::revision_ = 0;
+
 /*static*/ ct::Vector<Toast::Entry>& Toast::entries()
 {
     static ct::Vector<Entry> s_entries;
@@ -367,6 +369,7 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     // Cap at 5 visible toasts — drop oldest when over limit
     if (v.size() >= 5) v.erase(v.begin());
     v.push_back(std::move(e));
+    ++revision_;
 }
 
 /*static*/ bool Toast::hasActive()
@@ -374,12 +377,37 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     return !entries().empty();
 }
 
+/*static*/ bool Toast::isFading()
+{
+    for (const auto& e: entries())
+        if (e.elapsed < kFadeIn || e.elapsed >= e.lifetime - kFadeOut) return true;
+    return false;
+}
+
+/*static*/ float Toast::untilFadeOut()
+{
+    float soonest = -1.0f;
+    for (const auto& e: entries())
+    {
+        const float left = fmaxf(0.0f, e.lifetime - kFadeOut - e.elapsed);
+        if (soonest < 0.0f || left < soonest) soonest = left;
+    }
+    return soonest;
+}
+
+/*static*/ uint32_t Toast::revision()
+{
+    return revision_;
+}
+
 /*static*/ void Toast::tick(float dt)
 {
     auto& v = entries();
+    const size_t before = v.size();
     for (auto& e: v)
     {
-        e.elapsed += dt;
+        if (!e.fresh) e.elapsed += dt;
+        e.fresh = false;
         if (e.elapsed < kFadeIn) e.alpha = e.elapsed / kFadeIn;
         else if (e.elapsed < e.lifetime - kFadeOut)
             e.alpha = 1.0f;
@@ -391,6 +419,7 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     v.erase(std::remove_if(v.begin(), v.end(),
                     [](const Entry& e) { return e.elapsed >= e.lifetime; }),
             v.end());
+    if (v.size() != before) ++revision_;
 }
 
 /*static*/ void Toast::paint(PaintContext& ctx, float screenW, float screenH)
