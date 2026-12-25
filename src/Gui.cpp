@@ -3119,6 +3119,18 @@ void Context::clearUndoHistory()
     historyTouched_ = true;
 }
 
+bool Context::pressedWithShift(PointerButton button) const
+{
+    const unsigned index = buttonIndex(button);
+    return index < sizeof(pointer_.pressedShift) / sizeof(pointer_.pressedShift[0]) &&
+           pointer_.pressedShift[index];
+}
+
+bool Context::setClipboardText(StringView text)
+{
+    return backend_.setClipboardText(text);
+}
+
 bool Context::isKeyPressed(KeyCode key) const
 {
     if (activeModal_ != InvalidWidgetId || menuWasOpenAtFrameStart_ || windowBlockedByModal() ||

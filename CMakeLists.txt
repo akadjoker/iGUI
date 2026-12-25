@@ -98,7 +98,7 @@ add_custom_target(igui_check_no_std ALL
 add_dependencies(igui_core igui_check_no_std)
 
 if(IGUI_BUILD_IMMEDIATE)
-    add_library(igui src/FileDialog.cpp src/Gui.cpp src/CodeEditorImmediate.cpp)
+    add_library(igui src/ConsoleView.cpp src/FileDialog.cpp src/Gui.cpp src/CodeEditorImmediate.cpp)
     add_library(igui::igui ALIAS igui)
     target_include_directories(igui PUBLIC include)
     target_link_libraries(igui PUBLIC igui_core)
@@ -163,6 +163,7 @@ if(IGUI_BUILD_TESTS)
         igui_context_debug_tests
         igui_context_items_tests
         igui_context_extras_tests
+        igui_console_view_tests
         igui_context_menus_tests
         igui_child_options_tests
         igui_small_flags_tests
@@ -259,6 +260,9 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_context_extras_tests tests/test_context_extras.cpp)
         target_link_libraries(igui_context_extras_tests PRIVATE igui)
         add_test(NAME igui_context_extras COMMAND igui_context_extras_tests)
+        add_executable(igui_console_view_tests tests/test_console_view.cpp)
+        target_link_libraries(igui_console_view_tests PRIVATE igui)
+        add_test(NAME igui_console_view COMMAND igui_console_view_tests)
         add_executable(igui_child_options_tests tests/test_child_options.cpp)
         target_link_libraries(igui_child_options_tests PRIVATE igui)
         add_test(NAME igui_child_options COMMAND igui_child_options_tests)

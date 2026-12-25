@@ -1959,6 +1959,10 @@ public:
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
     bool isKeyPressed(KeyCode key) const;
+    /// @brief Shift was held when the button last went down.
+    bool pressedWithShift(PointerButton button = PointerButton::Left) const;
+    /// @brief Puts the text in the clipboard of the backend. False when it has none.
+    bool setClipboardText(StringView text);
     // These two need the application to push Event::keyUp() as well.
     bool isKeyDown(KeyCode key) const;
     /// @brief How many times a held key counts in this frame, at a rate of its own and not

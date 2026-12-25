@@ -32,6 +32,7 @@
 // Immediate mode: ig::Context and the per-frame widget calls. Gui.hpp pulls in
 // CodeEditor.hpp, FileDialog.hpp and the immediate ig::Theme itself.
 #include "Gui.hpp"
+#include "ConsoleView.hpp"
 #endif
 
 #if IGUI_RETAINEDMODE
