@@ -3127,6 +3127,60 @@ bool Context::smallButtonImpl(StringView labelText, const Rect& bounds, const Te
     return clicked;
 }
 
+static Color shade(const Color& color, float amount);
+
+bool Context::textLink(StringView labelText, const Rect& bounds)
+{
+    if (!currentWindow()) return false;
+    const Rect rect = contentRect(bounds);
+    const Rect clip = contentClip();
+    DrawList* drawList = currentDrawList();
+    if (!drawList || !(rect.width > 0.0f) || !(rect.height > 0.0f)) return false;
+    const WidgetId id = combineIds(makeWidgetId(labelText), 0x544558544c494e4bull);
+    const bool hovered = itemHovered(rect, clip, id);
+    const bool clicked = itemClicked(rect, clip, id);
+    if (hovered) pointerCursor_ = PointerCursor::Hand;
+    if (outOfView(rect, clip)) return clicked;
+    const StringView text = visibleLabel(labelText);
+    const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
+    const Color color = hovered ? shade(theme_.linkColor, 1.25f) : theme_.linkColor;
+    const float y = rect.y + (rect.height - metrics.height) * 0.5f;
+    drawText(*drawList, theme_.font, text, Vec2(rect.x, y), theme_.fontSize, color, clip);
+    drawList->addRectFilled(Rect(rect.x, y + metrics.height - 1.0f, metrics.width, 1.0f), color,
+            intersect(rect, clip));
+    return clicked;
+}
+
+bool Context::textLinkOpenUrl(StringView labelText, StringView url, const Rect& bounds)
+{
+    const bool clicked = textLink(labelText, bounds);
+    if (clicked && openUrl_) openUrl_(url.size() > 0u ? url : visibleLabel(labelText));
+    return clicked;
+}
+
+bool Context::textLink(StringView labelText)
+{
+    const TextMetrics metrics = measureText(theme_.font, visibleLabel(labelText), theme_.fontSize);
+    const Rect bounds(layout_.cursor.x, layout_.cursor.y, metrics.width, metrics.height);
+    const bool clicked = textLink(labelText,
+            Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
+                    bounds.height));
+    advanceLayout(bounds);
+    return clicked;
+}
+
+bool Context::textLinkOpenUrl(StringView labelText, StringView url)
+{
+    const bool clicked = textLink(labelText);
+    if (clicked && openUrl_) openUrl_(url.size() > 0u ? url : visibleLabel(labelText));
+    return clicked;
+}
+
+void Context::setOpenUrlHandler(ct::Function<void(StringView)> handler)
+{
+    openUrl_ = handler;
+}
+
 bool Context::checkbox(StringView labelText, bool& value, const Rect& bounds)
 {
     const TextMetrics metrics = measureText(theme_.font, visibleLabel(labelText), theme_.fontSize);

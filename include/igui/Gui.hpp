@@ -954,6 +954,12 @@ public:
     bool button(StringView label, const Rect& bounds);
     // Compact text action for inspectors and toolbars.
     bool smallButton(StringView label, const Rect& bounds);
+    /// @brief Underlined text in Theme::linkColor that takes the hand cursor, the keyboard focus
+    ///        and a click like a button. True when clicked.
+    bool textLink(StringView label, const Rect& bounds);
+    /// @brief textLink() that hands @p url (the visible label when empty) to the handler of
+    ///        setOpenUrlHandler(). The library opens nothing itself.
+    bool textLinkOpenUrl(StringView label, StringView url, const Rect& bounds);
     // A square button with an arrow in it (the ArrowButton of ImGui). The label is
     // an id: use "##left" when there is no text to show.
     bool arrowButton(StringView label, ArrowDirection direction, const Rect& bounds);
@@ -1943,6 +1949,11 @@ public:
 
     bool button(StringView label);
     bool smallButton(StringView label);
+    /// @brief textLink() at the layout cursor, as wide as its text.
+    bool textLink(StringView label);
+    bool textLinkOpenUrl(StringView label, StringView url = StringView());
+    /// @brief Who opens the links of textLinkOpenUrl(); an empty function removes it.
+    void setOpenUrlHandler(ct::Function<void(StringView)> handler);
     bool arrowButton(StringView label, ArrowDirection direction, float size = 0.0f);
     bool checkbox(StringView label, bool& value);
     bool checkboxFlags(StringView label, unsigned& flags, unsigned flagValue);
@@ -3893,6 +3904,7 @@ private:
     // todas as janelas e antes das message boxes (ver beginPopupModal).
     DrawList modalPopupDrawList_;
     DrawList dialogScrimDrawList_;
+    ct::Function<void(StringView)> openUrl_;
     bool wantsKeyboard_;
     bool wantsTextInput_;
     Rect textInputRect_;
