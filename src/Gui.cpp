@@ -11922,6 +11922,82 @@ void Context::setDockSizes(float leftWidth, float rightWidth, float bottomHeight
     fitDockSizes(*dockSpace);
 }
 
+void Context::fitDockTabs(DockSpaceState& dockSpace, uint32_t slotIndex, const Rect& strip)
+{
+    float total = 0.0f;
+    int count = 0;
+    for (ct::Vector<DockTabState>::size_type i = 0u; i < dockSpace.tabs.size(); ++i)
+    {
+        DockTabState& tab = dockSpace.tabs[i];
+        if (dockSlotIndex(tab.slot) != slotIndex) continue;
+        tab.width = measureText(theme_.font, visibleLabel(tab.title), theme_.fontSize).width +
+                    theme_.windowPadding * 2.0f + (tab.closable ? strip.height * 0.55f : 0.0f);
+        total += tab.width;
+        ++count;
+    }
+    float maximum = 0.0f;
+    if (total > strip.width && count > 0)
+    {
+        // the widest ones give way first, down to a width where the title can still be told
+        float limit = strip.width / static_cast<float>(count);
+        for (int pass = 0; pass < count; ++pass)
+        {
+            float narrow = 0.0f;
+            int wide = 0;
+            for (ct::Vector<DockTabState>::size_type i = 0u; i < dockSpace.tabs.size(); ++i)
+            {
+                const DockTabState& tab = dockSpace.tabs[i];
+                if (dockSlotIndex(tab.slot) != slotIndex) continue;
+                if (tab.width > limit) ++wide;
+                else
+                    narrow += tab.width;
+            }
+            const float next = wide > 0 ? (strip.width - narrow) / static_cast<float>(wide) : limit;
+            if (next <= limit + 0.01f) break;
+            limit = next;
+        }
+        const float least = strip.height * 2.5f;
+        if (limit < least) limit = least;
+        total = 0.0f;
+        for (ct::Vector<DockTabState>::size_type i = 0u; i < dockSpace.tabs.size(); ++i)
+        {
+            DockTabState& tab = dockSpace.tabs[i];
+            if (dockSlotIndex(tab.slot) != slotIndex) continue;
+            if (tab.width > limit) tab.width = limit;
+            total += tab.width;
+        }
+        maximum = total > strip.width + 0.5f ? total - strip.width : 0.0f;
+    }
+
+    float scroll = dockSpace.tabScroll[slotIndex];
+    if (maximum > 0.0f && activeWidget_ == InvalidWidgetId && pointerOver(intersect(strip, contentClip())))
+    {
+        float& wheel = pointer_.wheelX != 0.0f ? pointer_.wheelX : pointer_.wheelY;
+        scroll -= wheel * strip.height * 2.0f;
+        wheel = 0.0f;
+    }
+    const WidgetId selected = dockSpace.selected[slotIndex];
+    if (selected != dockSpace.tabShown[slotIndex] || maximum != dockSpace.tabMaximumScroll[slotIndex])
+    {
+        float at = 0.0f;
+        for (ct::Vector<DockTabState>::size_type i = 0u; i < dockSpace.tabs.size(); ++i)
+        {
+            const DockTabState& tab = dockSpace.tabs[i];
+            if (dockSlotIndex(tab.slot) != slotIndex) continue;
+            if (tab.id == selected)
+            {
+                if (at + tab.width > scroll + strip.width) scroll = at + tab.width - strip.width;
+                if (at < scroll) scroll = at;
+                break;
+            }
+            at += tab.width;
+        }
+    }
+    dockSpace.tabShown[slotIndex] = selected;
+    dockSpace.tabMaximumScroll[slotIndex] = maximum;
+    dockSpace.tabScroll[slotIndex] = clamp(scroll, 0.0f, maximum);
+}
+
 bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
 {
     if (activeDockSpace_ == InvalidWidgetId || !dockPanelStack_.empty() || (open && !*open))
@@ -12030,7 +12106,10 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
             drawList->addRectFilled(tabBar, theme_.panelColor, clip);
             drawList->addLine(Vec2(tabBar.x, tabBar.bottom() - 1.0f),
                     Vec2(tabBar.right(), tabBar.bottom() - 1.0f), theme_.borderColor, clip);
-            float tabX = region.x;
+            const Rect strip(tabBar.x, tabBar.y, tabRight > tabBar.x ? tabRight - tabBar.x : 0.0f, tabBar.height);
+            const Rect stripClip = intersect(strip, clip);
+            fitDockTabs(*dockSpace, slotIndex, strip);
+            float tabX = strip.x - dockSpace->tabScroll[slotIndex];
             for (ct::Vector<DockTabState>::size_type i = 0u; i < dockSpace->tabs.size(); ++i)
             {
                 DockTabState& candidate = dockSpace->tabs[i];
@@ -12038,21 +12117,17 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                 const TextMetrics metrics =
                         measureText(theme_.font, visibleLabel(candidate.title), theme_.fontSize);
                 const float closeSize = candidate.closable ? tabBar.height * 0.55f : 0.0f;
-                const float requestedWidth =
-                        metrics.width + theme_.windowPadding * 2.0f + closeSize;
-                const float remaining = tabRight - tabX;
-                const float tabWidth = requestedWidth < remaining ? requestedWidth : remaining;
-                if (tabWidth <= 0.0f) break;
+                const float tabWidth = candidate.width;
                 const Rect tab(tabX, tabBar.y, tabWidth, tabBar.height);
                 const Rect closeButton(tab.x + tab.width - closeSize - theme_.windowPadding * 0.35f,
                         tab.y + (tab.height - closeSize) * 0.5f, closeSize, closeSize);
-                const bool hovered = itemHovered(tab, clip, candidate.id);
+                const bool hovered = itemHovered(tab, stripClip, candidate.id);
                 const WidgetId closeId = combineIds(candidate.id, 0x444f434b434c4f53ull);
                 // O botão de fechar continua a ser tratado enquanto é dono do press.
                 const bool closeVisible =
                         candidate.closable && (hovered || activeWidget_ == closeId);
-                const bool closeHovered = closeVisible && itemHovered(closeButton, clip, closeId);
-                if (closeVisible && itemClicked(closeButton, clip, closeId, false))
+                const bool closeHovered = closeVisible && itemHovered(closeButton, stripClip, closeId);
+                if (closeVisible && itemClicked(closeButton, stripClip, closeId, false))
                 {
                     if (candidate.id == id && open)
                     {
@@ -12069,7 +12144,7 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                     continue;
                 }
                 const bool pressedHere =
-                        pointerPressedIn(intersect(tab, clip), buttonIndex(PointerButton::Left)) &&
+                        pointerPressedIn(intersect(tab, stripClip), buttonIndex(PointerButton::Left)) &&
                         activeWidget_ == InvalidWidgetId;
                 if (pressedHere)
                 {
@@ -12115,7 +12190,7 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                         dockDragTab_ = InvalidWidgetId;
                     }
                 }
-                else if (itemClicked(tab, clip, candidate.id, false))
+                else if (itemClicked(tab, stripClip, candidate.id, false))
                 {
                     dockSpace->selected[slotIndex] = candidate.id;
                     focusedWidget_ = activeDockSpace_;
@@ -12125,13 +12200,13 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                 const bool selected = dockSpace->selected[slotIndex] == candidate.id;
                 if (selected || hovered)
                     drawList->addRectFilled(tab,
-                            selected ? theme_.inputBg : theme_.selectableHovered, clip);
+                            selected ? theme_.inputBg : theme_.selectableHovered, stripClip);
                 if (selected)
                     drawList->addRectFilled(Rect(tab.x + 4.0f, tab.bottom() - 2.0f,
                                                     tab.width > 8.0f ? tab.width - 8.0f : 0.0f,
                                                     2.0f),
-                            theme_.focusColor, clip);
-                const Rect titleClip = intersect(clip,
+                            theme_.focusColor, stripClip);
+                const Rect titleClip = intersect(stripClip,
                         Rect(tab.x, tab.y,
                                 candidate.closable
                                         ? (closeButton.x > tab.x ? closeButton.x - tab.x : 0.0f)
@@ -12145,15 +12220,15 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                 if (closeVisible)
                 {
                     if (closeHovered)
-                        drawList->addRectFilled(closeButton, theme_.buttonHovered, clip);
+                        drawList->addRectFilled(closeButton, theme_.buttonHovered, stripClip);
                     const float cx = closeButton.x + closeButton.width * 0.5f;
                     const float cy = closeButton.y + closeButton.height * 0.5f;
                     const float radius = closeButton.height * 0.2f;
                     const Color color = closeHovered ? theme_.buttonText : theme_.textDisabled;
                     drawList->addLine(Vec2(cx - radius, cy - radius),
-                            Vec2(cx + radius, cy + radius), color, clip);
+                            Vec2(cx + radius, cy + radius), color, stripClip);
                     drawList->addLine(Vec2(cx + radius, cy - radius),
-                            Vec2(cx - radius, cy + radius), color, clip);
+                            Vec2(cx - radius, cy + radius), color, stripClip);
                 }
                 tabX += tabWidth;
             }
