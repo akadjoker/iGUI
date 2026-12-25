@@ -1809,7 +1809,15 @@ void Context::beginFrame(const FrameInfo& frame)
     nextCharFilter_ = nullptr;
     charFilter_ = nullptr;
     voidMenuOpen_ = false;
+    for (uint32_t i = 0u; i < KeyCodeLimit; ++i)
+    {
+        keyOwner_[i] = keyOwnerNext_[i];
+        keyOwnerNext_[i] = InvalidWidgetId;
+    }
+    previousClaims_.swap(claims_);
+    claims_.clear();
     consumeEvents();
+    if (pointer_.pressed[buttonIndex(PointerButton::Left)]) focusPath_.clear();
     focusOrder_.clear();
     focusWindows_.clear();
     focusTabs_.clear();
@@ -3018,6 +3026,13 @@ bool Context::isMenuOpen() const
 
 bool Context::shortcut(KeyCode key, bool control, bool shift) const
 {
+    if (!shortcutPressed(key, control, shift)) return false;
+    const WidgetId owner = keyOwner_[static_cast<uint32_t>(key)];
+    return owner == InvalidWidgetId || owner == item_.id;
+}
+
+bool Context::shortcutPressed(KeyCode key, bool control, bool shift) const
+{
     // A dropdown/context menu or a modal dialog is on screen and gets first
     // say over the keyboard, same as it already does over the pointer (see
     // pointerBlockedByOpenPopup) - otherwise a caller's F5/Ctrl+S-style
@@ -3043,6 +3058,74 @@ bool Context::shortcut(KeyCode key, bool control, bool shift, bool alt, bool sup
     if (!shortcut(key, control, shift)) return false;
     const uint32_t index = static_cast<uint32_t>(key);
     return keyAlt_[index] == alt && keySuper_[index] == super;
+}
+
+bool Context::shortcut(KeyCode key, ShortcutRoute route, bool control, bool shift, bool alt,
+        bool super)
+{
+    const uint32_t index = static_cast<uint32_t>(key);
+    if (index >= KeyCodeLimit) return false;
+    if (route != ShortcutRoute::Always)
+    {
+        const uint32_t chord = index | (control ? 1u << 16 : 0u) | (shift ? 1u << 17 : 0u) |
+                               (alt ? 1u << 18 : 0u) | (super ? 1u << 19 : 0u);
+        if (!claimShortcut(chord, route)) return false;
+        if (keyOwner_[index] != InvalidWidgetId && keyOwner_[index] != item_.id) return false;
+    }
+    return shortcutPressed(key, control, shift) && keyAlt_[index] == alt &&
+           keySuper_[index] == super;
+}
+
+bool Context::claimShortcut(uint32_t chord, ShortcutRoute route)
+{
+    if (windowBlockedByModal()) return false;
+    const WindowState* window = currentWindow();
+    const bool popup = popupContentIndex_ >= 0;
+    ShortcutClaim mine;
+    mine.chord = chord;
+    mine.score = 1;
+    mine.window = currentWindow_;
+    mine.needsFocus = false;
+    mine.location = combineIds(
+            combineIds(window ? window->id : 1u,
+                    childStack_.empty() ? InvalidWidgetId : childStack_.back().id),
+            static_cast<uint64_t>(popupContentIndex_ + 1));
+    if (route == ShortcutRoute::Focused)
+    {
+        if (!popup)
+        {
+            if (!window || currentWindow_ != focusedWindow_ ||
+                    childStack_.size() > focusPath_.size())
+                return false;
+            for (size_t i = 0u; i < childStack_.size(); ++i)
+                if (childStack_[i].id != focusPath_[i]) return false;
+        }
+        mine.score = 100 + static_cast<int>(childStack_.size()) + (popup ? 50 : 0);
+        mine.needsFocus = !popup;
+    }
+
+    bool wins = true;
+    for (const ShortcutClaim& claim: previousClaims_)
+        if (claim.chord == chord && claim.location != mine.location && claim.score >= mine.score &&
+                (!claim.needsFocus || claim.window == focusedWindow_))
+            wins = false;
+    for (ShortcutClaim& claim: claims_)
+    {
+        if (claim.chord != chord) continue;
+        if (claim.location != mine.location && claim.score >= mine.score) wins = false;
+        if (mine.score > claim.score) claim = mine;
+        return wins;
+    }
+    claims_.push_back(mine);
+    return wins;
+}
+
+void Context::setItemKeyOwner(KeyCode key)
+{
+    const uint32_t index = static_cast<uint32_t>(key);
+    if (index >= KeyCodeLimit || item_.id == InvalidWidgetId || !(item_.hovered || item_.active))
+        return;
+    keyOwner_[index] = keyOwnerNext_[index] = item_.id;
 }
 
 bool Context::isPointerClicked(PointerButton button) const
@@ -13239,6 +13322,10 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     }
     propertyRowActive_ = false;
     childStack_.push_back(state);
+    const uint32_t button = buttonIndex(PointerButton::Left);
+    if (pointer_.pressed[button] && focusPath_.size() + 1u == childStack_.size() &&
+            pointerPressedIn(intersect(state.outer, state.parentClip), button))
+        focusPath_.push_back(id);
     const WidgetId parentId = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     idStack_.push_back(combineIds(parentId, id));
     const float left = content.x - scroll->offsetX;
@@ -16879,6 +16966,10 @@ void Context::consumeEvents()
                     keyShift_[keyIndex] = event.shift;
                     keyAlt_[keyIndex] = event.alt;
                     keySuper_[keyIndex] = event.super;
+                    // Somebody else's key: no navigation, editing or closing with it.
+                    if (keyOwner_[keyIndex] != InvalidWidgetId &&
+                            keyOwner_[keyIndex] != focusedWidget_)
+                        break;
                 }
                 if (event.key == KeyCode::Backspace) backspacePressed_ = true;
                 else if (event.key == KeyCode::Enter)
@@ -17972,8 +18063,11 @@ void Context::navScrollTo(const NavItem& item)
 void Context::navigate()
 {
     navMovedTo_ = InvalidWidgetId;
-    const int x = int(rightPressed_) - int(leftPressed_);
-    const int y = int(downPressed_) - int(upPressed_);
+    // An owned arrow does not navigate, even when its owner has the focus.
+    const auto arrow = [this](bool pressed, KeyCode key)
+    { return int(pressed && keyOwner_[static_cast<uint32_t>(key)] == InvalidWidgetId); };
+    const int x = arrow(rightPressed_, KeyCode::Right) - arrow(leftPressed_, KeyCode::Left);
+    const int y = arrow(downPressed_, KeyCode::Down) - arrow(upPressed_, KeyCode::Up);
     if ((x == 0 && y == 0) || navKeysUsed_ || menuWasOpenAtFrameStart_ ||
             activeWidget_ != InvalidWidgetId || tabConsumedByWidget_)
         return;
@@ -18044,7 +18138,9 @@ void Context::drawNavRing()
 void Context::advanceFocus()
 {
     // Um widget que usou o Tab para si (o editor de código) não perde o foco por ele.
-    if (!tabPressed_ || focusOrder_.empty() || tabConsumedByWidget_) return;
+    if (!tabPressed_ || focusOrder_.empty() || tabConsumedByWidget_ ||
+            keyOwner_[static_cast<uint32_t>(KeyCode::Tab)] != InvalidWidgetId)
+        return;
 
     using Index = ct::Vector<WidgetId>::size_type;
     WindowHandle window = focusedWindow_;

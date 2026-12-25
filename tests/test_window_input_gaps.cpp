@@ -334,6 +334,113 @@ void testWantCapture()
     check(s.context.capturesPointer(), "and back");
 }
 
+void testKeyOwner()
+{
+    Scene s;
+    s.context.setKeyboardNavigation(true);
+    int shortcuts = 0, raw = 0, after = 0, first = 0;
+    bool own = true;
+    const auto build = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        c.button("a", ig::Rect(10.0f, 40.0f, 60.0f, 24.0f));
+        first += c.isItemFocused() ? 1 : 0;
+        if (own) c.setItemKeyOwner(ig::KeyCode::Up);
+        if (own) c.setItemKeyOwner(ig::KeyCode::K);
+        after += c.shortcut(ig::KeyCode::K) ? 1 : 0;
+        c.button("b", ig::Rect(10.0f, 80.0f, 60.0f, 24.0f));
+        shortcuts += c.shortcut(ig::KeyCode::K) ? 1 : 0;
+        raw += c.isKeyPressed(ig::KeyCode::K) ? 1 : 0;
+        c.endWindow();
+    };
+    const float x = kWindow.x + 30.0f;
+    const float yA = drawn(s.frame(build), "a")->position.y + 3.0f;
+    const float yB = drawn(s.frame(build), "b")->position.y + 3.0f;
+    // Focus the second button, then keep the pointer over the first.
+    s.harness.click(x, yB, build);
+    s.move(x, yA, build);
+    s.key(ig::KeyCode::K, build, true);
+    check(after == 1 && shortcuts == 0, "only the code after the owner sees the shortcut");
+    check(raw == 1, "isKeyPressed stays raw");
+    first = 0;
+    s.key(ig::KeyCode::Up, build);
+    check(first == 0, "an owned arrow does not navigate");
+
+    s.move(700.0f, 500.0f, build);
+    s.key(ig::KeyCode::K, build, true);
+    check(shortcuts == 1, "no owner once the pointer leaves");
+    s.key(ig::KeyCode::Up, build);
+    check(first > 0, "and the arrow navigates");
+
+    own = false;
+    s.move(x, yA, build);
+    s.key(ig::KeyCode::K, build, true);
+    check(shortcuts == 2, "default: hovering owns nothing");
+}
+
+void testShortcutRoutes()
+{
+    Scene s;
+    int global = 0, outer = 0, inner = 0, other = 0, always = 0, plain = 0, lone = 0;
+    bool wantInner = true;
+    const ig::Rect side(500.0f, 100.0f, 200.0f, 200.0f);
+    const auto build = [&](ig::Context& c)
+    {
+        global += c.shortcut(ig::KeyCode::S, ig::ShortcutRoute::Global) ? 1 : 0;
+        lone += c.shortcut(ig::KeyCode::G, ig::ShortcutRoute::Global) ? 1 : 0;
+        if (c.beginWindow("w", kWindow))
+        {
+            outer += c.shortcut(ig::KeyCode::S, ig::ShortcutRoute::Focused) ? 1 : 0;
+            if (c.beginChild("child", 80.0f))
+            {
+                c.label("x");
+                if (wantInner)
+                    inner += c.shortcut(ig::KeyCode::S, ig::ShortcutRoute::Focused) ? 1 : 0;
+                c.endChild();
+            }
+            always += c.shortcut(ig::KeyCode::S, ig::ShortcutRoute::Always) ? 1 : 0;
+            plain += c.shortcut(ig::KeyCode::S) ? 1 : 0;
+            c.endWindow();
+        }
+        if (c.beginWindow("side", side))
+        {
+            other += c.shortcut(ig::KeyCode::S, ig::ShortcutRoute::Focused) ? 1 : 0;
+            c.endWindow();
+        }
+    };
+    const auto press = [&]()
+    {
+        global = outer = inner = other = always = plain = 0;
+        s.key(ig::KeyCode::S, build, true);
+    };
+    // The window below the child.
+    s.harness.click(kWindow.x + 100.0f, kWindow.y + kWindow.height - 30.0f, build);
+    s.frame(build);
+    press();
+    check(outer == 1 && inner == 0 && global == 0 && other == 0, "the focused window wins");
+    check(always == 1 && plain == 1, "Always and the plain form do not take part");
+
+    // Inside the child.
+    const ig::Rect text = ig::Rect(drawn(s.frame(build), "x")->position.x,
+            drawn(s.frame(build), "x")->position.y, 4.0f, 4.0f);
+    s.click(text, build);
+    s.frame(build);
+    press();
+    check(inner == 1 && outer == 0 && global == 0, "the focused child beats its window");
+    wantInner = false;
+    s.frame(build);
+    s.frame(build);
+    press();
+    check(outer == 1 && inner == 0, "the window has it when the child stops asking");
+
+    s.harness.click(side.x + 100.0f, side.y + 100.0f, build);
+    s.frame(build);
+    press();
+    check(other == 1 && outer == 0 && global == 0, "another window, another winner");
+    s.key(ig::KeyCode::G, build, true);
+    check(lone == 1, "a global route nobody else wants");
+}
+
 } // namespace
 
 int main()
@@ -342,6 +449,8 @@ int main()
     testImageBackground();
     testCollapsedWindows();
     testWantCapture();
+    testKeyOwner();
+    testShortcutRoutes();
     if (gFailures == 0) printf("window/input gaps: ok\n");
     return gFailures == 0 ? 0 : 1;
 }

@@ -36,6 +36,14 @@ enum class Condition : uint8_t
     Appearing     // each time the window shows up after being away
 };
 
+// Who gets a routed shortcut() when several ask for the same chord.
+enum class ShortcutRoute : uint8_t
+{
+    Focused, // the focused window or child; the innermost one wins
+    Global,  // from anywhere, unless a focused caller wants it
+    Always   // no routing and no key owner
+};
+
 struct WindowState
 {
     WidgetId id;
@@ -1851,6 +1859,16 @@ public:
     /// @brief The same, with all four modifiers matched exactly (the form above
     ///        does not look at Alt and Super).
     bool shortcut(KeyCode key, bool control, bool shift, bool alt, bool super = false) const;
+    /// @brief A shortcut with a route, all four modifiers matched exactly. Call it
+    ///        every frame: who else wants the chord is learnt from the calls, so a
+    ///        stronger caller submitted later is known from the second frame on.
+    ///        The forms above take no part in the routing.
+    bool shortcut(KeyCode key, ShortcutRoute route, bool control = true, bool shift = false,
+            bool alt = false, bool super = false);
+    /// @brief While the last item is hovered or active it owns @p key: shortcut(),
+    ///        keyboard navigation and other widgets do not see it. isKeyPressed()
+    ///        still does.
+    void setItemKeyOwner(KeyCode key);
     // True for every frame the given button is held down, from the press
     // through the frame it's released (inclusive) - not just the one frame
     // it went down. For a caller that needs to tell "the user is actively
@@ -3985,6 +4003,23 @@ private:
     // then must not also push the entry the callback just superseded.
     bool historyTouched_ = false;
     bool keyPressed_[KeyCodeLimit];
+    // setItemKeyOwner(): in force, and what this frame's calls leave for the next.
+    WidgetId keyOwner_[KeyCodeLimit] = {};
+    WidgetId keyOwnerNext_[KeyCodeLimit] = {};
+    struct ShortcutClaim
+    {
+        uint32_t chord;
+        int score;
+        WidgetId location;
+        WindowHandle window;
+        bool needsFocus; // stale once that window loses the focus
+    };
+    ct::Vector<ShortcutClaim> claims_;
+    ct::Vector<ShortcutClaim> previousClaims_;
+    // The children under the last left press, outermost first.
+    ct::Vector<WidgetId> focusPath_;
+    bool shortcutPressed(KeyCode key, bool control, bool shift) const;
+    bool claimShortcut(uint32_t chord, ShortcutRoute route);
     bool keyControl_[KeyCodeLimit];
     bool keyShift_[KeyCodeLimit];
     bool keyAlt_[KeyCodeLimit] = {};
