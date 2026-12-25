@@ -1932,6 +1932,11 @@ struct WidgetFields
     {
         io.value("bgColor", &NodeEditor::bgColor_);
         io.value("gridSnap", &NodeEditor::gridSnap_, 0.0f, 10000.0f);
+        io.value("multiSelect", &NodeEditor::multiSelect_);
+    }
+    static void loaded(NodeEditor& w, const json&)
+    {
+        w.acceptsFocus_ = w.editRequests_ || w.multiSelect_;
     }
     template<typename Io>
     static void fields(Io& io, Timeline*)

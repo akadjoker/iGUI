@@ -152,7 +152,7 @@ public:
     void setEditRequests(bool on)
     {
         editRequests_ = on;
-        acceptsFocus_ = on;
+        acceptsFocus_ = on || multiSelect_;
     }
     bool editRequests() const
     {
@@ -161,8 +161,25 @@ public:
     /// @brief Select one node (and no other); no signal.
     void selectNode(int nodeId);
     void clearSelection();
-    /// @brief The selected node, -1 when there is none.
+    /// @brief The selected node (the first one with several), -1 when there is none.
     int selectedNode() const;
+
+    /// @brief Several nodes at once (off by default): Ctrl and Shift clicks, a selection box dragged
+    ///        on the background (the middle button still pans), group moves, Ctrl+A, the arrows and
+    ///        Escape. Turning it off keeps the first selected node.
+    void setMultiSelect(bool on);
+    /// @brief Whether several nodes can be selected.
+    bool multiSelect() const
+    {
+        return multiSelect_;
+    }
+    /// @brief The selected nodes in ascending order; @p out is cleared first.
+    void selectedNodes(ct::Vector<int>& out) const;
+    /// @brief Select these nodes and no other; bad ids are ignored, no signal. Without multi
+    ///        selection only the first good one is taken.
+    void setSelectedNodes(const ct::Vector<int>& ids);
+    /// @brief Select every node (multi selection only); no signal.
+    void selectAll();
     /// @brief Show every node: at the next paint, and again when the editor changes size until it
     /// is panned
     ///        or zoomed by hand.
@@ -178,6 +195,9 @@ public:
     }
     /// @brief Fit all nodes into the view.
     void fitView();
+    /// @brief Set the pan (graph coordinates of the top left corner) and the zoom (0.2 to 4), and
+    ///        stop the automatic fit. A value that is not a number keeps the current one.
+    void setView(float panX, float panY, float zoom);
     /// @brief Get the horizontal pan offset.
     float panX() const
     {
@@ -203,6 +223,8 @@ public:
 
     /// @brief Emitted when a node is selected.
     Signal<int> onNodeSelected;
+    /// @brief Multi selection: emitted once per user gesture that changed the set of selected nodes.
+    Signal<> selectionSetChanged;
     /// @brief Emitted when a link is created.
     Signal<int, int> onLinkCreated;
     /// @brief Emitted when a link is removed.
@@ -265,7 +287,8 @@ private:
         None,
         Pan,
         MoveNode,
-        ConnectPin
+        ConnectPin,
+        Box
     };
     DragMode dragMode_ = DragMode::None;
     void endDrag();
@@ -277,6 +300,31 @@ private:
     int connSrcNode_ = -1, connSrcPin_ = -1;
     float connEndX_ = 0, connEndY_ = 0;
     ct::Vector<Vec2> linkPoints_; // the points of one link curve, kept between paints so a frame does not allocate
+
+    // Multi selection
+    struct DragStart
+    {
+        int node;
+        float x, y;
+    };
+    bool multiSelect_ = false;
+    ct::Vector<DragStart> dragGroup_; // where the selected nodes were at the press, ascending
+    ct::Vector<uint8_t> selBefore_;   // the set at the press of a box
+    bool dragStarted_ = false;        // the pointer went past the threshold
+    bool reduceOnRelease_ = false;
+    bool boxAdd_ = false;
+    float boxAnchorX_ = 0, boxAnchorY_ = 0; // graph space, so that the wheel keeps the corner in place
+    float boxX_ = 0, boxY_ = 0;             // screen
+    static constexpr float kDragThreshold = 3.0f;
+
+    void readSelection(ct::Vector<uint8_t>& out) const;
+    bool selectionDiffers(const ct::Vector<uint8_t>& before) const;
+    void pressNode(int nodeId, MouseEvent& e);
+    void releaseMulti(DragMode mode, int grabbed);
+    void updateBox();
+    void cancelDrag();
+    void keyMulti(KeyEvent& e);
+    void paintBox(PaintContext& ctx);
 
     // Layout constants
     static constexpr float kNodeHeaderH = 24;

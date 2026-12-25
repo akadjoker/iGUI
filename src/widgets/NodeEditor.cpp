@@ -1,5 +1,6 @@
 #include "NodeEditor.hpp"
 #include "Theme.hpp"
+#include "WidgetApp.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -54,6 +55,17 @@ void NodeEditor::removeNode(int nodeId)
     if ((dragMode_ == DragMode::MoveNode && dragNode_ == nodeId) ||
             (dragMode_ == DragMode::ConnectPin && connSrcNode_ == nodeId))
         endDrag();
+    for (size_t i = 0; i < dragGroup_.size();)
+    {
+        if (dragGroup_[i].node == nodeId)
+        {
+            dragGroup_.erase(dragGroup_.begin() + i);
+            continue;
+        }
+        if (dragGroup_[i].node > nodeId) --dragGroup_[i].node;
+        ++i;
+    }
+    if (nodeId < static_cast<int>(selBefore_.size())) selBefore_.erase(selBefore_.begin() + nodeId);
     if (dragNode_ > nodeId) --dragNode_;
     if (connSrcNode_ > nodeId) --connSrcNode_;
     // Fix link indices after removal
@@ -72,6 +84,10 @@ void NodeEditor::endDrag()
     connSrcNode_ = -1;
     connSrcPin_ = -1;
     dragMoved_ = false;
+    dragStarted_ = false;
+    reduceOnRelease_ = false;
+    dragGroup_.clear();
+    selBefore_.clear();
 }
 
 void NodeEditor::clearAll()
@@ -203,6 +219,261 @@ int NodeEditor::selectedNode() const
     for (size_t i = 0; i < nodes_.size(); ++i)
         if (nodes_[i].selected) return static_cast<int>(i);
     return -1;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Multi selection
+// ─────────────────────────────────────────────────────────────────────────────
+
+void NodeEditor::setMultiSelect(bool on)
+{
+    if (on == multiSelect_) return;
+    multiSelect_ = on;
+    acceptsFocus_ = editRequests_ || multiSelect_;
+    if (on) return;
+    if (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode) endDrag();
+    selectNode(selectedNode());
+}
+
+void NodeEditor::selectedNodes(ct::Vector<int>& out) const
+{
+    out.clear();
+    for (size_t i = 0; i < nodes_.size(); ++i)
+        if (nodes_[i].selected) out.push_back(static_cast<int>(i));
+}
+
+void NodeEditor::setSelectedNodes(const ct::Vector<int>& ids)
+{
+    for (auto& n: nodes_) n.selected = false;
+    for (int id: ids)
+    {
+        if (id < 0 || id >= static_cast<int>(nodes_.size())) continue;
+        nodes_[id].selected = true;
+        if (!multiSelect_) break;
+    }
+    markDirty();
+}
+
+void NodeEditor::selectAll()
+{
+    if (!multiSelect_) return;
+    for (auto& n: nodes_) n.selected = true;
+    markDirty();
+}
+
+void NodeEditor::setView(float panX, float panY, float zoom)
+{
+    panX_ = Math::sane(panX, panX_, -1e7f, 1e7f);
+    panY_ = Math::sane(panY, panY_, -1e7f, 1e7f);
+    zoom_ = Math::sane(zoom, zoom_, 0.2f, 4.0f);
+    fitPending_ = false;
+    autoFit_ = false;
+    markDirty();
+}
+
+void NodeEditor::readSelection(ct::Vector<uint8_t>& out) const
+{
+    out.clear();
+    for (const auto& n: nodes_) out.push_back(n.selected ? 1 : 0);
+}
+
+bool NodeEditor::selectionDiffers(const ct::Vector<uint8_t>& before) const
+{
+    for (size_t i = 0; i < nodes_.size(); ++i)
+        if (nodes_[i].selected != (i < before.size() && before[i] != 0)) return true;
+    return false;
+}
+
+void NodeEditor::pressNode(int nodeId, MouseEvent& e)
+{
+    ct::Vector<uint8_t> before;
+    readSelection(before);
+    endDrag();
+    const bool plain = !e.ctrl && !e.shift;
+    Node& n = nodes_[nodeId];
+    if (e.ctrl) n.selected = !n.selected;
+    else if (e.shift)
+        n.selected = true;
+    else if (!n.selected)
+        selectNode(nodeId);
+    else
+        reduceOnRelease_ = true;
+
+    if (n.selected)
+    {
+        dragMode_ = DragMode::MoveNode;
+        dragNode_ = nodeId;
+        dragStartX_ = e.x;
+        dragStartY_ = e.y;
+        nodeStartX_ = n.x;
+        nodeStartY_ = n.y;
+        for (size_t i = 0; i < nodes_.size(); ++i)
+            if (nodes_[i].selected) dragGroup_.push_back({ static_cast<int>(i), nodes_[i].x, nodes_[i].y });
+    }
+    e.consumed = true;
+    markDirty();
+    const bool twice = e.clickCount >= 2;
+    if (selectionDiffers(before) && WidgetApp::instance().emitGone(this, selectionSetChanged)) return;
+    // (a handler may have removed nodes: dragNode_ follows the pressed one, or is -1)
+    if (!plain || dragNode_ < 0) return;
+    if (twice) onNodeActivated.emit(dragNode_);
+    else
+        onNodeSelected.emit(dragNode_);
+}
+
+void NodeEditor::updateBox()
+{
+    const float ax = gx(boxAnchorX_), ay = gy(boxAnchorY_);
+    const float x0 = fminf(ax, boxX_), x1 = fmaxf(ax, boxX_);
+    const float y0 = fminf(ay, boxY_), y1 = fmaxf(ay, boxY_);
+    for (size_t i = 0; i < nodes_.size(); ++i)
+    {
+        Node& n = nodes_[i];
+        const float nx = gx(n.x), ny = gy(n.y);
+        const bool touched = nx <= x1 && nx + n.w * zoom_ >= x0 && ny <= y1 && ny + nodeHeight(n) * zoom_ >= y0;
+        n.selected = touched || (boxAdd_ && i < selBefore_.size() && selBefore_[i] != 0);
+    }
+    markDirty();
+}
+
+void NodeEditor::releaseMulti(DragMode mode, int grabbed)
+{
+    WidgetApp& app = WidgetApp::instance();
+    if (mode == DragMode::Box)
+    {
+        const bool boxed = dragStarted_, add = boxAdd_;
+        if (!boxed && !add)
+            for (auto& n: nodes_) n.selected = false;
+        const bool changed = selectionDiffers(selBefore_);
+        endDrag();
+        if (changed && app.emitGone(this, selectionSetChanged)) return;
+        if (!boxed && !add) onNothingSelected.emit();
+        return;
+    }
+    if (!dragStarted_)
+    {
+        const bool reduce = reduceOnRelease_ && grabbed >= 0 && grabbed < static_cast<int>(nodes_.size());
+        endDrag();
+        if (!reduce) return;
+        ct::Vector<uint8_t> before;
+        readSelection(before);
+        selectNode(grabbed);
+        if (selectionDiffers(before)) selectionSetChanged.emit();
+        return;
+    }
+    ct::Vector<int> moved;
+    for (const DragStart& s: dragGroup_)
+        if (s.node < static_cast<int>(nodes_.size()) && (nodes_[s.node].x != s.x || nodes_[s.node].y != s.y))
+            moved.push_back(s.node);
+    endDrag();
+    for (size_t k = moved.size(); k-- > 0;)
+    {
+        const int i = moved[k];
+        if (i >= static_cast<int>(nodes_.size())) continue;
+        if (app.emitGone(this, onNodeMoved, i, nodes_[i].x, nodes_[i].y)) return;
+    }
+}
+
+void NodeEditor::cancelDrag()
+{
+    if (dragMode_ == DragMode::Box)
+    {
+        for (size_t i = 0; i < nodes_.size(); ++i) nodes_[i].selected = i < selBefore_.size() && selBefore_[i] != 0;
+    }
+    else
+    {
+        for (const DragStart& s: dragGroup_)
+        {
+            if (s.node >= static_cast<int>(nodes_.size())) continue;
+            nodes_[s.node].x = s.x;
+            nodes_[s.node].y = s.y;
+        }
+    }
+    endDrag();
+    markDirty();
+}
+
+void NodeEditor::keyMulti(KeyEvent& e)
+{
+    WidgetApp& app = WidgetApp::instance();
+    if (e.key == Key::Escape)
+    {
+        if (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode)
+        {
+            e.consumed = true;
+            cancelDrag();
+        }
+        else if (dragMode_ == DragMode::None && selectedNode() >= 0)
+        {
+            e.consumed = true;
+            clearSelection();
+            selectionSetChanged.emit();
+        }
+        return;
+    }
+    if (dragMode_ != DragMode::None) return;
+    if (e.ctrl && e.key == Key::A)
+    {
+        e.consumed = true;
+        ct::Vector<uint8_t> before;
+        readSelection(before);
+        selectAll();
+        if (selectionDiffers(before)) selectionSetChanged.emit();
+        return;
+    }
+    const float step = gridSnap_ > 0.0f && gridSnap_ < 1e6f ? gridSnap_ : 1.0f;
+    float dx = 0.0f, dy = 0.0f;
+    if (!e.ctrl && !e.alt)
+    {
+        if (e.key == Key::Left) dx = -step;
+        else if (e.key == Key::Right)
+            dx = step;
+        else if (e.key == Key::Up)
+            dy = -step;
+        else if (e.key == Key::Down)
+            dy = step;
+    }
+    const bool remove = editRequests_ && e.key == Key::Delete;
+    if (dx == 0.0f && dy == 0.0f && !remove) return;
+    ct::Vector<int> ids;
+    selectedNodes(ids);
+    if (ids.empty() && !remove) return;
+    e.consumed = true;
+    if (!remove)
+    {
+        for (int i: ids)
+        {
+            nodes_[i].x += dx;
+            nodes_[i].y += dy;
+        }
+        markDirty();
+    }
+    for (size_t k = ids.size(); k-- > 0;)
+    {
+        const int i = ids[k];
+        if (i >= static_cast<int>(nodes_.size())) continue;
+        if (remove)
+        {
+            if (app.emitGone(this, onNodeDeleteRequested, i)) return;
+        }
+        else if (app.emitGone(this, onNodeMoved, i, nodes_[i].x, nodes_[i].y))
+            return;
+    }
+}
+
+void NodeEditor::paintBox(PaintContext& ctx)
+{
+    const float ax = gx(boxAnchorX_), ay = gy(boxAnchorY_);
+    const float x0 = fminf(ax, boxX_), x1 = fmaxf(ax, boxX_);
+    const float y0 = fminf(ay, boxY_), y1 = fmaxf(ay, boxY_);
+    // (the colours of the Timeline's box)
+    ctx.fill.SetColor(255, 200, 60, 36);
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.fill.SetColor(255, 200, 60, 200);
+    ctx.fillRect(x0, y0, x1 - x0, 1);
+    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
+    ctx.fillRect(x0, y0, 1, y1 - y0);
+    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
 }
 
 void NodeEditor::fitAll()
@@ -498,6 +769,13 @@ NodeEditor::NodeHit NodeEditor::hitTest(float mx, float my) const
 
 void NodeEditor::onMousePress(MouseEvent& e)
 {
+    // Another button does not break into a box or a group move
+    if (multiSelect_ && e.button != 0 && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))
+    {
+        e.consumed = true;
+        return;
+    }
+
     // ── Middle button → pan ──────────────────────────────────────────────
     if (e.button == 2)
     {
@@ -551,8 +829,25 @@ void NodeEditor::onMousePress(MouseEvent& e)
             const auto hit = hitTest(e.x, e.y);
             if (hit.node >= 0)
             {
-                selectNode(hit.node);
-                onNodeSelected.emit(hit.node);
+                // With several selected, a right click on one of them keeps them
+                if (!multiSelect_ || !nodes_[hit.node].selected)
+                {
+                    ct::Vector<uint8_t> before;
+                    if (multiSelect_) readSelection(before);
+                    selectNode(hit.node);
+                    if (multiSelect_ && selectionDiffers(before))
+                    {
+                        if (WidgetApp::instance().emitGone(this, selectionSetChanged) || hit.node >= nodeCount()) return;
+                    }
+                    onNodeSelected.emit(hit.node);
+                }
+                else
+                {
+                    ct::Vector<int> ids;
+                    selectedNodes(ids);
+                    if (ids.size() == 1) onNodeSelected.emit(hit.node);
+                }
+                if (hit.node >= nodeCount()) return;
                 onNodeContextRequested.emit(hit.node, e.x, e.y);
                 return;
             }
@@ -611,6 +906,11 @@ void NodeEditor::onMousePress(MouseEvent& e)
     }
 
     // Node body hit → select + start move
+    if (hit.node >= 0 && multiSelect_)
+    {
+        pressNode(hit.node, e);
+        return;
+    }
     if (hit.node >= 0)
     {
         for (auto& n: nodes_) n.selected = false;
@@ -631,6 +931,21 @@ void NodeEditor::onMousePress(MouseEvent& e)
         return;
     }
 
+    // Background with multi selection → box
+    if (multiSelect_)
+    {
+        endDrag();
+        dragMode_ = DragMode::Box;
+        dragStartX_ = boxX_ = e.x;
+        dragStartY_ = boxY_ = e.y;
+        boxAnchorX_ = sx(e.x);
+        boxAnchorY_ = sy(e.y);
+        boxAdd_ = e.ctrl || e.shift;
+        readSelection(selBefore_);
+        e.consumed = true;
+        return;
+    }
+
     // Background → deselect + pan
     for (auto& n: nodes_) n.selected = false;
     autoFit_ = false;
@@ -645,6 +960,14 @@ void NodeEditor::onMousePress(MouseEvent& e)
 
 void NodeEditor::onMouseRelease(MouseEvent& e)
 {
+    if (multiSelect_ && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))
+    {
+        e.consumed = true;
+        if (e.button != 0) return;
+        markDirty();
+        releaseMulti(dragMode_, dragNode_);
+        return;
+    }
     const DragMode mode = dragMode_;
     const int movedNode = dragNode_;
     const int srcNode = connSrcNode_;
@@ -702,6 +1025,19 @@ void NodeEditor::onMouseMove(MouseEvent& e)
         markDirty();
         e.consumed = true;
     }
+    else if ((dragMode_ == DragMode::Box || (dragMode_ == DragMode::MoveNode && multiSelect_)) && !dragStarted_ &&
+             fabsf(e.x - dragStartX_) < kDragThreshold && fabsf(e.y - dragStartY_) < kDragThreshold)
+    {
+        e.consumed = true;
+    }
+    else if (dragMode_ == DragMode::Box)
+    {
+        dragStarted_ = true;
+        boxX_ = e.x;
+        boxY_ = e.y;
+        updateBox();
+        e.consumed = true;
+    }
     else if (dragMode_ == DragMode::MoveNode && dragNode_ >= 0)
     {
         float dx = (e.x - dragStartX_) / zoom_;
@@ -715,6 +1051,17 @@ void NodeEditor::onMouseMove(MouseEvent& e)
         }
         nodes_[dragNode_].x = nx;
         nodes_[dragNode_].y = ny;
+        if (multiSelect_)
+        {
+            dragStarted_ = true;
+            // The others keep their places around the grabbed one
+            for (const DragStart& s: dragGroup_)
+            {
+                if (s.node == dragNode_ || s.node >= static_cast<int>(nodes_.size())) continue;
+                nodes_[s.node].x = s.x + (nx - nodeStartX_);
+                nodes_[s.node].y = s.y + (ny - nodeStartY_);
+            }
+        }
         if (nx != nodeStartX_ || ny != nodeStartY_) dragMoved_ = true;
         markDirty();
         e.consumed = true;
@@ -741,6 +1088,7 @@ void NodeEditor::onMouseScroll(MouseEvent& e)
     float my = (e.y - b.y) / oldZoom + panY_;
     panX_ = mx - (e.x - b.x) / zoom_;
     panY_ = my - (e.y - b.y) / zoom_;
+    if (dragMode_ == DragMode::Box && dragStarted_) updateBox();
 
     markDirty();
     e.consumed = true;
@@ -748,6 +1096,11 @@ void NodeEditor::onMouseScroll(MouseEvent& e)
 
 void NodeEditor::onKeyPress(KeyEvent& e)
 {
+    if (multiSelect_)
+    {
+        keyMulti(e);
+        return;
+    }
     if (!editRequests_ || e.key != Key::Delete) return;
     const int selected = selectedNode();
     e.consumed = true;
@@ -778,6 +1131,7 @@ void NodeEditor::paint(PaintContext& ctx)
     paintLinks(ctx, b);
     paintNodes(ctx, b);
     if (dragMode_ == DragMode::ConnectPin) paintDragLink(ctx);
+    if (dragMode_ == DragMode::Box && dragStarted_) paintBox(ctx);
 
     // Thin border
     ctx.fill.SetColor(ec.nodeBorder);
