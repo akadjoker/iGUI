@@ -1912,6 +1912,8 @@ struct WidgetFields
         io.value("path", &AssetBrowser::path_);
         io.name("view", &AssetBrowser::viewMode_, kViews);
         io.value("thumbSize", &AssetBrowser::thumbSize_, 24.0f, 10000.0f);
+        io.value("multiSelect", &AssetBrowser::multiSelect_);
+        io.value("rename", &AssetBrowser::renameEnabled_);
     }
     template<typename Io>
     static void fields(Io& io, ThumbnailGrid*)
