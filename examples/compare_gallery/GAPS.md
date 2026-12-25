@@ -770,8 +770,15 @@ Continua em falta neste nível:
       vigor pelo novo `Context::theme()` (o `GetStyle()` do ImGui), com um "Revert"
       para o estado em que o editor o encontrou. *Onde:* `examples/compare_gallery/
       GalleryIgui.cpp` (`kThemeSizes`/`kThemeColors`), `src/Gui.cpp` (`theme()`).
-- [ ] **Log de debug** das ações do contexto (cliques, ids que reagem) para
-      resolver sobreposições de ids.
+- [x] **Log de debug** das ações do contexto (`setDebugLog`, `debugLogCount`,
+      `debugLogEntry`, `clearDebugLog`): um anel de 256 entradas (carregado, clicado,
+      ativado, desativado, foco, popup aberto e fechado, janela levantada) e o aviso
+      de dois itens diferentes com o mesmo id no frame. Desligado não guarda nada.
+      *O que falta:* uma janela que o mostre; o choque de ids não se vê nos itens
+      que não passam por `itemHovered`/`itemClicked` (barras de rolagem, pegas de
+      tabelas e do dock), e um popup aberto e fechado no mesmo frame não aparece.
+      *Onde:* `src/Gui.cpp` (`debugSubmit`/`debugEndFrame`),
+      `tests/test_context_debug.cpp`.
 - [x] **Style vars** (`pushStyleColor`/`pushStyleVar`): o campo do tema é um
       ponteiro para membro (`&Theme::buttonBackground`, `&Theme::widgetHeight`), por
       isso qualquer campo vale sem uma lista a manter. Pilha de 16 níveis, o pop

@@ -552,6 +552,30 @@ struct FaderStyle
     static FaderStyle accent(const Color& color);
 };
 
+/// @brief What an entry of the debug log records (see Context::setDebugLog).
+enum class DebugEvent : uint8_t
+{
+    None,
+    Pressed,
+    Clicked,
+    Activated,
+    Deactivated,
+    FocusChanged,
+    PopupOpened,
+    PopupClosed,
+    WindowRaised,
+    IdClash
+};
+
+/// @brief One line of the debug log. The label is empty when it was not at hand.
+struct DebugEntry
+{
+    uint64_t frame = 0u;
+    WidgetId id = 0u;
+    DebugEvent kind = DebugEvent::None;
+    char label[24] = {};
+};
+
 class Context
 {
 public:
@@ -748,6 +772,19 @@ public:
     // depois da janela do demo, como o demo do ImGui: um campo mexido aparece no
     // frame seguinte, e o que se vê a ser mexido é o valor antigo).
     Theme& theme();
+    /// @brief Record what the context does, and report two different items
+    ///        submitted with one id in a frame (IdClash, once when it starts).
+    ///        Off by default; turning it off frees the log.
+    void setDebugLog(bool enabled);
+    bool debugLog() const { return debug_ != nullptr; }
+    /// @brief Drops the entries, the log stays on.
+    void clearDebugLog();
+    /// @brief Entries held, at most debugLogCapacity(); the oldest fall out.
+    int debugLogCount() const;
+    static int debugLogCapacity() { return 256; }
+    /// @brief Entry 0 is the oldest; a bad index gives an entry of kind None.
+    DebugEntry debugLogEntry(int index) const;
+
     // Turns the whole interface off: beginWindow() and messageBox() show
     // nothing, pushEvent() drops its events, and the widget state that was
     // under the pointer is released. Windows and their positions are kept, so
@@ -3044,6 +3081,13 @@ private:
         double start = 0.0;
         uint32_t button = 0;
     };
+    struct DebugState;
+    DebugState* debug_ = nullptr;
+    void debugNote(DebugEvent kind, WidgetId id);
+    void debugSubmit(WidgetId id, unsigned role);
+    void debugLabel(StringView text) const;
+    void debugEndFrame();
+    int debugPopups(WidgetId* out) const;
     bool clickEffect_ = false;
     float clickEffectSeconds_ = 0.5f;
     ct::Vector<ClickRipple> clickRipples_;

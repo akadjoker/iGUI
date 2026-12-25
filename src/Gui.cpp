@@ -1160,6 +1160,43 @@ Context::PointerState::PointerState()
     }
 }
 
+struct Context::DebugState
+{
+    struct Seen
+    {
+        unsigned roles = 0u;
+        char label[24] = {};
+    };
+    static const int kCapacity = 256;
+    static const int kPopups = 11;
+
+    DebugEntry ring[kCapacity];
+    int head = 0;
+    int count = 0;
+    bool query = false;
+    char pending[24] = {};
+    ct::HashMap<WidgetId, Seen> seen;
+    ct::HashMap<WidgetId, uint64_t> clashFrames;
+    WidgetId active = InvalidWidgetId;
+    WidgetId focused = InvalidWidgetId;
+    WidgetId popups[kPopups] = {};
+    int popupCount = 0;
+    uint64_t topZ = 0u;
+
+    void add(uint64_t frame, DebugEvent kind, WidgetId id)
+    {
+        DebugEntry& entry = ring[(head + count) % kCapacity];
+        if (count < kCapacity) ++count;
+        else
+            head = (head + 1) % kCapacity;
+        entry.frame = frame;
+        entry.kind = kind;
+        entry.id = id;
+        const Seen* item = seen.find(id);
+        for (int i = 0; i < 24; ++i) entry.label[i] = item ? item->label[i] : '\0';
+    }
+};
+
 Context::Context(Backend& backend, TextProvider* textProvider)
         : backend_(backend),
           textProvider_(textProvider),
@@ -1578,6 +1615,7 @@ void Context::beginFrame(const FrameInfo& frame)
     focusTabs_.clear();
     tabOrderStack_.clear();
     focusSeen_.clear();
+    if (debug_) debug_->seen.clear();
     if (windowStep_ != 0) focusNextWindow(windowStep_);
     windowStep_ = 0;
     textInputTakesTab_ = false;
@@ -1766,6 +1804,7 @@ const DrawData& Context::endFrame()
         appliedPointerCursor_ = pointerCursor_;
         backend_.setPointerCursor(pointerCursor_);
     }
+    if (debug_) debugEndFrame();
     return drawData_;
 }
 
@@ -1877,6 +1916,8 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     const WidgetId id = hashText(title);
     WindowState* window = getOrCreateWindow(id, title, initialBounds);
     if (!window) return false;
+    // The buttons of the title bar have no label of their own.
+    if (debug_) debugLabel(title);
 
     window->showTitleBar = options.titleBar;
     window->showWindowControls = options.titleBar;
@@ -4672,6 +4713,11 @@ void Context::openPopupSized(StringView idText, const Vec2& position, const Vec2
         popups_[index].id = id;
     }
     PopupEntry& entry = popups_[index];
+    if (debug_)
+    {
+        debugLabel(idText);
+        debugSubmit(id, 0u);
+    }
     entry.open = true;
     entry.modal = false;
     entry.position = position;
@@ -6358,7 +6404,11 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
     }
     if (edit->editing)
     {
-        if (inputText(labelText, edit->text, bounds))
+        // The field is this same item, not a second one with its id.
+        if (debug_) debug_->query = true;
+        const bool typed = inputText(labelText, edit->text, bounds);
+        if (debug_) debug_->query = false;
+        if (typed)
         {
             double parsed = value;
             if (parseNumericValue(edit->text, parsed, integer, singlePrecision, valueFormat,
@@ -9316,12 +9366,18 @@ bool Context::isHovered(StringView idText, const Rect& bounds)
     if (!currentWindow()) return false;
     const Rect rect = contentRect(bounds);
     const WidgetId id = combineIds(makeWidgetId(idText), 0x494e56495349424cull);
-    return itemHovered(rect, contentClip(), id);
+    if (debug_) debug_->query = true;
+    const bool hovered = itemHovered(rect, contentClip(), id);
+    if (debug_) debug_->query = false;
+    return hovered;
 }
 
 bool Context::isClicked(StringView idText, const Rect& bounds)
 {
-    return invisibleButton(idText, bounds);
+    if (debug_) debug_->query = true;
+    const bool clicked = invisibleButton(idText, bounds);
+    if (debug_) debug_->query = false;
+    return clicked;
 }
 
 void Context::drawRectFilled(const Rect& bounds, const Color& color)
@@ -14344,8 +14400,145 @@ WidgetId Context::combineIds(WidgetId a, WidgetId b)
 
 WidgetId Context::makeWidgetId(StringView labelText) const
 {
+    if (debug_) debugLabel(labelText);
     const WidgetId parent = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     return combineIds(parent, hashText(labelText));
+}
+
+void Context::setDebugLog(bool enabled)
+{
+    if (enabled == (debug_ != nullptr)) return;
+    if (!enabled)
+    {
+        delete debug_;
+        debug_ = nullptr;
+        return;
+    }
+    debug_ = new DebugState();
+    // What is already open or focused is not news.
+    debug_->active = activeWidget_;
+    debug_->focused = focusedWidget_;
+    debug_->popupCount = debugPopups(debug_->popups);
+    debug_->topZ = nextZOrder_ - 1u;
+}
+
+void Context::clearDebugLog()
+{
+    if (!debug_) return;
+    debug_->head = 0;
+    debug_->count = 0;
+    debug_->clashFrames.clear();
+}
+
+int Context::debugLogCount() const
+{
+    return debug_ ? debug_->count : 0;
+}
+
+DebugEntry Context::debugLogEntry(int index) const
+{
+    if (!debug_ || index < 0 || index >= debug_->count) return DebugEntry();
+    return debug_->ring[(debug_->head + index) % DebugState::kCapacity];
+}
+
+void Context::debugLabel(StringView text) const
+{
+    text = visibleLabel(text);
+    StringView::size_type size = text.size();
+    if (size > 23u)
+    {
+        size = 23u;
+        // Not in the middle of a UTF-8 sequence.
+        while (size > 0u && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) --size;
+    }
+    for (StringView::size_type i = 0; i < 24u; ++i) debug_->pending[i] = i < size ? text[i] : '\0';
+}
+
+void Context::debugNote(DebugEvent kind, WidgetId id)
+{
+    debug_->add(frameNumber_, kind, id);
+}
+
+// An id seen again by the same entry point is a second item: a widget asks each
+// of them once a frame, however many it goes through.
+void Context::debugSubmit(WidgetId id, unsigned role)
+{
+    if (debug_->query || tooltipOpen_ || id == InvalidWidgetId) return;
+    DebugState::Seen& item = debug_->seen[id];
+    if (debug_->pending[0] != '\0')
+    {
+        for (int i = 0; i < 24; ++i) item.label[i] = debug_->pending[i];
+        debug_->pending[0] = '\0';
+    }
+    const bool again = (item.roles & role) != 0u;
+    item.roles |= role;
+    if (!again) return;
+    uint64_t* last = debug_->clashFrames.find(id);
+    const bool news = !last || *last + 1u < frameNumber_;
+    debug_->clashFrames[id] = frameNumber_;
+    if (news) debugNote(DebugEvent::IdClash, id);
+}
+
+int Context::debugPopups(WidgetId* out) const
+{
+    int count = 0;
+    for (int i = 0; i < popupDepth_; ++i)
+        if (popups_[i].open) out[count++] = popups_[i].id;
+    if (openCombo_ != InvalidWidgetId) out[count++] = openCombo_;
+    if (openMenu_ != InvalidWidgetId) out[count++] = openMenu_;
+    if (openContextMenu_ != InvalidWidgetId) out[count++] = openContextMenu_;
+    return count;
+}
+
+void Context::debugEndFrame()
+{
+    DebugState& log = *debug_;
+    if (log.active != activeWidget_)
+    {
+        if (log.active != InvalidWidgetId) debugNote(DebugEvent::Deactivated, log.active);
+        if (activeWidget_ != InvalidWidgetId) debugNote(DebugEvent::Activated, activeWidget_);
+        log.active = activeWidget_;
+    }
+    if (log.focused != focusedWidget_)
+    {
+        debugNote(DebugEvent::FocusChanged, focusedWidget_);
+        log.focused = focusedWidget_;
+    }
+
+    WidgetId open[DebugState::kPopups];
+    const int openCount = debugPopups(open);
+    for (int i = 0; i < log.popupCount; ++i)
+    {
+        bool still = false;
+        for (int j = 0; j < openCount; ++j) still = still || open[j] == log.popups[i];
+        if (!still) debugNote(DebugEvent::PopupClosed, log.popups[i]);
+    }
+    for (int j = 0; j < openCount; ++j)
+    {
+        bool was = false;
+        for (int i = 0; i < log.popupCount; ++i) was = was || log.popups[i] == open[j];
+        if (!was) debugNote(DebugEvent::PopupOpened, open[j]);
+    }
+    for (int j = 0; j < openCount; ++j) log.popups[j] = open[j];
+    log.popupCount = openCount;
+
+    for (ct::Vector<WindowHandle>::size_type i = windowOrder_.size(); i > 0u; --i)
+    {
+        const WindowState* window = windows_.get(windowOrder_[i - 1u]);
+        if (!window || !window->open || window->lastFrame != frameNumber_ ||
+                windowOrder_[i - 1u] == mainMenuBarWindow_)
+            continue;
+        if (window->zOrder > log.topZ)
+        {
+            debugLabel(window->title);
+            DebugState::Seen& item = log.seen[window->id];
+            for (int c = 0; c < 24; ++c) item.label[c] = log.pending[c];
+            log.pending[0] = '\0';
+            debugNote(DebugEvent::WindowRaised, window->id);
+        }
+        log.topZ = window->zOrder;
+        break;
+    }
 }
 
 void Context::consumeEvents()
@@ -14837,6 +15030,7 @@ WindowState* Context::getOrCreateWindow(WidgetId id, StringView title, const Rec
 Context::~Context()
 {
     saveWindowState();
+    delete debug_;
 }
 
 void Context::setWindowStatePath(const String& path)
@@ -15117,6 +15311,7 @@ Rect Context::tableFrameClip() const
 
 bool Context::itemHovered(const Rect& rect, const Rect& clip, WidgetId id)
 {
+    if (debug_) debugSubmit(id, 1u);
     lastItemId_ = id;
     // Um item novo limpa o estado do anterior: o que é do item (hover, clique,
     // edição) é dele, e as consultas do item (isItemHovered e companhia) só
@@ -15227,6 +15422,7 @@ void Context::setHoverDelay(float seconds)
 
 bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool focusable)
 {
+    if (debug_) debugSubmit(id, 2u);
     // Pode ser o único teste do item (o invisibleButton): o estado dele é
     // limpo aqui também, não só no itemHovered.
     item_.id = id;
@@ -15253,6 +15449,7 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
         if (activeWidget_ != id) activeWidgetEdited_ = false;
         activeWidget_ = id;
         focusedWidget_ = id;
+        if (debug_) debugNote(DebugEvent::Pressed, id);
     }
 
     const bool releasedHere =
@@ -15263,6 +15460,7 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     const bool asked = activatedItem_ == id;
     if (asked) activatedItem_ = InvalidWidgetId;
     const bool activated = clicked || asked || (focusedWidget_ == id && enterPressed_);
+    if (debug_ && activated) debugNote(DebugEvent::Clicked, id);
     item_.clicked = activated;
     item_.doubleClicked = activated && doubleClicked;
     item_.active = activeWidget_ == id;
@@ -15563,6 +15761,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
     item_.activated = item_.active && activeWidgetAtFrameStart_ != id;
     item_.deactivated = !item_.active && activeWidgetAtFrameStart_ == id;
     item_.deactivatedAfterEdit = item_.deactivated && activeWidgetEdited_;
+    if (debug_) debugSubmit(id, 4u);
     registerFocusable(id, rect);
     if (disabledDepth_ > 0u || tooltipOpen_) return false;
     if (activeWidget_ != InvalidWidgetId && activeWidget_ != id) return false;
@@ -15577,6 +15776,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
         item_.active = true;
         item_.activated = activeWidgetAtFrameStart_ != id;
         item_.focused = true;
+        if (debug_) debugNote(DebugEvent::Pressed, id);
     }
 
     bool changed = false;
@@ -15631,6 +15831,7 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
     {
         // Como no itemClicked: largar dentro do widget é um clique.
         item_.clicked = contains(intersect(rect, clip), pointer_.releasedPosition[left]);
+        if (debug_ && item_.clicked) debugNote(DebugEvent::Clicked, id);
         activeWidget_ = InvalidWidgetId;
     }
     item_.active = activeWidget_ == id;

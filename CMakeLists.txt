@@ -160,6 +160,7 @@ if(IGUI_BUILD_TESTS)
         igui_window_options_tests
         igui_immediate_fields_tests
         igui_drag_drop_tests
+        igui_context_debug_tests
         igui_table_options_tests
         igui_menu_levels_tests
         igui_code_editor_tests
@@ -237,6 +238,9 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_drag_drop_tests tests/test_drag_drop.cpp)
         target_link_libraries(igui_drag_drop_tests PRIVATE igui)
         add_test(NAME igui_drag_drop COMMAND igui_drag_drop_tests)
+        add_executable(igui_context_debug_tests tests/test_context_debug.cpp)
+        target_link_libraries(igui_context_debug_tests PRIVATE igui)
+        add_test(NAME igui_context_debug COMMAND igui_context_debug_tests)
         add_executable(igui_table_options_tests tests/test_table_options.cpp)
         target_link_libraries(igui_table_options_tests PRIVATE igui)
         add_test(NAME igui_table_options COMMAND igui_table_options_tests)
