@@ -187,6 +187,16 @@ struct Marker
     String text;
 };
 
+struct Level
+{
+    int id;
+    double y;
+    Color color;
+    String text;
+    int axis;
+    bool fitY;
+};
+
 struct Band
 {
     int id;
@@ -218,6 +228,7 @@ struct Series
     ct::Vector<Vec2> poly;                // polyline: the points
     bool envelope = false;
     int drawnPoints = 0;
+    int drawnMarks = 0;
 };
 
 // Whether the ascending x are evenly spaced (a sampled signal): checked at 65 places. A wrong guess costs nothing but speed: the column ends are
@@ -281,6 +292,7 @@ struct PlotChart::Impl
     bool clockValid = false;
     double clockT = 0.0;
     ct::Vector<Marker> markers;
+    ct::Vector<Level> levels;
     ct::Vector<Band> bands;
     bool rangeOn = false;
     double rangeA = 0.0, rangeB = 0.0;
@@ -353,6 +365,8 @@ struct PlotChart::Impl
     ct::Vector<Label> xLabels;
     ct::Vector<Label> yLabels[2];
     ct::Vector<double> tickScratch;
+    ct::Vector<Vec2> markScratch;     // the centres of the marks of the series being built
+    ct::Vector<uint64_t> markCells;   // the pixels that have one already (a big XY series)
     float valueW = 0.0f;
     float rowH = 0.0f;
     struct LegendEntry
@@ -518,6 +532,11 @@ struct PlotChart::Impl
                 const plot::MinMax m = yMode[axis] == PlotYMode::Full ? (isXY(s) ? visibleY(s, 0, 0) : rangeOf(s, 0, s.n)) : visibleY(s, x0, x1);
                 all.merge(m);
             }
+            for (size_t k = 0; k < levels.size(); ++k)
+            {
+                const Level& l = levels[k];
+                if (l.fitY && l.axis == axis && l.y - l.y == 0.0) all.add(l.y);
+            }
             if (!all.any)
             {
                 yLo[axis] = 0.0;
@@ -600,6 +619,10 @@ struct PlotChart::Impl
     void addSeries(Series& s, const Color& c, const Vec2& uv);
     void addEnvelope(Series& s, const Color& c, const Vec2& uv);
     void addPolyline(Series& s, const Color& c, const Vec2& uv);
+    void collectMarks(const Series& s);
+    void addMarks(Series& s, const Color& c, const Vec2& uv);
+    template <class F>
+    void changeLevels(F change);
 
     // ── interaction ──
     void emitView(bool byUser);
@@ -769,6 +792,8 @@ void PlotChart::Impl::addEnvelope(Series& s, const Color& c, const Vec2& uv)
     const double dx = (x1 - x0) / static_cast<double>(plot.w);
     const double yTop = yHi[s.info.yAxis], yScale = static_cast<double>(plot.h) / (yHi[s.info.yAxis] - yLo[s.info.yAxis]);
     const float minThick = s.info.lineWidth;
+    const bool line = s.info.line, marks = s.info.pointSize > 0.0f;
+    if (!line && !marks) return;
     // room for the most a column adds (two vertices, six indices), written through pointers: the numbers of a whole layer are in the millions
     const size_t v0 = mesh.vertices.size(), i0 = mesh.indices.size();
     mesh.vertices.resize_for_overwrite(v0 + 2 * static_cast<size_t>(cols));
@@ -827,13 +852,19 @@ void PlotChart::Impl::addEnvelope(Series& s, const Color& c, const Vec2& uv)
         topD = topD < -1.0e5 ? -1.0e5 : (topD > 1.0e5 ? 1.0e5 : topD);
         bottomD = bottomD < -1.0e5 ? -1.0e5 : (bottomD > 1.0e5 ? 1.0e5 : bottomD);
         float top = static_cast<float>(topD), bottom = static_cast<float>(bottomD);
+        const float px = static_cast<float>(col) + 0.5f;
+        if (marks)
+        {
+            markScratch.push_back(Vec2{ px, top });
+            if (bottom - top >= 0.5f) markScratch.push_back(Vec2{ px, bottom });
+        }
+        if (!line) continue;
         if (bottom - top < minThick)
         {
             const float mid = (top + bottom) * 0.5f;
             top = mid - minThick * 0.5f;
             bottom = mid + minThick * 0.5f;
         }
-        const float px = static_cast<float>(col) + 0.5f;
         const uint32_t base = static_cast<uint32_t>(v0) + nv;
         vp[nv++] = DrawVertex(px, top, uv.x, uv.y, c);
         vp[nv++] = DrawVertex(px, bottom, uv.x, uv.y, c);
@@ -874,7 +905,7 @@ void PlotChart::Impl::addPolyline(Series& s, const Color& c, const Vec2& uv)
     else
         stride = n / 20000 + 1;
     const float hw = s.info.lineWidth * 0.5f;
-    const bool dots = (b - a) / stride <= static_cast<size_t>(kMaxMarkersDots);
+    const bool dots = !(s.info.pointSize > 0.0f) && (b - a) / stride <= static_cast<size_t>(kMaxMarkersDots);
     // runs of valid points
     ct::Vector<Vec2>& run = s.poly; // (the run being built is kept as the points drawn: the last run is what a test sees)
     ct::Vector<Vec2> scratch;
@@ -990,10 +1021,95 @@ void PlotChart::Impl::addPolyline(Series& s, const Color& c, const Vec2& uv)
     s.drawnPoints = total;
 }
 
+// The centres of the marks of a series that is not reduced: every sample inside the plot. In a big XY series the ones that fall on a pixel that
+// has a mark already are left out: what is drawn is bounded by the pixels, not by the samples.
+void PlotChart::Impl::collectMarks(const Series& s)
+{
+    constexpr size_t kAllBelow = 20000;
+    const size_t n = usable(s);
+    const bool xy = isXY(s);
+    const double r = static_cast<double>(s.info.pointSize) * 0.5;
+    size_t a = 0, b = n;
+    if (!xy)
+    {
+        if (!s.x) return;
+        const double rx = r * (x1 - x0) / static_cast<double>(plot.w);
+        a = plot::lowerBound(s.x, n, x0 - rx);
+        b = plot::lowerBound(s.x, n, x1 + rx);
+        if (b < n) ++b;
+    }
+    const double* xs = xy ? find(s.info.xSource)->y : s.x;
+    const bool cells = xy && n > kAllBelow;
+    const double sc = static_cast<double>(scale);
+    const size_t cw = static_cast<size_t>((plot.w + 2.0 * r) * sc) + 1, ch = static_cast<size_t>((plot.h + 2.0 * r) * sc) + 1;
+    if (cells)
+    {
+        const size_t words = (cw * ch + 63) / 64;
+        markCells.resize_for_overwrite(words);
+        memset(markCells.data(), 0, words * sizeof(uint64_t));
+    }
+    for (size_t i = a; i < b; ++i)
+    {
+        const double px = xToPx(xs[i]), py = yToPx(s.info.yAxis, s.y[i]);
+        if (!(px >= -r && px <= plot.w + r && py >= -r && py <= plot.h + r)) continue; // (a NaN too)
+        if (cells)
+        {
+            const size_t at = static_cast<size_t>((py + r) * sc) * cw + static_cast<size_t>((px + r) * sc);
+            const uint64_t bit = 1ull << (at & 63);
+            if (markCells[at >> 6] & bit) continue;
+            markCells[at >> 6] |= bit;
+        }
+        markScratch.push_back(Vec2{ static_cast<float>(px), static_cast<float>(py) });
+    }
+}
+
+// A square up to three pixels, an octagon above.
+void PlotChart::Impl::addMarks(Series& s, const Color& c, const Vec2& uv)
+{
+    const size_t count = markScratch.size();
+    const float r = s.info.pointSize * 0.5f;
+    const size_t corners = s.info.pointSize > 3.0f ? 8 : 4, tris = corners - 2;
+    Vec2 shape[8];
+    if (corners == 4)
+    {
+        shape[0] = Vec2{ -r, -r };
+        shape[1] = Vec2{ r, -r };
+        shape[2] = Vec2{ r, r };
+        shape[3] = Vec2{ -r, r };
+    }
+    else
+    {
+        const float k = r * 0.41421356f;
+        const Vec2 oct[8] = { { -k, -r }, { k, -r }, { r, -k }, { r, k }, { k, r }, { -k, r }, { -r, k }, { -r, -k } };
+        for (int i = 0; i < 8; ++i) shape[i] = oct[i];
+    }
+    const size_t v0 = mesh.vertices.size(), i0 = mesh.indices.size();
+    mesh.vertices.resize_for_overwrite(v0 + corners * count);
+    mesh.indices.resize_for_overwrite(i0 + 3 * tris * count);
+    DrawVertex* vp = mesh.vertices.data() + v0;
+    uint32_t* ip = mesh.indices.data() + i0;
+    uint32_t base = static_cast<uint32_t>(v0);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const Vec2 at = markScratch[i];
+        for (size_t k = 0; k < corners; ++k) *vp++ = DrawVertex(at.x + shape[k].x, at.y + shape[k].y, uv.x, uv.y, c);
+        for (uint32_t k = 0; k < tris; ++k)
+        {
+            *ip++ = base;
+            *ip++ = base + k + 1;
+            *ip++ = base + k + 2;
+        }
+        base += static_cast<uint32_t>(corners);
+    }
+    s.drawnMarks = static_cast<int>(count);
+}
+
 void PlotChart::Impl::addSeries(Series& s, const Color& c, const Vec2& uv)
 {
     s.envelope = false;
     s.drawnPoints = 0;
+    s.drawnMarks = 0;
+    markScratch.clear();
     s.poly.clear();
     if (!s.info.visible || s.n == 0) return;
     if (!isXY(s) && s.x)
@@ -1004,12 +1120,18 @@ void PlotChart::Impl::addSeries(Series& s, const Color& c, const Vec2& uv)
         const size_t inView = b > a ? b - a : 0;
         if (inView > static_cast<size_t>(plot.w))
         {
-            s.envelope = true;
+            s.envelope = s.info.line;
             addEnvelope(s, c, uv);
+            if (!markScratch.empty()) addMarks(s, c, uv);
             return;
         }
     }
-    addPolyline(s, c, uv);
+    if (s.info.line) addPolyline(s, c, uv);
+    if (s.info.pointSize > 0.0f)
+    {
+        collectMarks(s);
+        if (!markScratch.empty()) addMarks(s, c, uv);
+    }
 }
 
 void PlotChart::Impl::buildMesh(PaintContext& ctx)
@@ -1126,7 +1248,7 @@ void PlotChart::setSeries(const PlotSeriesInfo& info)
         const PlotSeriesInfo& o = s->info;
         changed = !(o.name == info.name) || o.color.r != info.color.r || o.color.g != info.color.g || o.color.b != info.color.b || o.color.a != info.color.a ||
                   o.visible != info.visible || o.yAxis != info.yAxis || o.minMax != info.minMax || o.xSource != info.xSource || o.lineWidth != info.lineWidth ||
-                  o.breakDx != info.breakDx;
+                  o.breakDx != info.breakDx || o.line != info.line || o.pointSize != info.pointSize;
         const bool unitChanged = !(o.unit == info.unit);
         if (!changed && !unitChanged) return;
         s->info = info;
@@ -1521,6 +1643,64 @@ void PlotChart::clearMarkers()
     markDirty();
 }
 
+// The layer is made again only when the levels change the range of an axis.
+template <class F>
+void PlotChart::Impl::changeLevels(F change)
+{
+    computeYRanges();
+    const double before[4] = { yLo[0], yHi[0], yLo[1], yHi[1] };
+    change();
+    computeYRanges();
+    if (before[0] != yLo[0] || before[1] != yHi[0] || before[2] != yLo[1] || before[3] != yHi[1]) ++dataVersion;
+    self->markDirty();
+}
+
+void PlotChart::setLevel(int id, double y, const Color& color, const String& text, int axis, bool fitY)
+{
+    Impl& d = *impl_;
+    axis = axis < 0 ? 0 : (axis > 1 ? 1 : axis);
+    for (size_t i = 0; i < d.levels.size(); ++i)
+        if (d.levels[i].id == id)
+        {
+            Level& l = d.levels[i];
+            const bool moved = !(l.y == y || (l.y != l.y && y != y)) || l.axis != axis || l.fitY != fitY;
+            const bool looks = l.color.r != color.r || l.color.g != color.g || l.color.b != color.b || l.color.a != color.a || !(l.text == text);
+            if (!moved && !looks) return;
+            l.color = color;
+            l.text = text;
+            if (moved)
+                d.changeLevels(
+                        [&]
+                        {
+                            l.y = y;
+                            l.axis = axis;
+                            l.fitY = fitY;
+                        });
+            else
+                markDirty();
+            return;
+        }
+    d.changeLevels([&] { d.levels.push_back({ id, y, color, text, axis, fitY }); });
+}
+
+void PlotChart::removeLevel(int id)
+{
+    Impl& d = *impl_;
+    for (size_t i = 0; i < d.levels.size(); ++i)
+        if (d.levels[i].id == id)
+        {
+            d.changeLevels([&] { d.levels.erase(d.levels.begin() + static_cast<ptrdiff_t>(i)); });
+            return;
+        }
+}
+
+void PlotChart::clearLevels()
+{
+    Impl& d = *impl_;
+    if (d.levels.empty()) return;
+    d.changeLevels([&] { d.levels.clear(); });
+}
+
 void PlotChart::setBand(int id, double x0, double x1, const Color& color)
 {
     Impl& d = *impl_;
@@ -1747,6 +1927,11 @@ uint32_t PlotChart::layerRebuilds() const
 int PlotChart::layerPointCount(int seriesIndex) const
 {
     return seriesIndex >= 0 && seriesIndex < seriesCount() ? impl_->series[static_cast<size_t>(seriesIndex)]->drawnPoints : 0;
+}
+
+int PlotChart::layerMarkCount(int seriesIndex) const
+{
+    return seriesIndex >= 0 && seriesIndex < seriesCount() ? impl_->series[static_cast<size_t>(seriesIndex)]->drawnMarks : 0;
 }
 
 bool PlotChart::layerColumn(int seriesIndex, int column, float& x, float& lo, float& hi) const
@@ -2226,6 +2411,29 @@ void PlotChart::paint(PaintContext& ctx)
             dl.addRect({ bx1 - 1.0f, plot.y, 1.0f, plot.h }, pc.bandEdge);
         }
     }
+    // the lines of the levels, then their labels: no line crosses the label of another
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t i = 0; i < d.levels.size(); ++i)
+        {
+            const Level& l = d.levels[i];
+            if ((l.axis == 1 && !d.usesRight) || (pass == 1 && l.text.empty())) continue;
+            const double at = d.yToPx(l.axis, l.y);
+            if (!(at >= -1.0 && at <= plot.h + 1.0)) continue;
+            const float ly = floorf((plot.y + static_cast<float>(at) - 0.5f) * d.scale + 0.5f) / d.scale;
+            const float end = plot.x + plot.w;
+            if (pass == 0)
+            {
+                for (float x = plot.x; x < end; x += 10.0f) dl.addRect({ x, ly, end - x < 6.0f ? end - x : 6.0f, 1.5f }, l.color);
+                continue;
+            }
+            // on the line, beside its axis, inside the plot
+            const float w = ctx.font.GetTextWidth(l.text.c_str()) + 8.0f, h = fh + 2.0f;
+            const float tx = l.axis == 0 ? plot.x : end - w;
+            const float ty = clampf(ly + 0.5f - h * 0.5f, plot.y, plot.y + plot.h - h);
+            dl.addRect({ tx, ty, w, h }, l.color);
+            ctx.font.SetColor(onColour(l.color));
+            ctx.font.Print(l.text.c_str(), tx + 4.0f, ty + 1.0f + asc);
+        }
     for (size_t i = 0; i < d.markers.size(); ++i)
     {
         const Marker& m = d.markers[i];

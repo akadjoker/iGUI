@@ -9,6 +9,7 @@
 //   - the presets: every series colour against the plot, the text, a theme change repaints; stable colours when a series goes;
 //   - idle: no frame painted when nothing changed, one for each change, no allocation in a frame with a moving clock or pointer;
 //   - destroying the chart and replacing its data inside every signal;
+//   - series drawn as points, reduced and XY; horizontal levels, which rebuild the layer only when they change the y range;
 //   - y modes (Auto fits the visible x range, Full, Manual), a second axis, an XY series.
 // No standard library: ct and C only.
 
@@ -858,6 +859,213 @@ void testData()
     check(s.chart->viewX0() < -9.0 && s.chart->viewX1() > 9.0, "... and fit() takes the x range from the x series' values");
 }
 
+// ── 7b. points and levels ─────────────────────────────────────────────────────────────────────────────────────────────────
+void testMarks()
+{
+    printf("-- series drawn as points\n");
+    Scene s;
+    Data few;
+    few.sine(200, 0.0, 100.0, 0.2);
+    few.y[50] = static_cast<double>(NAN);
+    PlotSeriesInfo info;
+    info.id = 1;
+    s.chart->setSeries(info);
+    s.chart->setSeriesData(1, few.x.data(), few.y.data(), few.x.size(), 1);
+    s.chart->fit();
+    s.h.frames(3);
+    check(s.chart->layerPointCount(0) == 199 && s.chart->layerMarkCount(0) == 0, "by default: the line, no marks");
+    const uint32_t before = s.chart->layerRebuilds();
+    info.pointSize = 5.0f;
+    s.chart->setSeries(info);
+    s.h.frames(3);
+    check(s.chart->layerPointCount(0) == 199 && s.chart->layerMarkCount(0) == 199, "with a point size: the line and a mark at each sample (not at the gap)");
+    info.line = false;
+    s.chart->setSeries(info);
+    s.h.frames(3);
+    check(s.chart->layerPointCount(0) == 0 && s.chart->layerMarkCount(0) == 199, "without the line: only the marks");
+    s.chart->setSeries(info);
+    s.h.frames(3);
+    check(s.chart->layerRebuilds() == before + 2, "each change rebuilds the layer once, the same info does not");
+    s.chart->setViewX(20.0, 40.0);
+    s.h.frames(2);
+    int inside = 0;
+    for (size_t i = 0; i < few.x.size(); ++i)
+        if (few.x[i] >= 20.0 && few.x[i] <= 40.0 && few.y[i] == few.y[i]) ++inside;
+    check(s.chart->layerMarkCount(0) >= inside && s.chart->layerMarkCount(0) <= inside + 2, "zoomed in: the marks in view (and one cut by an edge)");
+    float px, py;
+    s.at(0.5, 0.5, px, py);
+    s.h.moveTo(px, py);
+    check(s.chart->hoverSeries() == 0 && s.chart->hoverPoint() >= 0, "the pointer finds the samples of a series without a line");
+    info.pointSize = 0.0f;
+    s.chart->setSeries(info);
+    s.h.frames(2);
+    check(s.chart->layerPointCount(0) == 0 && s.chart->layerMarkCount(0) == 0, "no line and no marks: nothing");
+
+    // more samples than columns
+    Data big;
+    big.sine(200000, 0.0, 100.0, 40.0);
+    info.pointSize = 3.0f;
+    s.chart->setSeries(info);
+    s.chart->setSeriesData(1, big.x.data(), big.y.data(), big.x.size(), 1);
+    s.chart->fit();
+    s.h.frames(4);
+    const int cols = static_cast<int>(ceilf(s.plot().w));
+    check(!s.chart->layerIsEnvelope(0) && s.chart->layerPointCount(0) == 0, "a reduced series without a line draws no band");
+    check(s.chart->layerMarkCount(0) > cols && s.chart->layerMarkCount(0) <= 2 * cols, "... and marks at the minimum and the maximum of each column");
+    info.line = true;
+    s.chart->setSeries(info);
+    s.h.frames(3);
+    float x, lo, hi;
+    check(s.chart->layerIsEnvelope(0) && s.chart->layerColumn(0, 10, x, lo, hi) && lo > hi && s.chart->layerMarkCount(0) > cols, "with the line: the band and the marks");
+
+    // XY: all the samples in view, whatever their order
+    s.chart->clearSeries();
+    Data u, v;
+    const size_t n = 5000;
+    u.sine(n, 0.0, 1.0, 0.0);
+    v.sine(n, 0.0, 1.0, 0.0);
+    Rng rng(3);
+    for (size_t i = 0; i < n; ++i)
+    {
+        u.y[i] = rng.range(-1.0f, 1.0f);
+        v.y[i] = rng.range(-1.0f, 1.0f);
+    }
+    PlotSeriesInfo source;
+    source.id = 1;
+    source.visible = false;
+    info.id = 2;
+    info.xSource = 1;
+    info.line = false;
+    s.chart->setSeries(source);
+    s.chart->setSeries(info);
+    s.chart->setSeriesData(1, u.x.data(), u.y.data(), n, 1);
+    s.chart->setSeriesData(2, v.x.data(), v.y.data(), n, 1);
+    s.chart->fit();
+    s.h.frames(3);
+    check(s.chart->layerMarkCount(1) == static_cast<int>(n), "XY: every sample has its mark");
+    s.chart->setViewX(-0.25, 0.25);
+    s.chart->setViewY(0, -0.5, 0.5);
+    s.h.frames(3);
+    // a mark reaches half its size beyond the edge
+    const double rx = 1.5 * 0.5 / s.plot().w, ry = 1.5 * 1.0 / s.plot().h;
+    int expect = 0;
+    for (size_t i = 0; i < n; ++i)
+        if (fabs(u.y[i]) <= 0.25 + rx && fabs(v.y[i]) <= 0.5 + ry) ++expect;
+    char what[120];
+    snprintf(what, sizeof what, "XY zoomed in: only the samples inside the view (%d, expected %d)", s.chart->layerMarkCount(1), expect);
+    check(abs(s.chart->layerMarkCount(1) - expect) <= 1 && expect < static_cast<int>(n) / 3, what);
+    // a very big one: bounded by the pixels, and every sample in view has a mark within a pixel
+    Data bu, bv;
+    const size_t m = 300000;
+    bu.sine(m, 0.0, 1.0, 0.0);
+    bv.sine(m, 0.0, 1.0, 0.0);
+    for (size_t i = 0; i < m; ++i)
+    {
+        bu.y[i] = 0.05 * rng.range(-1.0f, 1.0f);
+        bv.y[i] = 0.05 * rng.range(-1.0f, 1.0f);
+    }
+    s.chart->setSeriesData(1, bu.x.data(), bu.y.data(), m, 2);
+    s.chart->setSeriesData(2, bv.x.data(), bv.y.data(), m, 2);
+    s.h.frames(3);
+    const double area = (0.1 / 0.5 * s.plot().w + 2.0) * (0.1 / 1.0 * s.plot().h + 2.0);
+    check(s.chart->layerMarkCount(1) > area * 0.8 && s.chart->layerMarkCount(1) <= area, "a very big XY series: one mark for each pixel that has samples");
+}
+
+void testLevels()
+{
+    printf("-- horizontal levels\n");
+    Scene s;
+    Data a;
+    a.sine(5000, 0.0, 100.0, 0.3);
+    PlotSeriesInfo info;
+    info.id = 1;
+    s.chart->setSeries(info);
+    s.chart->setSeriesData(1, a.x.data(), a.y.data(), a.x.size(), 1);
+    s.chart->fit();
+    s.h.frames(4);
+    const uint32_t base = s.chart->layerRebuilds();
+    const double y0 = s.chart->viewY0(), y1 = s.chart->viewY1();
+    s.chart->setLevel(1, 0.5, Color(255, 0, 0, 255), "limit");
+    s.h.frames(2);
+    s.chart->setLevel(1, 0.5, Color(0, 255, 0, 255), "other");
+    s.chart->setLevel(1, -0.25, Color(0, 255, 0, 255), "other");
+    s.chart->setLevel(2, 9.0, Color(0, 255, 0, 255), "", 0, false);
+    s.h.frames(2);
+    s.chart->removeLevel(2);
+    s.h.frames(2);
+    check(s.chart->layerRebuilds() == base && s.chart->viewY0() == y0 && s.chart->viewY1() == y1, "a level inside the range, or one that does not count for it, never rebuilds the layer");
+    s.chart->setLevel(3, 4.0, Color(255, 0, 0, 255), "high");
+    s.h.frames(2);
+    check(s.chart->layerRebuilds() == base + 1 && s.chart->viewY1() > 4.0, "one beyond the data widens an Auto axis (a rebuild)");
+    s.h.frames(3);
+    s.chart->setLevel(3, 4.0, Color(255, 0, 0, 255), "high");
+    s.h.frames(2);
+    check(s.chart->layerRebuilds() == base + 1, "the same level again costs nothing");
+    s.chart->setYMode(0, PlotYMode::Full);
+    s.h.frames(2);
+    check(s.chart->viewY1() > 4.0, "... and a Full one");
+    s.chart->setViewY(0, -2.0, 2.0);
+    s.h.frames(2);
+    const uint32_t manual = s.chart->layerRebuilds();
+    s.chart->setLevel(3, 7.0, Color(255, 0, 0, 255), "high");
+    s.chart->setLevel(4, static_cast<double>(NAN), Color(255, 0, 0, 255), "nan");
+    s.chart->setLevel(5, 1.0, Color(255, 0, 0, 255), "right", 1);
+    s.h.frames(2);
+    check(s.chart->viewY1() == 2.0, "a Manual axis stays where it is");
+    s.chart->setLevel(3, 1.0, Color(255, 0, 0, 255), "high");
+    s.h.frames(2);
+    check(s.chart->layerRebuilds() <= manual + 1, "... and a level moving on it rebuilds nothing");
+    s.chart->clearLevels();
+    s.chart->setYMode(0, PlotYMode::Auto);
+    s.h.frames(2);
+    check(near(s.chart->viewY0(), y0) && near(s.chart->viewY1(), y1), "without levels the range is that of the data again");
+}
+
+// the pixels of the level: dashes at its height, its colour nowhere once it is gone
+void testLevelPixels()
+{
+    Theme::instance() = Theme::dark();
+    Screen sc(600.0f, 300.0f);
+    sc.useDynamicPage();
+    Widget* holder = sc.h.root()->createChild<Widget>();
+    holder->setRect({ 0, 0, 600, 300 });
+    auto* chart = holder->createChild<PlotChart>();
+    chart->setRect({ 0, 0, 600, 300 });
+    chart->setViewX(0.0, 10.0);
+    chart->setViewY(0, 0.0, 10.0);
+    sc.h.relayout();
+    sc.h.frames(2);
+    auto red = [&](int& onRow, int& elsewhere)
+    {
+        const Shot shot = sc.take();
+        const int row = static_cast<int>(chart->yToPixel(0, 5.0));
+        onRow = elsewhere = 0;
+        for (int y = 0; y < shot.h; ++y)
+            for (int x = 0; x < shot.w; ++x)
+            {
+                const uint32_t p = static_cast<uint32_t>(shot.px[static_cast<size_t>(y * shot.w + x)]);
+                if (((p >> 16) & 255) < 200 || ((p >> 8) & 255) > 60 || (p & 255) > 60) continue;
+                if (abs(y - row) <= 1) ++onRow;
+                else
+                    ++elsewhere;
+            }
+    };
+    int on, off;
+    chart->setLevel(1, 5.0, Color(255, 0, 0, 255));
+    sc.h.frames(2);
+    red(on, off);
+    const float w = chart->plotRect().w;
+    check(on > w * 0.5f && on < w * 1.4f && off == 0, "a level is a dashed line at its height across the plot");
+    chart->setLevel(1, 5.0, Color(255, 0, 0, 255), "limit");
+    sc.h.frames(2);
+    red(on, off);
+    check(off > 50, "... with its label");
+    chart->removeLevel(1);
+    sc.h.frames(2);
+    red(on, off);
+    check(on == 0 && off == 0, "... and nothing of it once removed");
+}
+
 // ── 8. the presets ───────────────────────────────────────────────────────────────────────────────────────────────────────
 float lumOf(const Color& c)
 {
@@ -1341,6 +1549,22 @@ Shot chartShot(const char* preset, int variant)
         }
         chart->setStats(rows, cols);
     }
+    if (variant == 3) // points and levels
+    {
+        chart->setViewX(20.0, 21.0);
+        chart->clearMarkers();
+        for (int k = 0; k < 4; ++k)
+        {
+            PlotSeriesInfo info = *chart->seriesInfo(k + 1);
+            info.line = k == 0;
+            info.pointSize = k == 0 ? 0.0f : 2.0f + 2.0f * static_cast<float>(k);
+            chart->setSeries(info);
+            chart->setSeriesDataCopy(k + 1, demo.speed.x.data() + 20000, (k == 0 ? demo.speed : k == 1 ? demo.torque : k == 2 ? demo.noise : demo.temp).y.data() + 20000, k == 2 ? 1000 : 700);
+        }
+        chart->setLevel(1, 1.2, Color(230, 80, 80, 255), "limit 1.2");
+        chart->setLevel(2, -0.8, Color(240, 190, 60, 255), "low");
+        chart->setLevel(3, 55.0, Color(90, 160, 240, 255), "55 C", 1);
+    }
     h.frames(3);
     // the pointer over the plot: the cursor, the dots, the values in the legend
     const Rect p = chart->plotRect();
@@ -1361,6 +1585,7 @@ void testPictures(const char* dir)
     }
     writePicture(dir, "plot-dark-milliseconds", chartShot("dark", 1));
     writePicture(dir, "plot-light-range", chartShot("light", 2));
+    writePicture(dir, "plot-dark-points", chartShot("dark", 3));
     // two y axes are in every picture (the temperature is on the right)
     Theme::instance() = Theme::dark();
 }
@@ -1378,6 +1603,9 @@ int main()
     testDecimation();
     testLayerRebuilds();
     testData();
+    testMarks();
+    testLevels();
+    testLevelPixels();
     testPresets();
     testIdle();
     testHandlers();

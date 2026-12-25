@@ -95,6 +95,8 @@ struct PlotSeriesInfo
     int xSource = -1;                // XY plot: the id of the series whose values are the x of this one (-1: the x array of this series)
     float lineWidth = 1.5f;
     double breakDx = 0.0;            // two samples farther apart than this are not joined (0: always joined; NaN in y always breaks)
+    bool line = true;                // the line (or the band): false leaves only the points
+    float pointSize = 0.0f;          // the diameter in pixels of a mark at each sample (0: none); more samples than columns: at the min and the max of each
 };
 
 struct PlotStatsColumn
@@ -200,6 +202,11 @@ public:
     void setMarker(int id, double x, const Color& color, const String& text = String());
     void removeMarker(int id);
     void clearMarkers();
+    /// A dashed horizontal line across the plot at `y` of an axis, with a small label beside that axis. With `fitY` it counts for the y range of
+    /// an Auto or Full axis: only a level that changes that range rebuilds the layer. One on the right axis is drawn while a visible series uses that axis.
+    void setLevel(int id, double y, const Color& color, const String& text = String(), int axis = 0, bool fitY = true);
+    void removeLevel(int id);
+    void clearLevels();
     void setBand(int id, double x0, double x1, const Color& color = Color(0, 0, 0, 0)); // alpha 0: the theme's band colour
     void removeBand(int id);
     void clearBands();
@@ -263,8 +270,10 @@ public:
     double pixelToY(int axis, double py) const;
     /// How many times the layer (background, grid, lines) was built: it must not grow on a hover, a moving clock or a marker.
     uint32_t layerRebuilds() const;
-    /// The points drawn for a series as of the last layer: (x, y) in plot pixels, the polyline or the (min, max) of each column.
+    /// The points drawn for a series as of the last layer: (x, y) in plot pixels, the polyline or the (min, max) of each column (0 without a line).
     int layerPointCount(int seriesIndex) const;
+    /// The marks (PlotSeriesInfo::pointSize) drawn for a series as of the last layer.
+    int layerMarkCount(int seriesIndex) const;
     bool layerColumn(int seriesIndex, int column, float& x, float& lo, float& hi) const;
     bool layerIsEnvelope(int seriesIndex) const;
     /// The tick labels of the last layer (x then the left y axis).
