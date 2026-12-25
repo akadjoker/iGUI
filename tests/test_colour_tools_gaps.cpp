@@ -567,6 +567,84 @@ void testLog()
     check(gAllocs == allocations, "a clipboard log does not allocate every frame");
 }
 
+void testSelectionStorage()
+{
+    typedef ig::Context::SelectionRequest Request;
+    ig::SelectionStorage storage;
+    const auto idAt = [](int index) { return static_cast<uint64_t>(100 + index); };
+    Request requests[2];
+    requests[0].first = -5;
+    requests[0].last = 2;
+    requests[0].selected = true;
+    requests[1].first = 1;
+    requests[1].last = 1;
+    storage.apply(ig::Span<const Request>(requests, 2u), 5, idAt);
+    check(storage.size() == 2u && storage.contains(100u) && storage.contains(102u) &&
+                    !storage.contains(101u),
+            "requests apply in order and are clamped");
+    check(storage.focusAfterDeletion(5, 1, idAt) == 1, "a focused item that stays keeps it");
+    check(storage.focusAfterDeletion(5, 2, idAt) == 3, "the next item that stays");
+    storage.set(103u, true);
+    storage.set(104u, true);
+    check(storage.focusAfterDeletion(5, 3, idAt) == 1, "else the previous one");
+    check(storage.focusAfterDeletion(5, 99, idAt) == 1 &&
+                    storage.focusAfterDeletion(5, -3, idAt) == 1,
+            "a bad focus index starts from the top");
+    check(storage.focusAfterDeletion(0, 0, idAt) == -1, "an empty list");
+
+    Request clear;
+    clear.last = 1000;
+    storage.set(7u, true);
+    storage.apply(ig::Span<const Request>(&clear, 1u), 5, idAt);
+    check(storage.empty(), "deselecting everything forgets hidden ids too");
+    clear.selected = true;
+    storage.apply(ig::Span<const Request>(&clear, 1u), 3);
+    check(storage.size() == 3u && storage.focusAfterDeletion(3, 1) == -1, "ids by index");
+    storage.apply(ig::Span<const Request>(&clear, 1u), 0);
+    storage.apply(ig::Span<const Request>(&clear, 1u), -4);
+    check(storage.size() == 3u, "no items, no change");
+
+    // With a real block, and the focus put back after a deletion.
+    Scene s;
+    ig::SelectionStorage chosen;
+    ct::Vector<int> items;
+    for (int i = 0; i < 6; ++i) items.push_back(i);
+    static const char* const names[] = {"i0", "i1", "i2", "i3", "i4", "i5"};
+    int focusId = -1, focused = -1;
+    const auto list = [&](ig::Context& c)
+    {
+        if (!c.beginWindow("w", kWindow)) return;
+        const int count = static_cast<int>(items.size());
+        c.beginMultiSelect("list", count);
+        for (int i = 0; i < count; ++i)
+        {
+            const int id = items[static_cast<size_t>(i)];
+            if (id == focusId)
+            {
+                c.setKeyboardFocusHere();
+                focusId = -1;
+            }
+            c.selectable(names[id], chosen.contains(static_cast<uint64_t>(id)));
+            if (c.isItemFocused()) focused = i;
+        }
+        c.endMultiSelect();
+        chosen.apply(c.multiSelectRequests(), count,
+                [&](int index) { return items[static_cast<size_t>(index)]; });
+        c.endWindow();
+    };
+    check(clickText(s, "i2", list), "the item is there");
+    check(chosen.size() == 1u && chosen.contains(2u) && focused == 2, "a click selects by id");
+    const auto itemId = [&](int index) { return items[static_cast<size_t>(index)]; };
+    const int next = chosen.focusAfterDeletion(6, focused, itemId);
+    check(next == 3, "the item after the deleted one");
+    focusId = items[static_cast<size_t>(next)];
+    items.erase(items.begin() + 2);
+    chosen.clear();
+    s.frame(list);
+    s.frame(list);
+    check(focused == 2 && items[2] == 3, "the focus lands on it");
+}
+
 int main()
 {
     testReference();
@@ -577,6 +655,7 @@ int main()
     testSpeedTweaks();
     testSelectors();
     testLog();
+    testSelectionStorage();
     if (gFailures == 0) printf("all colour and tools checks passed\n");
     return gFailures == 0 ? 0 : 1;
 }

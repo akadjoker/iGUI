@@ -254,6 +254,19 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
     // demo abre-as por fora da janela do demo, e a galeria tambem); o que falta e o
     // ID stack tool.
     gap(ui, gallery::Section::Configuration, "o ID stack tool (ShowIDStackToolWindow)");
+    ui.separatorText("Capture/Logging");
+    static ig::String captured;
+    // Both logs run to the end of the frame: endFrame() closes them.
+    if (ui.button("Log To Clipboard")) ui.logToClipboard();
+    item();
+    ui.sameLine();
+    if (ui.button("Log To Buffer"))
+    {
+        captured.clear();
+        ui.logToString(captured);
+    }
+    item();
+    if (!ui.isLogging() && !captured.empty()) ui.textWrapped(captured);
 }
 
 // ── Window options ───────────────────────────────────────────────────────────
@@ -512,10 +525,12 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     ui.checkboxFlags("DisplayHex", s.colorFlags, ColorFlags::DisplayHex);
     ui.sameLine();
     ui.checkboxFlags("PickerHueWheel", s.colorFlags, ColorFlags::PickerHueWheel);
+    ui.checkboxFlags("NoAlphaBar", s.colorFlags, ColorFlags::NoAlphaBar);
+    ui.sameLine();
+    ui.checkboxFlags("InputHSV", s.colorFlags, ColorFlags::InputHsv);
+    ui.sameLine();
+    ui.checkboxFlags("OptionsMenu", s.colorFlags, ColorFlags::OptionsMenu);
     item();
-    gap(ui, gallery::Section::WidgetsColorAndPickers,
-            "AlphaBar como opcao, InputHSV, varios modos de campos ao mesmo tempo, o menu de "
-            "opcoes e a cor de referencia no picker");
     ui.separatorText("Inline color editor");
     ig::Color c3 = ig::Color::FromFloat(s.col3[0], s.col3[1], s.col3[2]);
     ui.colorEdit("ColorEdit3/4", c3, 0.0f, 24.0f);
@@ -537,6 +552,13 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     ui.colorEdit("ColorPicker", c3, 0.0f, 140.0f);
     item();
     ui.colorEdit("ColorPicker (wheel)", c3, 0.0f, 160.0f, ColorFlags::PickerHueWheel);
+    item();
+    // The reference colour and the three field rows together; right click for the menu.
+    static const ig::Color reference(80u, 140u, 220u, 255u);
+    ui.colorEdit("ColorPicker (reference)", c3, 0.0f, 160.0f,
+            ColorFlags::DisplayRgb | ColorFlags::DisplayHsv | ColorFlags::DisplayHex |
+                    ColorFlags::OptionsMenu,
+            &reference);
     item();
     ui.label("Color button:");
     item();
@@ -834,20 +856,23 @@ void sectionWidgetsDragAndDrop(ig::Context& ui, gallery::State& s)
 // ── Widgets: Drag/Slider Flags ───────────────────────────────────────────────
 void sectionWidgetsDragAndSliderFlags(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WidgetsDragAndSliderFlags, "NoSpeedTweaks");
+    static unsigned tweaks = ig::Context::SliderFlags::SpeedTweaks;
+    ui.checkboxFlags("SpeedTweaks (Alt lento, Shift rapido)", tweaks,
+            ig::Context::SliderFlags::SpeedTweaks);
+    item();
     // Os drags/sliders do demo, com os flags que o iGUI tem. No demo os flags sao
     // os mesmos para todos (estao nos checkboxes de cima); aqui cada linha mostra
     // um deles, que é o que se vê de qualquer maneira.
     ui.label("Underlying float value: 0.500");
     item();
-    ui.dragFloat("DragFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.005f);
+    ui.dragFloat("DragFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.005f, 0.0f, tweaks);
     item();
     ui.dragFloat("DragFloat (0 -> 1) WrapAround", s.f1, 0.0f, 1.0f, 0.005f, 0.0f,
             ig::Context::SliderFlags::WrapAround);
     item();
     ui.dragInt("DragInt (0 -> 100)", s.i2, 0, 100, 1);
     item();
-    ui.sliderFloat("SliderFloat (0 -> 1)", s.f1, 0.0f, 1.0f);
+    ui.sliderFloat("SliderFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.0f, tweaks);
     item();
     ui.sliderFloat("SliderFloat (0.001 -> 100) Logarithmic", s.f1, 0.001f, 100.0f, 0.0f,
             ig::Context::SliderFlags::Logarithmic);
@@ -879,6 +904,17 @@ void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
             ui.comboBox("Font", selected, ig::Span<const ig::StringView>(names, gDemoFontCount)))
     {
         gFontDefault = gDemoFonts[selected].id;
+    }
+    item();
+
+    // The library's own selector: faces by number and baked size.
+    if (ui.fontSelector("fontSelector"))
+    {
+        // It set the base face, under the one the panel pushed.
+        const bool pushed = gFontDefault != ui.theme().font;
+        if (pushed) ui.popFont();
+        gFontDefault = ui.theme().font;
+        if (pushed) ui.pushFont(gFontDefault);
     }
     item();
 
@@ -1230,10 +1266,192 @@ void sectionWidgetsSelectables(ig::Context& ui, gallery::State& s)
 }
 
 // ── Widgets: Selection & Multi-Select ────────────────────────────────────────
+void objectName(char (&out)[32], int id)
+{
+    snprintf(out, sizeof(out), "Object %03d", id);
+}
+
+// Delete removes the selected items and puts the focus on the one that takes their place.
+void deletionList(ig::Context& ui, ct::Vector<int>& items, ig::SelectionStorage& selection,
+        unsigned flags, float tileWidth)
+{
+    const int count = static_cast<int>(items.size());
+    const auto idAt = [&](int index) { return items[static_cast<size_t>(index)]; };
+    static int focused = -1;
+    static int focusId = -1;
+    ui.beginMultiSelect("items", count, flags);
+    const float spacing = ui.theme().itemSpacing;
+    int columns = tileWidth > 0.0f
+            ? static_cast<int>((ui.availableWidth() + spacing) / (tileWidth + spacing))
+            : 1;
+    if (columns < 1) columns = 1;
+    for (int i = 0; i < count; ++i)
+    {
+        const int id = idAt(i);
+        char name[32];
+        objectName(name, id);
+        if (i % columns != 0) ui.sameLine();
+        ui.pushId(static_cast<uint64_t>(id));
+        if (id == focusId)
+        {
+            ui.setKeyboardFocusHere();
+            focusId = -1;
+        }
+        ui.selectable(name, selection.contains(static_cast<uint64_t>(id)), tileWidth);
+        if (ui.isItemFocused()) focused = i;
+        ui.popId();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count, idAt);
+
+    if (selection.empty() || !ui.shortcut(ig::KeyCode::Delete, false)) return;
+    const int next = selection.focusAfterDeletion(count, focused, idAt);
+    const bool wasSelected = focused >= 0 && focused < count &&
+            selection.contains(static_cast<uint64_t>(idAt(focused)));
+    focusId = next >= 0 ? idAt(next) : -1;
+    size_t kept = 0u;
+    for (int i = 0; i < count; ++i)
+        if (!selection.contains(static_cast<uint64_t>(idAt(i))))
+            items[kept++] = items[static_cast<size_t>(i)];
+    items.resize(kept);
+    selection.clear();
+    if (wasSelected && focusId >= 0) selection.set(static_cast<uint64_t>(focusId), true);
+}
+
+void deletionExample(ig::Context& ui)
+{
+    static ct::Vector<int> items;
+    static ig::SelectionStorage selection;
+    static int nextId = 0;
+    if (nextId == 0)
+        while (nextId < 20) items.push_back(nextId++);
+    if (ui.button("Add 5 items"))
+        for (int i = 0; i < 5; ++i) items.push_back(nextId++);
+    ui.label("Delete apaga os escolhidos.");
+    if (ui.beginChild("basket", 180.0f))
+        deletionList(ui, items, selection,
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect,
+                0.0f);
+    ui.endChild();
+}
+
+void dualListExample(ig::Context& ui)
+{
+    static ct::Vector<int> lists[2];
+    static ig::SelectionStorage selections[2];
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 10; ++i) lists[0].push_back(i);
+    filled = true;
+
+    const float width = (ui.availableWidth() - ui.theme().itemSpacing) * 0.5f;
+    for (int side = 0; side < 2; ++side)
+    {
+        if (side == 1) ui.sameLine();
+        ct::Vector<int>& items = lists[side];
+        if (ui.beginChild(side == 0 ? "available" : "basket", 180.0f, true, width))
+        {
+            const int count = static_cast<int>(items.size());
+            const auto idAt = [&](int index) { return items[static_cast<size_t>(index)]; };
+            ui.beginMultiSelect("items", count);
+            for (int i = 0; i < count; ++i)
+            {
+                char name[32];
+                objectName(name, idAt(i));
+                ui.selectable(name, selections[side].contains(static_cast<uint64_t>(idAt(i))));
+            }
+            ui.endMultiSelect();
+            selections[side].apply(ui.multiSelectRequests(), count, idAt);
+        }
+        ui.endChild();
+    }
+
+    const auto move = [&](int from, bool all)
+    {
+        ct::Vector<int>& source = lists[from];
+        size_t kept = 0u;
+        for (size_t i = 0u; i < source.size(); ++i)
+        {
+            const int id = source[i];
+            if (all || selections[from].contains(static_cast<uint64_t>(id)))
+                lists[1 - from].push_back(id);
+            else
+                source[kept++] = id;
+        }
+        source.resize(kept);
+        selections[from].clear();
+    };
+    if (ui.button(">>")) move(0, true);
+    ui.sameLine();
+    if (ui.button(">")) move(0, false);
+    ui.sameLine();
+    if (ui.button("<")) move(1, false);
+    ui.sameLine();
+    if (ui.button("<<")) move(1, true);
+}
+
+void scopesExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selections[3];
+    for (int scope = 0; scope < 3; ++scope)
+    {
+        ui.pushId(static_cast<uint64_t>(scope));
+        ui.separatorText("Selection scope");
+        ui.beginMultiSelect("items", 4, ig::Context::MultiSelectFlags::ClearOnEscape);
+        for (int i = 0; i < 4; ++i)
+        {
+            char name[32];
+            objectName(name, i);
+            ui.selectable(name, selections[scope].contains(static_cast<uint64_t>(i)));
+        }
+        ui.endMultiSelect();
+        selections[scope].apply(ui.multiSelectRequests(), 4);
+        ui.popId();
+    }
+}
+
+void assetsExample(ig::Context& ui)
+{
+    static ct::Vector<int> assets;
+    static ig::SelectionStorage selection;
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 60; ++i) assets.push_back(i);
+    filled = true;
+    ui.pushStyleVar(&ig::Theme::widgetHeight, 56.0f);
+    if (ui.beginChild("assets", 240.0f))
+        deletionList(ui, assets, selection,
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect,
+                96.0f);
+    ui.endChild();
+    ui.popStyleVar();
+}
+
+void selectionExamples(ig::Context& ui)
+{
+    static const char* const titles[] = {"Multi-Select (with deletion)",
+            "Multi-Select (dual list box)", "Multi-Select (multiple scopes)",
+            "Multi-Select (tiled assets browser)"};
+    static void (*const examples[])(ig::Context&) = {
+            deletionExample, dualListExample, scopesExample, assetsExample};
+    static bool open[4] = {};
+    for (int i = 0; i < 4; ++i)
+    {
+        ui.treeNode(titles[i], open[i]);
+        item();
+        if (!open[i]) continue;
+        ui.pushId(static_cast<uint64_t>(i));
+        ui.indent();
+        examples[i](ui);
+        ui.unindent();
+        ui.popId();
+    }
+}
+
 void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WidgetsSelectionAndMultiSelect,
-            "os exemplos do demo (delecao, dual list box, multiplos escopos, tiled assets browser)");
     ui.label("Uma lista com escolha multipla (Ctrl liga/desliga, Shift alcance):");
     item();
     // A seleção é do espelho (um bool por item) e o bloco do iGUI só lhe aplica o
@@ -1261,6 +1479,7 @@ void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
         }
         ui.endMultiSelect();
     }
+    selectionExamples(ui);
     (void) s;
 }
 
@@ -2453,6 +2672,8 @@ void styleEditorWindow(ig::Context& ui)
         g_panel.styleBackup = theme;
         g_panel.styleBackupTaken = true;
     }
+    ui.styleSelector("Style");
+    item();
     if (ui.button("Revert")) ui.setTheme(g_panel.styleBackup);
     item();
     ui.sameLine();

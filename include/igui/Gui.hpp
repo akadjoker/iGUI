@@ -11,6 +11,7 @@
 #include <ct/deque.hpp>
 #include <ct/function.hpp>
 #include <ct/hashmap.hpp>
+#include <ct/hashset.hpp>
 #include <ct/slotmap.hpp>
 #include <ct/vector.hpp>
 
@@ -4552,6 +4553,83 @@ private:
             float fontSize) const;
     void updateCodeCompletion(CodeEditorState& state, const CodeEditorOptions& options);
     void acceptCodeCompletion(CodeEditorState& state);
+};
+
+/// @brief A selection kept by id, for the lists of beginMultiSelect(id, count): ImGui's
+///        SelectionBasicStorage. `idAt(index)` gives the id of the item at an index of the
+///        list as submitted; the calls without it use the index as the id.
+class SelectionStorage
+{
+public:
+    bool contains(uint64_t id) const
+    {
+        return ids_.contains(id);
+    }
+    size_t size() const
+    {
+        return static_cast<size_t>(ids_.size());
+    }
+    bool empty() const
+    {
+        return ids_.empty();
+    }
+    void set(uint64_t id, bool selected)
+    {
+        if (selected) ids_.insert(id);
+        else
+            ids_.erase(id);
+    }
+    void clear()
+    {
+        ids_.clear();
+    }
+
+    /// @brief Applies Context::multiSelectRequests(), in order. Indices outside the
+    ///        list are dropped. Deselecting the whole list empties the storage, ids
+    ///        that are not in it (filtered out) included.
+    template<typename IdAt>
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount, IdAt idAt)
+    {
+        for (const Context::SelectionRequest& request : requests)
+        {
+            const int first = request.first > 0 ? request.first : 0;
+            const int last = request.last < itemCount - 1 ? request.last : itemCount - 1;
+            if (!request.selected && first == 0 && last == itemCount - 1 && itemCount > 0)
+            {
+                ids_.clear();
+                continue;
+            }
+            for (int index = first; index <= last; ++index)
+                set(static_cast<uint64_t>(idAt(index)), request.selected);
+        }
+    }
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount)
+    {
+        apply(requests, itemCount, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+    /// @brief Call before removing the selected items: the index, in the list as it
+    ///        still is, of the item that should take the focus. It is `focused` when
+    ///        that one stays, else the next one that stays, else the previous; -1
+    ///        when none does.
+    template<typename IdAt>
+    int focusAfterDeletion(int itemCount, int focused, IdAt idAt) const
+    {
+        if (focused < 0 || focused >= itemCount) focused = -1;
+        for (int index = focused < 0 ? 0 : focused; index < itemCount; ++index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        for (int index = focused - 1; index >= 0; --index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        return -1;
+    }
+    int focusAfterDeletion(int itemCount, int focused) const
+    {
+        return focusAfterDeletion(
+                itemCount, focused, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+private:
+    ct::HashSet<uint64_t> ids_;
 };
 
 } // namespace ig
