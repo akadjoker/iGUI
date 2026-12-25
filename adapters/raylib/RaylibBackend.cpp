@@ -315,6 +315,8 @@ void processInput(Context& context)
 
     const bool control = ::IsKeyDown(KEY_LEFT_CONTROL) || ::IsKeyDown(KEY_RIGHT_CONTROL);
     const bool shift = ::IsKeyDown(KEY_LEFT_SHIFT) || ::IsKeyDown(KEY_RIGHT_SHIFT);
+    const bool alt = ::IsKeyDown(KEY_LEFT_ALT) || ::IsKeyDown(KEY_RIGHT_ALT);
+    const bool super = ::IsKeyDown(KEY_LEFT_SUPER) || ::IsKeyDown(KEY_RIGHT_SUPER);
 
     const int buttons[] = { MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT };
     const PointerButton pointerButtons[] = { PointerButton::Left, PointerButton::Middle,
@@ -360,12 +362,12 @@ void processInput(Context& context)
         if (::IsKeyPressed(keys[i]) || ::IsKeyPressedRepeat(keys[i]))
         {
             KeyCode key;
-            if (keyCode(keys[i], key)) context.pushEvent(Event::keyDown(key, control, shift));
+            if (keyCode(keys[i], key)) context.pushEvent(Event::keyDown(key, control, shift, alt, super));
         }
         else if (::IsKeyReleased(keys[i]))
         {
             KeyCode key;
-            if (keyCode(keys[i], key)) context.pushEvent(Event::keyUp(key, control, shift));
+            if (keyCode(keys[i], key)) context.pushEvent(Event::keyUp(key, control, shift, alt, super));
         }
     }
 

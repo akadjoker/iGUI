@@ -118,7 +118,10 @@ ig::Event immediateEvent(const ::Event& e, float scale, ig::Vec2 origin, const r
             if (key == KeyCode::None) return {};
             const bool control = (e.data.key.mods & KEYMOD_CTRL) != 0;
             const bool shift = (e.data.key.mods & KEYMOD_SHIFT) != 0;
-            return e.data.key.down ? ig::Event::keyDown(key, control, shift) : ig::Event::keyUp(key, control, shift);
+            const bool alt = (e.data.key.mods & KEYMOD_ALT) != 0;
+            const bool super = (e.data.key.mods & KEYMOD_SUPER) != 0;
+            return e.data.key.down ? ig::Event::keyDown(key, control, shift, alt, super)
+                                   : ig::Event::keyUp(key, control, shift, alt, super);
         }
         case EVENT_CHAR:
         {

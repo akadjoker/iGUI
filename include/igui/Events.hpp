@@ -148,6 +148,8 @@ struct Event
     bool control;
     bool shift;
     uint32_t editCursor = 0;
+    bool alt = false;
+    bool super = false;
 
     Event()
             : type(EventType::None),
@@ -207,20 +209,24 @@ struct Event
         return event;
     }
 
-    static Event keyDown(KeyCode keyCode, bool controlDown = false, bool shiftDown = false)
+    static Event keyDown(KeyCode keyCode, bool controlDown = false, bool shiftDown = false,
+            bool altDown = false, bool superDown = false)
     {
         Event event;
         event.type = EventType::KeyDown;
         event.key = keyCode;
         event.control = controlDown;
         event.shift = shiftDown;
+        event.alt = altDown;
+        event.super = superDown;
         return event;
     }
 
     // Optional: only isKeyDown() and isKeyReleased() need it.
-    static Event keyUp(KeyCode keyCode, bool controlDown = false, bool shiftDown = false)
+    static Event keyUp(KeyCode keyCode, bool controlDown = false, bool shiftDown = false,
+            bool altDown = false, bool superDown = false)
     {
-        Event event = keyDown(keyCode, controlDown, shiftDown);
+        Event event = keyDown(keyCode, controlDown, shiftDown, altDown, superDown);
         event.type = EventType::KeyUp;
         return event;
     }

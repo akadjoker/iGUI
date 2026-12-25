@@ -312,8 +312,11 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
             const SDL_Keymod modifiers = static_cast<SDL_Keymod>(nativeEvent.key.keysym.mod);
             const bool control = (modifiers & KMOD_CTRL) != 0;
             const bool shift = (modifiers & KMOD_SHIFT) != 0;
-            event = nativeEvent.type == SDL_KEYUP ? Event::keyUp(key, control, shift)
-                                                  : Event::keyDown(key, control, shift);
+            const bool alt = (modifiers & KMOD_ALT) != 0;
+            const bool super = (modifiers & KMOD_GUI) != 0;
+            event = nativeEvent.type == SDL_KEYUP
+                            ? Event::keyUp(key, control, shift, alt, super)
+                            : Event::keyDown(key, control, shift, alt, super);
             return true;
         }
         case SDL_TEXTINPUT:
