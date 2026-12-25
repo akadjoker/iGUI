@@ -67,7 +67,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `CheckboxFlags` (bitfield int/unsigned) | `checkboxFlags` | existe (`unsigned`; o desenho e o clique são os do `checkbox`) |
 | `RadioButton` | `radioButton` | existe |
 | `ImageButton` / `SmallImageButton` | `imageButton` / `smallImageButton` | existe |
-| `Selectable` com flags | `selectable(label, selected, width)` + `isItemDoubleClicked()` | parcial: o duplo clique existe (é o `AllowDoubleClick` + `IsMouseDoubleClicked`) e o desativado vem do `beginDisabled`; faltam o `SpanAllColumns`, o `AllowOverlap` e o alinhamento à direita |
+| `Selectable` com flags | `selectable(label, selected, width)` + `isItemDoubleClicked()` | parcial: o duplo clique existe (é o `AllowDoubleClick` + `IsMouseDoubleClicked`) e o desativado vem do `beginDisabled`; o `SpanAllColumns` e o `AllowOverlap` são `SelectableFlags::SpanColumns`/`AllowOverlap`; falta o alinhamento à direita |
 
 ## Sliders, drags e inputs numéricos
 
@@ -120,7 +120,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ImGuiMultiSelectIO` (os pedidos `SetAll`/`SetRange`/`BeginClear`/...) e `SetNextItemSelectionUserData` (ids que não são índices) | — | **não existe**: sem IO de pedidos e sem ids de item |
 | `ImGuiSelectionBasicStorage` / `ImGuiSelectionExternalStorage` | — | **não existe**: quem guarda a seleção é a aplicação |
 | `IsItemToggledSelection` / `IsItemSelected` | `isItemSelected`/`isItemToggledSelection` | existe (do último item submetido no bloco) |
-| Os ~12 exemplos do demo (clipper, déleção, dual list box, tabela, checkboxes, múltiplos escopos, tiled assets browser, árvores, avançado) e o box-select (arrastar) | — | **não existe**: sem clipper, sem auto-select na navegação, sem box select |
+| Os ~12 exemplos do demo (clipper, déleção, dual list box, tabela, checkboxes, múltiplos escopos, tiled assets browser, árvores, avançado) e o box-select (arrastar) | — | **não existe**: sem clipper nem auto-select na navegação; o box select é o `MultiSelectFlags::BoxSelect` |
 
 ## Árvores, headers, tabs
 

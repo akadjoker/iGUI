@@ -1399,6 +1399,7 @@ void Context::setEnabled(bool enabled)
     for (bool& down: keyDown_) down = false;
     for (bool& captured: pressCaptured_) captured = false;
     activeWidget_ = InvalidWidgetId;
+    hotLastFrame_ = hotWidget_;
     hotWidget_ = InvalidWidgetId;
     focusedWidget_ = InvalidWidgetId;
     textInputWidget_ = InvalidWidgetId;
@@ -1489,6 +1490,7 @@ void Context::beginFrame(const FrameInfo& frame)
         applySolidStyle(it->drawList);
         applySolidStyle(it->overlayDrawList);
     }
+    hotLastFrame_ = hotWidget_;
     hotWidget_ = InvalidWidgetId;
     lastItemId_ = InvalidWidgetId;
     item_ = ItemStatus();
@@ -2840,8 +2842,12 @@ bool Context::selectable(StringView labelText, bool selected, const Rect& bounds
     if (!drawList) return false;
 
     const StringView text = visibleLabel(labelText);
-    const bool hovered = itemHovered(rect, clip, id);
-    const bool clicked = itemClicked(rect, clip, id);
+    // Covered: last frame the pointer was on something drawn over this row.
+    const bool covered = selectableOverlap_ && hotLastFrame_ != InvalidWidgetId &&
+                         hotLastFrame_ != id && activeWidget_ != id;
+    const Rect reach = covered ? Rect() : clip;
+    const bool hovered = itemHovered(rect, reach, id);
+    const bool clicked = itemClicked(rect, reach, id);
     // Dentro de um bloco de escolha múltipla quem manda no realce é a seleção (que
     // o clique acabou de mudar): o destaque sai já com o valor novo.
     const bool highlighted = multiSelect_.active ? applyMultiSelectClick(clicked) : selected;
@@ -4094,6 +4100,24 @@ bool Context::beginMultiSelect(Span<bool> selected, unsigned flags)
         multiSelect_.anchor = -1;
         multiSelect_.anchorOwner = selected.data();
     }
+    if (multiSelect_.boxOwner == selected.data())
+    {
+        // A press nobody took, not even an item submitted after the block.
+        if (multiSelect_.boxPending && activeWidget_ == InvalidWidgetId)
+        {
+            multiSelect_.box = true;
+            activeWidget_ = combineIds(makeWidgetId("##box"), 0x424f5853454cull);
+        }
+        multiSelect_.boxPending = false;
+        if (multiSelect_.box)
+        {
+            const Vec2 from(multiSelect_.boxStart.x + layout_.origin.x,
+                    multiSelect_.boxStart.y + layout_.origin.y);
+            const Vec2 to = pointer_.position;
+            multiSelect_.boxRect = Rect(from.x < to.x ? from.x : to.x, from.y < to.y ? from.y : to.y,
+                    fabsf(to.x - from.x), fabsf(to.y - from.y));
+        }
+    }
     if (selected.size() == 0u) return true;
 
     const bool single = (flags & MultiSelectFlags::SingleSelect) != 0u;
@@ -4114,6 +4138,46 @@ bool Context::beginMultiSelect(Span<bool> selected, unsigned flags)
 
 void Context::endMultiSelect()
 {
+    if (multiSelect_.active && (multiSelect_.flags & MultiSelectFlags::BoxSelect) != 0u)
+    {
+        const uint32_t left = buttonIndex(PointerButton::Left);
+        const Rect clip = contentClip();
+        const WidgetId boxId = combineIds(makeWidgetId("##box"), 0x424f5853454cull);
+        if (!multiSelect_.box && activeWidget_ == InvalidWidgetId && itemPressedIn(clip, left) &&
+                currentWindowReceivesPointer())
+        {
+            multiSelect_.boxPending = true;
+            multiSelect_.boxOwner = multiSelect_.selected.data();
+            multiSelect_.boxStart = Vec2(pointer_.pressedPosition[left].x - layout_.origin.x,
+                    pointer_.pressedPosition[left].y - layout_.origin.y);
+            multiSelect_.boxBase.clear();
+            const bool adds = pointer_.pressedControl[left] || pointer_.pressedShift[left];
+            for (Span<bool>::size_type i = 0u; i < multiSelect_.selected.size(); ++i)
+                multiSelect_.boxBase.push_back(adds && multiSelect_.selected[i] ? 1u : 0u);
+        }
+        if (multiSelect_.box && multiSelect_.boxOwner == multiSelect_.selected.data())
+        {
+            const Vec2 to = pointer_.position;
+            if (pointer_.released[left] || !pointer_.down[left] || activeWidget_ != boxId)
+            {
+                multiSelect_.box = false;
+                if (activeWidget_ == boxId) activeWidget_ = InvalidWidgetId;
+            }
+            else if (DrawList* drawList = currentDrawList())
+            {
+                Color fill = theme_.focusColor;
+                fill.a = 40u;
+                drawList->addRectFilled(multiSelect_.boxRect, fill, clip);
+                drawList->addRect(multiSelect_.boxRect, theme_.focusColor, clip);
+                // Past the edge the content follows the pointer.
+                const float beyond = to.y > clip.bottom() ? to.y - clip.bottom()
+                                     : to.y < clip.y      ? to.y - clip.y
+                                                          : 0.0f;
+                if (beyond != 0.0f)
+                    setScrollY(clamp(scrollY() + beyond * 0.25f, 0.0f, maximumScrollY()));
+            }
+        }
+    }
     multiSelect_.active = false;
     multiSelect_.selected = Span<bool>();
 }
@@ -4186,6 +4250,18 @@ bool Context::applyMultiSelectClick(bool clicked)
             value = true;
             multiSelect_.anchor = index;
         }
+        multiSelect_.lastToggled = value != before;
+    }
+    else if (multiSelect_.box && multiSelect_.boxOwner == selected.data() &&
+             static_cast<ct::Vector<uint8_t>::size_type>(index) < multiSelect_.boxBase.size())
+    {
+        const Rect& row = item_.bounds;
+        const Rect& area = multiSelect_.boxRect;
+        const bool touched = row.x < area.right() && area.x < row.right() && row.y < area.bottom() &&
+                             area.y < row.bottom();
+        value = touched ||
+                multiSelect_.boxBase[static_cast<ct::Vector<uint8_t>::size_type>(index)] != 0u;
+        selected[index] = value;
         multiSelect_.lastToggled = value != before;
     }
     multiSelect_.lastSelected = value;
@@ -9871,6 +9947,28 @@ bool Context::radioButton(StringView labelText, bool selected)
                     bounds.height));
     advanceLayout(Rect(bounds.x, bounds.y, rowWidth, bounds.height));
     if (clicked) item_.edited = true;
+    return clicked;
+}
+
+bool Context::selectable(StringView labelText, bool selected, unsigned flags, float width)
+{
+    selectableOverlap_ = (flags & SelectableFlags::AllowOverlap) != 0u;
+    bool clicked = false;
+    if ((flags & SelectableFlags::SpanColumns) != 0u && tableActive_)
+    {
+        const Rect row(table_.bounds.x, layout_.cursor.y, table_.bounds.width, theme_.widgetHeight);
+        clicked = selectable(labelText, selected,
+                Rect(row.x - layout_.origin.x, row.y - layout_.origin.y, row.width, row.height));
+        const ItemStatus status = item_;
+        // The cell only holds the label: the row must not widen its column.
+        const float text =
+                measureText(theme_.font, visibleLabel(labelText), theme_.fontSize).width;
+        advanceLayout(Rect(layout_.cursor.x, row.y, text + theme_.windowPadding, row.height));
+        item_ = status;
+    }
+    else
+        clicked = selectable(labelText, selected, width);
+    selectableOverlap_ = false;
     return clicked;
 }
 

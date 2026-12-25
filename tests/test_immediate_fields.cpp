@@ -484,6 +484,99 @@ void test_colour_row()
     check(light[0] == 4.0f && light[1] == 2.0f, "a bright colour is left alone");
 }
 
+void test_box_select()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    bool selected[4] = { true, false, false, false };
+    ig::Rect tiles[4];
+    ig::Rect after;
+    bool pressed = false;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 500.0f, 400.0f)))
+        {
+            if (c.beginMultiSelect(ig::Span<bool>(selected),
+                        ig::Context::MultiSelectFlags::BoxSelect))
+            {
+                for (int i = 0; i < 4; ++i)
+                {
+                    c.pushId(static_cast<uint64_t>(i));
+                    c.selectable("tile", false, 80.0f);
+                    tiles[i] = c.itemRect();
+                    c.popId();
+                }
+                c.endMultiSelect();
+            }
+            pressed = c.button("After") || pressed;
+            after = c.itemRect();
+        }
+        c.endWindow();
+    };
+    harness.frame(build);
+    harness.drag(300.0f, tiles[1].y + 2.0f, 40.0f, tiles[2].y + 5.0f, build, 4);
+    check(!selected[0] && selected[1] && selected[2] && !selected[3],
+            "the box selects what it touches and nothing else");
+    context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, 300.0f, tiles[3].y + 2.0f, true));
+    harness.frame(build);
+    context.pushEvent(ig::Event::pointerMove(60.0f, tiles[3].y + 6.0f));
+    harness.frame(build);
+    context.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, 60.0f, tiles[3].y + 6.0f, true));
+    harness.frame(build);
+    check(selected[1] && selected[2] && selected[3] && !selected[0], "with Control it adds");
+    harness.click(after.x + 5.0f, after.y + 5.0f, build);
+    check(pressed && selected[1], "a button below the list keeps its click");
+    harness.click(300.0f, tiles[1].y + 2.0f, build);
+    harness.frame(build);
+    check(!selected[0] && !selected[1] && !selected[2] && !selected[3],
+            "a click on nothing selects nothing");
+}
+
+void test_row_wide_selectable()
+{
+    using Select = ig::Context::SelectableFlags;
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    int row = 0;
+    int button = 0;
+    ig::Rect rowRect;
+    ig::Rect buttonRect;
+    const float weights[] = { 1.0f, 1.0f, 1.0f };
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("W", ig::Rect(0.0f, 0.0f, 600.0f, 300.0f)))
+        {
+            if (c.beginTable("t", ig::Span<const float>(weights)))
+            {
+                c.tableNextColumn();
+                if (c.selectable("row", false, Select::SpanColumns | Select::AllowOverlap, 0.0f))
+                    ++row;
+                rowRect = c.itemRect();
+                c.tableNextColumn();
+                c.label("text");
+                c.tableNextColumn();
+                if (c.button("X")) ++button;
+                buttonRect = c.itemRect();
+                c.endTable();
+            }
+        }
+        c.endWindow();
+    };
+    harness.frame(build);
+    check(rowRect.width > 500.0f && buttonRect.x > rowRect.x + 300.0f, "the item is the whole row");
+    harness.click(rowRect.x + rowRect.width * 0.5f, rowRect.y + 5.0f, build);
+    check(row == 1 && button == 0, "a click over another cell is the row's");
+    const float x = buttonRect.x + 4.0f;
+    const float y = buttonRect.y + 4.0f;
+    context.pushEvent(ig::Event::pointerMove(x, y));
+    harness.frame(build);
+    harness.frame(build);
+    harness.click(x, y, build);
+    check(row == 1 && button == 1, "a button in the row keeps its click");
+}
+
 void test_statistics_and_draw_list()
 {
     ig::TestBackend backend;
@@ -532,6 +625,8 @@ int main()
     test_steps_and_vectors();
     test_button_repeat();
     test_colour_row();
+    test_box_select();
+    test_row_wide_selectable();
     test_statistics_and_draw_list();
     if (gFailures != 0)
     {

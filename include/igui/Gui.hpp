@@ -902,7 +902,11 @@ public:
             /// O Shift não escolhe o alcance: o clique é sempre um item só.
             NoRangeSelect = 1u << 2,
             /// O Escape limpa a seleção.
-            ClearOnEscape = 1u << 3
+            ClearOnEscape = 1u << 3,
+            /// A drag that starts outside the items draws a box and selects what it
+            /// touches; with Control or Shift it adds to the selection. A click there
+            /// selects nothing. The area is the window's or the child's.
+            BoxSelect = 1u << 4
         };
     };
     // Devolve true enquanto o bloco está aberto (para um bloco dentro do outro
@@ -1610,6 +1614,20 @@ public:
     bool toggleSwitch(StringView label, bool& value);
     bool radioButton(StringView label, bool selected);
     bool selectable(StringView label, bool selected, float width = 0.0f);
+    struct SelectableFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// Inside a table: the row is the item, not the cell. Submit it in the
+            /// first column, before the other cells.
+            SpanColumns = 1u << 0,
+            /// Items submitted on top of it afterwards get the pointer first (the
+            /// buttons in the row).
+            AllowOverlap = 1u << 1
+        };
+    };
+    bool selectable(StringView label, bool selected, unsigned flags, float width);
     bool collapsingHeader(StringView label, bool& expanded, float width = 0.0f);
     bool collapsingHeader(StringView label, bool& expanded, const TreeStyle& style,
             float width = 0.0f);
@@ -2970,6 +2988,15 @@ private:
                   lastToggled(false)
         {
         }
+
+        // The box: from where (in content space, so scrolling moves it along),
+        // over which list, and the selection it adds to.
+        bool box = false;
+        bool boxPending = false;
+        const bool* boxOwner = nullptr;
+        Vec2 boxStart;
+        Rect boxRect;
+        ct::Vector<uint8_t> boxBase;
     };
     MultiSelectState multiSelect_;
     // ── Os popups de conteúdo livre abertos (ver openPopup/beginPopup) ────────
@@ -3122,6 +3149,8 @@ private:
     FrameStats frameStats_;
     ct::Vector<bool> buttonRepeat_;
     double repeatAt_ = 0.0;
+    WidgetId hotLastFrame_ = InvalidWidgetId;
+    bool selectableOverlap_ = false;
     // False while colorEdit3 draws the picker: no opacity bar.
     bool pickerAlpha_ = true;
     float textScrollX_ = 0.0f;
