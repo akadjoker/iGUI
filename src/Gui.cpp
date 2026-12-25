@@ -1324,6 +1324,15 @@ void drawHueRing(DrawList& drawList, const Vec2& centre, float inner, float oute
     }
 }
 
+// A largura de cada componente de um widget de N: o que sobra da largura total
+// depois dos espaçamentos, dividido por N.
+float componentWidth(float total, float spacing, int components)
+{
+    if (components <= 1) return total;
+    const float cell =
+            (total - spacing * static_cast<float>(components - 1)) / static_cast<float>(components);
+    return cell > 0.0f ? cell : 0.0f;
+}
 } // namespace
 
 Context::PointerState::PointerState()
@@ -1923,6 +1932,7 @@ bool Context::windowSubmittedRecently(const WindowState& window) const
 
 const DrawData& Context::endFrame()
 {
+    logFinish();
     navigateMenus();
     // Before the lists are gathered: the ring goes in the list of its item.
     if (navEnabled_)
@@ -3218,7 +3228,7 @@ bool Context::buttonImpl(StringView labelText, const Rect& bounds, const TextMet
     const StringView text = visibleLabel(labelText);
     const bool hovered = itemHovered(rect, clip, id);
     const bool clicked = repeatClick(id, rect, clip, itemClicked(rect, clip, id));
-    if (outOfView(rect, clip)) return clicked;
+    if (!logOut_ && outOfView(rect, clip)) return clicked;
     const Color background = hovered ? theme_.buttonHovered : theme_.buttonBackground;
     drawFrame(*drawList, rect, background, hovered ? theme_.inputBorderHover : theme_.buttonBorder,
             theme_.borderRadius, clip);
@@ -3271,7 +3281,7 @@ bool Context::textLink(StringView labelText, const Rect& bounds)
     const bool hovered = itemHovered(rect, clip, id);
     const bool clicked = itemClicked(rect, clip, id);
     if (hovered) pointerCursor_ = PointerCursor::Hand;
-    if (outOfView(rect, clip)) return clicked;
+    if (!logOut_ && outOfView(rect, clip)) return clicked;
     const StringView text = visibleLabel(labelText);
     const TextMetrics metrics = measureText(theme_.font, text, scaledFontSize());
     const Color color = hovered ? shade(theme_.linkColor, 1.25f) : theme_.linkColor;
@@ -3336,7 +3346,7 @@ bool Context::checkboxImpl(StringView labelText, bool& value, const Rect& bounds
     const bool hovered = itemHovered(hit, clip, id);
     const bool clicked = itemClicked(hit, clip, id);
     if (clicked) value = !value;
-    if (outOfView(widget, clip))
+    if (!logOut_ && outOfView(widget, clip))
     {
         if (clicked) item_.edited = true;
         return clicked;
@@ -3565,7 +3575,7 @@ bool Context::collapsingHeaderImpl(StringView labelText, bool& expanded, bool* o
         item_.toggledOpen = true;
     }
 
-    if (outOfView(rect, clip)) return expanded;
+    if (!logOut_ && outOfView(rect, clip)) return expanded;
 
     const Color background =
             style.selected ? theme_.selectableSelected
@@ -3654,7 +3664,7 @@ bool Context::treeNode(StringView labelText, bool& expanded, const TreeStyle& st
     }
     if (navEnabled_) treeRowKeys(id, arrowId, labelX, expanded, style);
 
-    if (outOfView(rect, clip)) return expanded;
+    if (!logOut_ && outOfView(rect, clip)) return expanded;
     if (style.selected)
         drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.selectableSelected, clip);
     else if (style.framed)
@@ -4853,7 +4863,7 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
                 shown ? items[static_cast<Span<const StringView>::size_type>(currentItem)]
                       : StringView(),
                 givenWidth, rect.height, flags);
-    if (!outOfView(rect, clip))
+    if (logOut_ || !outOfView(rect, clip))
         drawComboHeader(*drawList, rect,
             shown ? items[static_cast<Span<const StringView>::size_type>(currentItem)]
                   : StringView(),
@@ -6914,7 +6924,7 @@ bool Context::sliderCore(StringView labelText, double& value, double minimum, do
     bool changed = false;
     if (sliderChanged)
         changed = setScalarValue(value, dragged, low, high, integer, true, singlePrecision);
-    const bool visible = !outOfView(rect, clip);
+    const bool visible = logOut_ || !outOfView(rect, clip);
     const double normalized =
             minimum == maximum || !visible
                     ? 0.0
@@ -7125,6 +7135,15 @@ bool Context::vSliderInt(StringView labelText, int& value, int minimum, int maxi
 // para mudar o valor e que abre um campo de texto quando se carrega sem mexer.
 // Como o slider, é um só caminho em double com o tipo a decidir o arredondamento
 // e o formato do valor (ver o comentário do sliderCore).
+double Context::keyStepTweak(KeyCode first, KeyCode second) const
+{
+    const uint32_t index = static_cast<uint32_t>(
+            keyPressed_[static_cast<uint32_t>(first)] ? first : second);
+    if (keyControl_[index] || keyDown_[static_cast<uint32_t>(KeyCode::Control)]) return 0.1;
+    if (keyShift_[index] || keyDown_[static_cast<uint32_t>(KeyCode::Shift)]) return 10.0;
+    return 1.0;
+}
+
 bool Context::dragCore(StringView labelText, double& value, double minimum, double maximum,
         double speed, const NumericKind& kind, const Rect& bounds, unsigned flags,
         const char* format)
@@ -7182,6 +7201,8 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
                                              maximum, logarithmic),
                 0.0, 1.0);
         edit->moved = false;
+        dragTweak_ = 1.0;
+        dragLastX_ = dragStartX_;
     }
     if (!edit->editing && activeWidget_ == InvalidWidgetId && hasKeyboardFocus(id) &&
             disabledDepth_ == 0u)
@@ -7202,7 +7223,10 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
         }
         else if (navigationHere() && (leftPressed_ || rightPressed_))
         {
-            const double step = integer && speed < 1.0 ? 1.0 : speed;
+            const double tweak = (flags & SliderFlags::SpeedTweaks) != 0u
+                                         ? keyStepTweak(KeyCode::Left, KeyCode::Right)
+                                         : 1.0;
+            const double step = integer && speed * tweak < 1.0 ? 1.0 : speed * tweak;
             double next = value + (rightPressed_ ? step : -step);
             if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
                 for (int steps = 1; steps <= 100; ++steps)
@@ -7220,18 +7244,40 @@ bool Context::dragCore(StringView labelText, double& value, double minimum, doub
     {
         const double x = static_cast<double>(
                 pointer_.released[left] ? pointer_.releasedPosition[left].x : pointer_.position.x);
+        double tweak = 1.0;
+        if ((flags & SliderFlags::SpeedTweaks) != 0u)
+        {
+            if (keyDown_[static_cast<uint32_t>(KeyCode::Alt)]) tweak *= 0.01;
+            if (keyDown_[static_cast<uint32_t>(KeyCode::Shift)] || pointer_.pressedShift[left])
+                tweak *= 10.0;
+        }
+        if (tweak != dragTweak_)
+        {
+            // What was already dragged stays: only the movement from here on changes.
+            if (edit->moved)
+            {
+                dragStartValue_ = value;
+                dragStartX_ = dragLastX_;
+                dragStartNorm_ = clampDouble(sliderNormDouble(clampDouble(value, minimum, maximum),
+                                                     minimum, maximum, logarithmic),
+                        0.0, 1.0);
+            }
+            dragTweak_ = tweak;
+        }
+        dragLastX_ = x;
         const double delta = x - dragStartX_;
         if (fabs(delta) >= 3.0) edit->moved = true;
         if (edit->moved)
         {
-            double next = dragStartValue_ + delta * speed;
+            double next = dragStartValue_ + delta * speed * tweak;
             // Numa escala logarítmica o arrasto também é: os mesmos pixels valem
             // mais em cima do que em baixo, que é o que o slider logarítmico
             // promete (o ImGui faz o mesmo no DragBehaviorT).
             if (logarithmic)
             {
                 const double norm =
-                        clampDouble(dragStartNorm_ + delta * speed / (maximum - minimum), 0.0, 1.0);
+                        clampDouble(dragStartNorm_ + delta * speed * tweak / (maximum - minimum),
+                                0.0, 1.0);
                 next = sliderValueFromNormDouble(norm, minimum, maximum, true);
             }
             if ((flags & SliderFlags::RoundToFormat) != 0u && !integer)
@@ -8827,7 +8873,7 @@ bool Context::inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, boo
     const bool enterReturnsTrue = (flags & InputTextFlags::EnterReturnsTrue) != 0u;
     const bool enterReturns = enterReturnsTrue && focused && enterPressed_;
     if (enterReturns) enterPressed_ = false;
-    if (!focused && outOfView(rect, clip)) return false;
+    if (!focused && !logOut_ && outOfView(rect, clip)) return false;
 
     const Color background = focused ? theme_.buttonHovered
                                      : (hovered ? theme_.buttonHovered : theme_.buttonBackground);
@@ -9300,7 +9346,7 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
         // Out of view there is no text to format; it still takes its turn at Tab.
         rect = contentRect(bounds);
         clip = contentClip();
-        if (outOfView(rect, clip))
+        if (!logOut_ && outOfView(rect, clip))
         {
             itemHovered(rect, clip, id);
             itemClicked(rect, clip, id);
@@ -9471,7 +9517,8 @@ bool Context::colorButtonImpl(StringView labelText, const Color& value, const Re
     return clicked;
 }
 
-bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, unsigned flags)
+bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, unsigned flags,
+        const Color* reference)
 {
     WindowState* window = currentWindow();
     if (!window) return false;
@@ -9485,16 +9532,36 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
     const StringView text = visibleLabel(labelText);
     const TextMetrics titleMetrics = measureText(theme_.font, text, scaledFontSize());
     // Without a visible label the picker takes the whole rect.
+    const unsigned callFlags = flags;
     flags = resolveColorEditFlags(flags);
+    const bool alphaShown = pickerAlpha_ && (flags & ColorEditFlags::NoAlphaBar) == 0u;
+    // Rows only for what the call asks: a default display option is for colorEdit3/4.
+    const unsigned rows = (flags & ColorEditFlags::NoInputs) != 0u
+                                  ? 0u
+                                  : callFlags & (ColorEditFlags::DisplayRgb |
+                                                        ColorEditFlags::DisplayHsv |
+                                                        ColorEditFlags::DisplayHex);
+    const float rowStep = scaledWidgetHeight() + theme_.itemSpacing;
+    float rowsHeight = 0.0f;
+    for (unsigned row = ColorEditFlags::DisplayRgb; row <= ColorEditFlags::DisplayHex; row <<= 1)
+        if ((rows & row) != 0u) rowsHeight += rowStep;
     const bool titled = text.size() != 0u && (flags & ColorEditFlags::NoLabel) == 0u;
     const bool wheel = (flags & ColorEditFlags::PickerHueWheel) != 0u;
     const float contentY = titled ? rect.y + titleMetrics.height + theme_.itemSpacing : rect.y;
-    const float availableHeight =
-            rect.y + rect.height - contentY - (titled ? theme_.windowPadding * 0.5f : 0.0f);
+    const float availableHeight = rect.y + rect.height - contentY - rowsHeight -
+                                  (titled ? theme_.windowPadding * 0.5f : 0.0f);
     const float bars = (14.0f + theme_.windowPadding) *
-                       ((wheel ? 0.0f : 1.0f) + (pickerAlpha_ ? 1.0f : 0.0f));
-    const float maximumPickerWidth =
+                       ((wheel ? 0.0f : 1.0f) + (alphaShown ? 1.0f : 0.0f));
+    float maximumPickerWidth =
             titled ? (rect.width - 48.0f) * 0.55f : rect.width - bars - 2.0f;
+    float referenceWidth = 0.0f;
+    if (reference)
+    {
+        referenceWidth = fmaxf(48.0f,
+                measureText(theme_.font, "Original", scaledFontSize()).width);
+        maximumPickerWidth = fminf(maximumPickerWidth,
+                rect.width - bars - referenceWidth - theme_.windowPadding - 2.0f);
+    }
     const float pickerSize =
             availableHeight < maximumPickerWidth ? availableHeight : maximumPickerWidth;
     if (pickerSize <= 0.0f) return false;
@@ -9505,7 +9572,7 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
     const Rect hueBar(saturationValue.x + saturationValue.width + spacing, contentY, hueWidth,
             pickerSize);
     const Rect alphaBar((wheel ? saturationValue.right() : hueBar.right()) + spacing, contentY,
-            pickerAlpha_ ? hueWidth : 0.0f, pickerSize);
+            alphaShown ? hueWidth : 0.0f, pickerSize);
     // The wheel: a ring of hues around a triangle whose corners are hue, white and black.
     const Vec2 centre(saturationValue.x + pickerSize * 0.5f,
             saturationValue.y + pickerSize * 0.5f);
@@ -9521,6 +9588,108 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
             corner[i] = Vec2(centre.x + cosf(angle) * corners, centre.y + sinf(angle) * corners);
         }
     };
+    bool edited = false;
+    if (rows != 0u)
+    {
+        const LayoutState layout = layout_;
+        float channels[4] = { static_cast<float>(value.r) / 255.0f,
+            static_cast<float>(value.g) / 255.0f, static_cast<float>(value.b) / 255.0f,
+            static_cast<float>(value.a) / 255.0f };
+        const int count = pickerAlpha_ ? 4 : 3;
+        const bool real = (flags & (ColorEditFlags::Float | ColorEditFlags::Hdr)) != 0u;
+        const float cell = componentWidth(rect.width, theme_.itemSpacing, count);
+        float y = contentY + pickerSize + theme_.itemSpacing;
+        const auto apply = [&]()
+        {
+            const Color next(static_cast<uint8_t>(clamp(channels[0], 0.0f, 1.0f) * 255.0f + 0.5f),
+                    static_cast<uint8_t>(clamp(channels[1], 0.0f, 1.0f) * 255.0f + 0.5f),
+                    static_cast<uint8_t>(clamp(channels[2], 0.0f, 1.0f) * 255.0f + 0.5f),
+                    static_cast<uint8_t>(clamp(channels[3], 0.0f, 1.0f) * 255.0f + 0.5f));
+            edited = edited || next != value;
+            value = next;
+        };
+        pushId(labelText);
+        if ((rows & ColorEditFlags::DisplayRgb) != 0u)
+        {
+            layout_.cursor = Vec2(rect.x, y);
+            y += rowStep;
+            if (colorRgbFields(channels, count, real, false, cell)) apply();
+        }
+        if ((rows & ColorEditFlags::DisplayHsv) != 0u)
+        {
+            layout_.cursor = Vec2(rect.x, y);
+            y += rowStep;
+            // The row and the picker share the hue and saturation the colour cannot hold.
+            const WidgetId hsvId = combineIds(id, 0x485356ull);
+            const ColorPickerState* kept = colorPickers_.find(id);
+            ColorPickerState shared = kept ? *kept : ColorPickerState();
+            const bool current = shared.initialized && shared.lastColor == value;
+            if (current)
+            {
+                for (int i = 0; i < 3; ++i) shared.last[i] = channels[i];
+                colorPickers_.put(hsvId, shared);
+            }
+            const bool moved = colorHsvFields(channels, count, real, false, true, hsvId, cell);
+            if (moved) apply();
+            if (const ColorPickerState* fields = colorPickers_.find(hsvId))
+            {
+                ColorPickerState next = *fields;
+                next.lastColor = value;
+                colorPickers_.put(id, next);
+            }
+        }
+        if ((rows & ColorEditFlags::DisplayHex) != 0u)
+        {
+            layout_.cursor = Vec2(rect.x, y);
+            if (colorHexField(channels, count, 1.0f, rect.width)) apply();
+        }
+        popId();
+        layout_ = layout;
+    }
+    if (reference)
+    {
+        const float x = (alphaShown ? alphaBar.right() : wheel ? saturationValue.right()
+                                                               : hueBar.right()) +
+                        spacing;
+        const float line = scaledFontSize() + theme_.itemSpacing;
+        const float side = fminf(scaledWidgetHeight() * 1.5f,
+                fmaxf((pickerSize - line * 2.0f - theme_.itemSpacing) * 0.5f, 1.0f));
+        const Rect currentSwatch(x, contentY + line, referenceWidth, side);
+        const Rect originalSwatch(x, currentSwatch.bottom() + theme_.itemSpacing + line,
+                referenceWidth, side);
+        const Color original = *reference;
+        const WidgetId originalId = combineIds(id, 4u);
+        const bool hovered = itemHovered(originalSwatch, clip, originalId);
+        if (itemClicked(originalSwatch, clip, originalId))
+        {
+            const Color next(original.r, original.g, original.b,
+                    pickerAlpha_ ? original.a : value.a);
+            edited = edited || next != value;
+            value = next;
+        }
+        const auto swatch = [&](const Rect& where, const Color& color)
+        {
+            if (color.a < 255u)
+            {
+                drawList->addRectFilled(where, Color(108u, 108u, 115u, 255u), clip);
+                drawList->addRectFilled(Rect(where.x, where.y, where.width * 0.5f,
+                                                where.height * 0.5f),
+                        Color(68u, 68u, 75u, 255u), clip);
+                drawList->addRectFilled(Rect(where.x + where.width * 0.5f,
+                                                where.y + where.height * 0.5f, where.width * 0.5f,
+                                                where.height * 0.5f),
+                        Color(68u, 68u, 75u, 255u), clip);
+            }
+            drawList->addRectFilled(where, color, clip);
+        };
+        drawText(*drawList, theme_.font, "Current", Vec2(x, contentY), scaledFontSize(),
+                theme_.labelText, clip);
+        swatch(currentSwatch, value);
+        drawText(*drawList, theme_.font, "Original", Vec2(x, originalSwatch.y - line),
+                scaledFontSize(), theme_.labelText, clip);
+        swatch(originalSwatch, original);
+        if (hovered) drawList->addRect(originalSwatch, theme_.focusColor, clip);
+    }
     ColorPickerState* picker = colorPickers_.find(id);
     if (!picker)
     {
@@ -9784,9 +9953,21 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
                 Color(255u, 255u, 255u, 255u), clip);
     }
     const float alphaCursorY = alphaBar.y + alpha * alphaBar.height;
-    if (pickerAlpha_) drawList->addRectFilled(
+    if (alphaShown) drawList->addRectFilled(
             Rect(alphaBar.x - 2.0f, alphaCursorY - 1.0f, alphaBar.width + 4.0f, 2.0f),
             Color(255u, 255u, 255u, 255u), clip);
+    if ((flags & ColorEditFlags::OptionsMenu) != 0u)
+    {
+        const float channels[4] = { static_cast<float>(value.r) / 255.0f,
+            static_cast<float>(value.g) / 255.0f, static_cast<float>(value.b) / 255.0f,
+            static_cast<float>(value.a) / 255.0f };
+        const float right = alphaShown ? alphaBar.right()
+                            : wheel    ? saturationValue.right()
+                                       : hueBar.right();
+        colorOptionsMenu(id, Rect(rect.x, contentY, right - rect.x, pickerSize), callFlags, flags,
+                channels, pickerAlpha_ ? 4 : 3, 1.0f, true);
+    }
+    changed = changed || edited;
     if (changed) item_.edited = true;
     return changed;
 }
@@ -10584,7 +10765,7 @@ void Context::progressBar(float value, float maximum, const Rect& bounds, String
 
     const Rect rect = contentRect(bounds);
     const Rect clip = contentClip();
-    if (outOfView(rect, clip)) return;
+    if (!logOut_ && outOfView(rect, clip)) return;
     drawList->addRectFilledRounded(rect, theme_.borderRadius, theme_.progressBackground, clip);
 
     if (value < 0.0f)
@@ -11753,6 +11934,70 @@ bool Context::listBox(StringView labelText, Span<bool> selected, Span<const Stri
     return changed;
 }
 
+bool Context::styleSelector(StringView label, float width)
+{
+    static const ThemePreset presets[] = {
+            ThemePreset::Dark, ThemePreset::Light, ThemePreset::Blender, ThemePreset::VSCode};
+    const StringView names[] = {"Dark", "Light", "Blender", "VS Code"};
+    int current = -1;
+    for (int i = 0; i < 4 && current < 0; ++i)
+    {
+        const Theme preset = makeTheme(presets[i]);
+        if (preset.windowBackground == theme_.windowBackground &&
+                preset.buttonBackground == theme_.buttonBackground &&
+                preset.textColor == theme_.textColor)
+            current = i;
+    }
+    const int before = current;
+    comboBox(label, current, Span<const StringView>(names, 4u), width);
+    if (current == before || current < 0) return false;
+
+    Theme next = makeTheme(presets[current]);
+    static float Theme::*const metrics[] = {&Theme::fontSize, &Theme::titleBarHeight,
+            &Theme::windowPadding, &Theme::widgetHeight, &Theme::sliderHeight,
+            &Theme::itemSpacing, &Theme::padding, &Theme::borderRadius, &Theme::buttonHeight,
+            &Theme::sliderTrackWidth, &Theme::inputHeight, &Theme::scrollbarWidth,
+            &Theme::scrollbarMinThumb, &Theme::textEditPadding, &Theme::gutterPadding,
+            &Theme::lineSpacing, &Theme::tooltipPadX, &Theme::tooltipPadY,
+            &Theme::menuBarHeight, &Theme::menuItemHeight, &Theme::menuItemPadX,
+            &Theme::menuMinWidth, &Theme::menuShadowSize, &Theme::selectableTextAlign,
+            &Theme::scrollbarRounding, &Theme::scrollbarPadding, &Theme::splitAnimationSeconds};
+    for (float Theme::*metric : metrics) next.*metric = theme_.*metric;
+    next.font = theme_.font;
+    // Not setTheme(): that drops the style and font stacks of an enclosing block.
+    theme_ = next;
+    return true;
+}
+
+bool Context::fontSelector(StringView label, float width)
+{
+    if (!textProvider_) return false;
+    char text[32][24];
+    StringView names[32];
+    uint32_t count = textProvider_->faceCount();
+    if (count > 32u) count = 32u;
+    if (count == 0u) return false;
+    const FontId base = fontDepth_ > 0 ? fonts_[0].font : theme_.font;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        snprintf(text[i], sizeof(text[i]), "Font %u, %.0f px", static_cast<unsigned>(i + 1u),
+                textProvider_->bakedSize(FontId(i + 1u)));
+        names[i] = StringView(text[i]);
+    }
+    int current = base.value >= 1u && base.value <= count ? static_cast<int>(base.value) - 1 : -1;
+    const int before = current;
+    comboBox(label, current, Span<const StringView>(names, count), width);
+    if (current == before || current < 0) return false;
+
+    const FontId chosen(static_cast<uint32_t>(current) + 1u);
+    const float baked = textProvider_->bakedSize(chosen);
+    FontId& font = fontDepth_ > 0 ? fonts_[0].font : theme_.font;
+    float& size = fontDepth_ > 0 ? fonts_[0].size : theme_.fontSize;
+    font = chosen;
+    if (baked > 0.0f) size = baked;
+    return true;
+}
+
 bool Context::comboBox(StringView labelText, int& currentItem, Span<const StringView> items,
         float width, unsigned flags)
 {
@@ -11847,18 +12092,6 @@ bool Context::dragInt(StringView labelText, int& value, int minimum, int maximum
     return changed;
 }
 
-namespace
-{
-// A largura de cada componente de um widget de N: o que sobra da largura total
-// depois dos espaçamentos, dividido por N.
-float componentWidth(float total, float spacing, int components)
-{
-    if (components <= 1) return total;
-    const float cell =
-            (total - spacing * static_cast<float>(components - 1)) / static_cast<float>(components);
-    return cell > 0.0f ? cell : 0.0f;
-}
-} // namespace
 
 bool Context::sliderFloat2(StringView labelText, float& x, float& y, float minimum, float maximum,
         float width, unsigned flags, const char* format)
@@ -12458,16 +12691,18 @@ void Context::setColorEditOptions(unsigned flags)
                                         ColorEditFlags::DisplayHex | ColorEditFlags::PickerHueBar |
                                         ColorEditFlags::PickerHueWheel |
                                         ColorEditFlags::AlphaPreview |
-                                        ColorEditFlags::AlphaPreviewHalf);
+                                        ColorEditFlags::AlphaPreviewHalf |
+                                        ColorEditFlags::OptionsMenu | ColorEditFlags::NoAlphaBar);
 }
 
 unsigned Context::resolveColorEditFlags(unsigned flags) const
 {
-    const unsigned groups[4] = {
+    const unsigned groups[6] = {
         ColorEditFlags::DisplayRgb | ColorEditFlags::DisplayHsv | ColorEditFlags::DisplayHex,
         ColorEditFlags::Float | ColorEditFlags::Uint8 | ColorEditFlags::Hdr,
         ColorEditFlags::PickerHueBar | ColorEditFlags::PickerHueWheel,
-        ColorEditFlags::AlphaPreview | ColorEditFlags::AlphaPreviewHalf
+        ColorEditFlags::AlphaPreview | ColorEditFlags::AlphaPreviewHalf,
+        ColorEditFlags::OptionsMenu, ColorEditFlags::NoAlphaBar
     };
     unsigned resolved = flags;
     for (unsigned group: groups)
@@ -12623,12 +12858,168 @@ bool Context::colorHexField(float* channels, int count, float strength, float wi
     return changed;
 }
 
-bool Context::colorEditN(StringView labelText, float* channels, int count, float width,
-        unsigned flags, bool bytes)
+bool Context::colorRgbFields(float* channels, int count, bool real, bool hdr, float cell)
 {
-    if (!channels || !currentWindow()) return false;
     static const char* const IntegerFormats[4] = { "R:%d", "G:%d", "B:%d", "A:%d" };
     static const char* const RealFormats[4] = { "R:%.3f", "G:%.3f", "B:%.3f", "A:%.3f" };
+    bool changed = false;
+    for (int i = 0; i < count && cell > 0.0f; ++i)
+    {
+        pushId(static_cast<uint64_t>(i));
+        if (real)
+            changed = dragFloat("##c", channels[i], 0.0f, hdr && i < 3 ? 65504.0f : 1.0f, 0.005f,
+                              cell, SliderFlags::None, RealFormats[i]) ||
+                      changed;
+        else
+        {
+            int byte = static_cast<int>(clamp(channels[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+            if (dragInt("##c", byte, 0, 255, 1, cell, SliderFlags::None, IntegerFormats[i]))
+            {
+                channels[i] = static_cast<float>(byte) / 255.0f;
+                changed = true;
+            }
+        }
+        popId();
+        sameLine();
+    }
+    return changed;
+}
+
+void Context::colorOptionsMenu(WidgetId id, const Rect& target, unsigned callFlags,
+        unsigned flags, const float* channels, int count, float strength, bool picker)
+{
+    const ItemStatus primary = item_;
+    if (!contextMenu(combineIds(id, 0x4f5054ull), target, disabledDepth_ == 0u, true,
+                PointerButton::Right))
+    {
+        item_ = primary;
+        return;
+    }
+    const auto choice = [&](const char* name, unsigned group, unsigned bit, bool selected)
+    {
+        if (menuItem(name, StringView(), true, selected))
+            colorEditOptions_ = (colorEditOptions_ & ~group) | bit;
+    };
+    const unsigned display = ColorEditFlags::DisplayRgb | ColorEditFlags::DisplayHsv |
+                             ColorEditFlags::DisplayHex;
+    const unsigned type = ColorEditFlags::Float | ColorEditFlags::Uint8 | ColorEditFlags::Hdr;
+    const unsigned hue = ColorEditFlags::PickerHueBar | ColorEditFlags::PickerHueWheel;
+    if (picker && (callFlags & hue) == 0u)
+    {
+        const bool wheel = (flags & ColorEditFlags::PickerHueWheel) != 0u;
+        choice("Hue bar", hue, ColorEditFlags::PickerHueBar, !wheel);
+        choice("Hue wheel", hue, ColorEditFlags::PickerHueWheel, wheel);
+        menuSeparator();
+    }
+    if (!picker && (callFlags & display) == 0u)
+    {
+        const bool hex = (flags & ColorEditFlags::DisplayHex) != 0u;
+        const bool hsv = !hex && (flags & ColorEditFlags::DisplayHsv) != 0u;
+        choice("RGB", display, ColorEditFlags::DisplayRgb, !hex && !hsv);
+        choice("HSV", display, ColorEditFlags::DisplayHsv, hsv);
+        choice("Hex", display, ColorEditFlags::DisplayHex, hex);
+        menuSeparator();
+    }
+    if (!picker && (callFlags & type) == 0u)
+    {
+        const bool real = (flags & ColorEditFlags::Float) != 0u;
+        choice("0..255", type, ColorEditFlags::Uint8, !real);
+        choice("0.0..1.0", type, ColorEditFlags::Float, real);
+        menuSeparator();
+    }
+    float value[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    int byte[4] = { 0, 0, 0, 255 };
+    for (int i = 0; i < count && i < 4; ++i)
+    {
+        value[i] = cleanChannel(channels[i]);
+        byte[i] = static_cast<int>(
+                clamp(i < 3 ? value[i] / strength : value[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+    char text[96];
+    if (menuItem("Copy as floats"))
+    {
+        if (count > 3)
+            snprintf(text, sizeof(text), "(%.3ff, %.3ff, %.3ff, %.3ff)",
+                    static_cast<double>(value[0]), static_cast<double>(value[1]),
+                    static_cast<double>(value[2]), static_cast<double>(value[3]));
+        else
+            snprintf(text, sizeof(text), "(%.3ff, %.3ff, %.3ff)", static_cast<double>(value[0]),
+                    static_cast<double>(value[1]), static_cast<double>(value[2]));
+        backend_.setClipboardText(String(text));
+    }
+    if (menuItem("Copy as bytes"))
+    {
+        if (count > 3)
+            snprintf(text, sizeof(text), "(%d,%d,%d,%d)", byte[0], byte[1], byte[2], byte[3]);
+        else
+            snprintf(text, sizeof(text), "(%d,%d,%d)", byte[0], byte[1], byte[2]);
+        backend_.setClipboardText(String(text));
+    }
+    if (menuItem("Copy as hex"))
+    {
+        if (count > 3)
+            snprintf(text, sizeof(text), "#%02X%02X%02X%02X", static_cast<unsigned>(byte[0]),
+                    static_cast<unsigned>(byte[1]), static_cast<unsigned>(byte[2]),
+                    static_cast<unsigned>(byte[3]));
+        else
+            snprintf(text, sizeof(text), "#%02X%02X%02X", static_cast<unsigned>(byte[0]),
+                    static_cast<unsigned>(byte[1]), static_cast<unsigned>(byte[2]));
+        backend_.setClipboardText(String(text));
+    }
+    endContextMenu();
+    item_ = primary;
+}
+
+bool Context::colorEditN(StringView labelText, float* channels, int count, float width,
+        unsigned flags, bool bytes, bool hsvStored)
+{
+    if (!channels || !currentWindow()) return false;
+    if ((flags & ColorEditFlags::InputHsv) != 0u && !bytes)
+    {
+        const float stored[3] = { cleanChannel(channels[0]), cleanChannel(channels[1]),
+            cleanChannel(channels[2]) };
+        float rgba[4] = { 0.0f, 0.0f, 0.0f, count > 3 ? channels[3] : 1.0f };
+        hsvToRgbF(stored[0], stored[1], stored[2], rgba);
+        // The same state the HSV fields and the picker work on, so the hue survives a grey.
+        const WidgetId stateId = combineIds(makeWidgetId(labelText), 0x485356ull);
+        ColorPickerState state;
+        state.hue = stored[0];
+        state.saturation = stored[1];
+        state.brightness = stored[2];
+        state.initialized = true;
+        for (int i = 0; i < 3; ++i) state.last[i] = rgba[i];
+        colorPickers_.put(stateId, state);
+        colorEditN(labelText, rgba, count, width, flags & ~unsigned(ColorEditFlags::InputHsv),
+                false, true);
+        const ColorPickerState* after = colorPickers_.find(stateId);
+        if (!after) return false;
+        bool sameColor = true;
+        for (int i = 0; i < 3; ++i) sameColor = sameColor && fabsf(rgba[i] - after->last[i]) <= 1.0e-6f;
+        float next[3] = { after->hue, after->saturation, after->brightness };
+        if (!sameColor)
+        {
+            float hue, saturation, value;
+            rgbToHsvF(rgba, hue, saturation, value);
+            next[0] = saturation > 0.0f ? hue : stored[0];
+            next[1] = value > 0.0f ? saturation : stored[1];
+            next[2] = value;
+        }
+        bool changed = false;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (next[i] == stored[i]) continue;
+            channels[i] = next[i];
+            changed = true;
+        }
+        if (count > 3 && rgba[3] != channels[3] && rgba[3] == rgba[3])
+        {
+            channels[3] = rgba[3];
+            changed = true;
+        }
+        item_.edited = changed;
+        return changed;
+    }
+    const unsigned callFlags = flags;
     flags = resolveColorEditFlags(flags);
     const bool hdr = (flags & ColorEditFlags::Hdr) != 0u;
     const bool real = hdr || (flags & ColorEditFlags::Float) != 0u;
@@ -12643,6 +13034,7 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
         for (int i = 0; i < 3; ++i) strength = channels[i] > strength ? channels[i] : strength;
 
     bool changed = false;
+    const Vec2 rowStart = layout_.cursor;
     const bool hex = (flags & ColorEditFlags::DisplayHex) != 0u;
     const bool hsv = !hex && (flags & ColorEditFlags::DisplayHsv) != 0u;
     // Keeps the hue and saturation the channels cannot hold.
@@ -12661,29 +13053,8 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
         changed = colorHsvFields(channels, count, real, hdr, bytes, hsvId,
                 componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing, count));
     else if ((flags & ColorEditFlags::NoInputs) == 0u)
-    {
-        const float cell = componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing,
-                count);
-        for (int i = 0; i < count && cell > 0.0f; ++i)
-        {
-            pushId(static_cast<uint64_t>(i));
-            if (real)
-                changed = dragFloat("##c", channels[i], 0.0f, hdr && i < 3 ? 65504.0f : 1.0f,
-                                  0.005f, cell, SliderFlags::None, RealFormats[i]) ||
-                          changed;
-            else
-            {
-                int byte = toByte(channels[i]);
-                if (dragInt("##c", byte, 0, 255, 1, cell, SliderFlags::None, IntegerFormats[i]))
-                {
-                    channels[i] = static_cast<float>(byte) / 255.0f;
-                    changed = true;
-                }
-            }
-            popId();
-            sameLine();
-        }
-    }
+        changed = colorRgbFields(channels, count, real, hdr,
+                componentWidth(total - swatch - theme_.itemSpacing, theme_.itemSpacing, count));
     const Color shown(static_cast<uint8_t>(toByte(channels[0] / strength)),
             static_cast<uint8_t>(toByte(channels[1] / strength)),
             static_cast<uint8_t>(toByte(channels[2] / strength)),
@@ -12699,8 +13070,12 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
     const bool labelled = (flags & ColorEditFlags::NoLabel) == 0u;
     advanceLayout(Rect(button.x, button.y,
             swatch + (labelled ? theme_.padding + metrics.width : 0.0f), swatch));
+    if ((flags & ColorEditFlags::OptionsMenu) != 0u)
+        colorOptionsMenu(makeWidgetId("##row"),
+                Rect(rowStart.x, rowStart.y, button.x + swatch - rowStart.x, swatch), callFlags,
+                flags, channels, count, strength, false);
     const float bars = ((flags & ColorEditFlags::PickerHueWheel) != 0u ? 0.0f : 1.0f) +
-                       (count > 3 ? 1.0f : 0.0f);
+                       (count > 3 && (flags & ColorEditFlags::NoAlphaBar) == 0u ? 1.0f : 0.0f);
     if (clicked && (flags & ColorEditFlags::NoPicker) == 0u)
         openPopupSized(popup, Vec2(item_.bounds.x, item_.bounds.y + swatch + theme_.itemSpacing),
                 Vec2(pickerSide + (14.0f + theme_.windowPadding) * bars + 2.0f +
@@ -12713,7 +13088,8 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
         pickerAlpha_ = count > 3;
         // In HSV the fields and the picker share the hue and saturation.
         const WidgetId pickerId = makeWidgetId("##picker");
-        const ColorPickerState* fields = hsv ? colorPickers_.find(hsvId) : nullptr;
+        const bool shares = hsv || hsvStored;
+        const ColorPickerState* fields = shares ? colorPickers_.find(hsvId) : nullptr;
         if (fields)
         {
             ColorPickerState shared = *fields;
@@ -12722,7 +13098,8 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
             colorPickers_.put(pickerId, shared);
         }
         const bool edited = colorEdit("##picker", picked, availableWidth(), pickerSide,
-                flags & (ColorEditFlags::PickerHueBar | ColorEditFlags::PickerHueWheel));
+                (callFlags & (ColorEditFlags::PickerHueBar | ColorEditFlags::PickerHueWheel)) |
+                        (flags & (ColorEditFlags::OptionsMenu | ColorEditFlags::NoAlphaBar)));
         pickerAlpha_ = true;
         if (edited)
         {
@@ -12732,7 +13109,7 @@ bool Context::colorEditN(StringView labelText, float* channels, int count, float
             if (count > 3) channels[3] = static_cast<float>(picked.a) / 255.0f;
             changed = true;
         }
-        ColorPickerState* kept = hsv ? colorPickers_.find(hsvId) : nullptr;
+        ColorPickerState* kept = shares ? colorPickers_.find(hsvId) : nullptr;
         if (const ColorPickerState* used = kept ? colorPickers_.find(pickerId) : nullptr)
         {
             kept->hue = used->hue;
@@ -12765,7 +13142,8 @@ bool Context::colorEdit4(StringView labelText, Color& value, float width, unsign
 {
     float channels[4] = { static_cast<float>(value.r) / 255.0f, static_cast<float>(value.g) / 255.0f,
         static_cast<float>(value.b) / 255.0f, static_cast<float>(value.a) / 255.0f };
-    if (!colorEditN(labelText, channels, 4, width, flags & ~unsigned(ColorEditFlags::Hdr), true))
+    if (!colorEditN(labelText, channels, 4, width,
+                flags & ~unsigned(ColorEditFlags::Hdr | ColorEditFlags::InputHsv), true))
         return false;
     value = Color(static_cast<uint8_t>(channels[0] * 255.0f + 0.5f),
             static_cast<uint8_t>(channels[1] * 255.0f + 0.5f),
@@ -12992,16 +13370,22 @@ bool Context::colorButton(StringView labelText, const Color& value, float width,
 }
 
 bool Context::colorEdit(StringView labelText, Color& value, float width, float height,
-        unsigned flags)
+        unsigned flags, const Color* reference)
 {
     const float resolvedWidth = width > 0.0f ? width : calcItemWidth();
     const float minimumHeight = scaledWidgetHeight() * 3.0f;
-    const float resolvedHeight = height > minimumHeight ? height : minimumHeight;
+    float resolvedHeight = height > minimumHeight ? height : minimumHeight;
+    // Rows of fields go below the height asked for the picker.
+    if ((flags & ColorEditFlags::NoInputs) == 0u)
+        for (unsigned row = ColorEditFlags::DisplayRgb; row <= ColorEditFlags::DisplayHex;
+                row <<= 1)
+            if ((flags & row) != 0u)
+                resolvedHeight += scaledWidgetHeight() + theme_.itemSpacing;
     const Rect bounds(layout_.cursor.x, layout_.cursor.y, resolvedWidth, resolvedHeight);
     const bool changed = colorEdit(labelText, value,
             Rect(bounds.x - layout_.origin.x, bounds.y - layout_.origin.y, bounds.width,
                     bounds.height),
-            flags);
+            flags, reference);
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
@@ -16601,6 +16985,7 @@ void Context::dummy(float width, float height)
 void Context::indent(float pixels)
 {
     if (!currentWindow() || pixels <= 0.0f) return;
+    if (logOut_) ++logDepth_;
     layout_.origin.x += pixels;
     layout_.cursor.x = layout_.origin.x;
     layout_.hasLastItem = false;
@@ -16609,6 +16994,7 @@ void Context::indent(float pixels)
 void Context::unindent(float pixels)
 {
     if (!currentWindow() || pixels <= 0.0f) return;
+    if (logOut_ && logDepth_ > 0) --logDepth_;
     const float nextOrigin = layout_.origin.x - pixels;
     layout_.origin.x = nextOrigin > layout_.baseOriginX ? nextOrigin : layout_.baseOriginX;
     layout_.cursor.x = layout_.origin.x;
@@ -17179,6 +17565,7 @@ TextMetrics Context::measureText(FontId font, StringView text, float logicalSize
 void Context::drawText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
         float logicalSize, const Color& color, const Rect& clip)
 {
+    if (logOut_) logRendered(text, position, logicalSize);
     // Text only goes down and right from its position.
     if (position.y > clip.y + clip.height + logicalSize ||
             position.x > clip.x + clip.width + logicalSize)
@@ -17186,6 +17573,61 @@ void Context::drawText(DrawList& drawList, FontId font, StringView text, const V
     if (!textProvider_ ||
             !textProvider_->appendText(drawList, font, text, position, logicalSize, color, clip))
         drawList.addText(text, position, font, logicalSize, color, clip);
+}
+
+void Context::logToString(ct::String& out)
+{
+    if (logOut_) return;
+    logOut_ = &out;
+    logDepth_ = 0;
+    logLineOpen_ = false;
+    logWrote_ = false;
+}
+
+void Context::logToClipboard()
+{
+    if (logOut_) return;
+    logClipboard_.clear();
+    logToString(logClipboard_);
+}
+
+void Context::logText(StringView text)
+{
+    if (!logOut_ || text.empty()) return;
+    for (StringView::size_type i = 0u; i < text.size(); ++i) logOut_->push_back(text[i]);
+    logLineOpen_ = text[text.size() - 1u] != '\n';
+    logWrote_ = true;
+}
+
+void Context::logFinish()
+{
+    if (!logOut_) return;
+    if (logWrote_ && logLineOpen_) logOut_->push_back('\n');
+    if (logOut_ == &logClipboard_ && !logClipboard_.empty())
+        backend_.setClipboardText(StringView(logClipboard_.data(), logClipboard_.size()));
+    logOut_ = nullptr;
+}
+
+void Context::logRendered(StringView text, const Vec2& position, float logicalSize)
+{
+    if (text.empty()) return;
+    ct::String& out = *logOut_;
+    if (logLineOpen_ && position.y > logLineY_ + logicalSize * 0.5f)
+    {
+        out.push_back('\n');
+        logLineOpen_ = false;
+    }
+    else if (logLineOpen_)
+        out.push_back(' ');
+    logLineY_ = position.y;
+    for (StringView::size_type i = 0u; i < text.size(); ++i)
+    {
+        if (!logLineOpen_)
+            for (int space = 0; space < logDepth_ * 4; ++space) out.push_back(' ');
+        out.push_back(text[i]);
+        logLineOpen_ = text[i] != '\n';
+    }
+    logWrote_ = true;
 }
 
 void Context::drawDragDropPreview()
@@ -18281,21 +18723,26 @@ bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, doubl
         const bool logarithmic =
                 sliderLogarithmic(static_cast<float>(minimum), static_cast<float>(maximum), flags);
         const double held = clampDouble(value, low, high);
+        const double tweak = (flags & SliderFlags::SpeedTweaks) == 0u ? 1.0
+                             : vertical ? keyStepTweak(KeyCode::Up, KeyCode::Down)
+                                        : keyStepTweak(KeyCode::Left, KeyCode::Right);
+        const double step = 0.01 * tweak;
         const double norm = clampDouble(sliderNormDouble(held, minimum, maximum, logarithmic) +
-                                                direction * 0.01, 0.0, 1.0);
+                                                direction * step, 0.0, 1.0);
         double nextValue = sliderValueFromNormDouble(norm, minimum, maximum, logarithmic);
         if (integer)
         {
             const double sign = minimum < maximum ? direction : -direction;
             nextValue = floor(nextValue + 0.5);
-            if (nextValue == held) nextValue = clampDouble(held + sign, low, high);
+            // The slow step of an integer is one unit.
+            if (nextValue == held || tweak < 1.0) nextValue = clampDouble(held + sign, low, high);
         }
         else if ((flags & SliderFlags::RoundToFormat) != 0u)
         {
             // A step smaller than the format shows would never move: take more of them.
             for (int steps = 1; steps <= 100; ++steps)
             {
-                const double at = clampDouble(norm + direction * 0.01 * (steps - 1), 0.0, 1.0);
+                const double at = clampDouble(norm + direction * step * (steps - 1), 0.0, 1.0);
                 nextValue = clampDouble(roundToFormat(sliderValueFromNormDouble(at, minimum,
                                                               maximum, logarithmic),
                                                 format),

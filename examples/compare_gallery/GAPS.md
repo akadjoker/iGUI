@@ -20,8 +20,8 @@ lados (os nós de dentro de cada uma ficam fechados no demo do ImGui, e o espelh
 os tem todos, por isso os tempos são uma indicação: a comparação com trabalho igual é
 a do `bench/`). Sem ele só se vê o que estiver aberto, e as lacunas das secções
 fechadas não são registadas. O resumo no fim imprime as lacunas e a geometria dos
-dois lados: na revisão atual são **8 lacunas** contra 309 itens submetidos pelo
-espelho. O número só conta as seccoes desenhadas no frame (com o `--open-all`),
+dois lados: na revisão atual o espelho tem **5 lacunas** registadas (o número de
+itens submetidos não foi medido de novo). O número só conta as seccoes desenhadas no frame (com o `--open-all`),
 por isso uma lacuna que se fecha e uma lacuna nova que aparece no mesmo sítio
 trocam entre si; o que interessa é a tabela e a linha impressa no fim.
 
@@ -85,7 +85,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `DragInt2/3/4` | `dragInt2/3/4` | existe |
 | `DragScalar`/`SliderScalar`/`InputScalar` (qualquer tipo: S8..U64, com `format`) | `sliderScalar`/`dragScalar`/`inputScalar` com `ScalarType` | existe: o valor por ponteiro e o tipo do `ImGuiDataType` (s8..u64, float, double), com o formato de cada tipo por omissão e o formato escrito à mão a valer (`"%04X"`, `"%.10f grams"`). O valor por dentro é um double, por isso um s64/u64 acima de 2^53 perde os bits de baixo - o ImGui perde-os também (o `FLOATTYPE` dele é double nestes dois tipos). O `inputScalar` tem botões de passo (`step`, e `fastStep` com o Control), que repetem enquanto se carrega |
 | `DragFloatRange2` / `DragIntRange2` | `dragFloatRange2` / `dragIntRange2` | existe: duas caixas (mínimo e máximo) com o rótulo no fim, cada uma limitada pela outra e pelo tecto/fundo da gama |
-| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange`, `RoundToFormat` | parcial: existem estes cinco (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). O arredondamento ao formato é opcional (no ImGui é o normal, e aqui o `RoundToFormat` liga-o). Não há `ClampZeroRange` porque não tem o que mudar: um intervalo com mínimo igual ao máximo já prende o valor. Falta o `NoSpeedTweak` (não há escalas de teclado); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
+| Flags de drag/slider | `SliderFlags::Logarithmic`, `WrapAround`, `NoInput`, `AllowOutOfRange`, `RoundToFormat` | parcial: existem estes cinco (o `AllowOutOfRange` é o contrário do `ClampOnInput`/`AlwaysClamp` do ImGui: aqui o valor escrito é limitado ao intervalo por omissão). O arredondamento ao formato é opcional (no ImGui é o normal, e aqui o `RoundToFormat` liga-o). Não há `ClampZeroRange` porque não tem o que mudar: um intervalo com mínimo igual ao máximo já prende o valor. O `SliderFlags::SpeedTweaks` é o contrário do `NoSpeedTweaks`: por omissão não há escalas; com ele, num drag o Alt anda a 1/100 e o Shift a 10x, e as setas (no drag e no slider) a 1/10 com Control e a 10x com Shift (o passo de teclado do slider é 1/100 do intervalo; nos inteiros com Control anda de 1 em 1); os `vSlider*` e os `slider`/`drag` de 2 a 4 componentes recebem os mesmos flags e formato (no `vSlider*`, sem campo de valor, o `NoInput` e o `AllowOutOfRange` não mudam nada) |
 | `ImGuiSliderFlags_ClampOnInput` / `AlwaysClamp` (o Ctrl+clique pode sair do intervalo) | `AllowOutOfRange` | existe, com outro nome: no ImGui é o comportamento por omissão e o flag é o que limita |
 | `InputFloat` / `InputFloat2/3/4` | `inputFloat` / `inputFloat2/3/4` | existe |
 | `InputInt` | `inputInt` | existe |
@@ -121,9 +121,9 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ListBox` com seleção múltipla | `listBox(label, Span<bool> selected, items, width, visibleItems)` | existe |
 | `BeginMultiSelect`/`EndMultiSelect` (clique, Ctrl, Shift, Ctrl+A, Escape) | `beginMultiSelect`/`endMultiSelect` | existe: a seleção é da aplicação (um `Span<bool>`, um por item) e o bloco só lhe aplica o que o rato e as teclas pediram. Dentro do bloco cada `selectable` é um item, pela ordem em que é submetido (o `MultiSelectFlags` tem `SingleSelect`, `NoSelectAll`, `NoRangeSelect` e `ClearOnEscape`) |
 | `ImGuiMultiSelectIO` (os pedidos `SetAll`/`SetRange`/`BeginClear`/...) e `SetNextItemSelectionUserData` (ids que não são índices) | `beginMultiSelect(id, itemCount, flags)` + `multiSelectRequests()` (`SelectionRequest`) + `setNextSelectionIndex` | existe: os itens são índices; quem guarda ids próprios converte-os na aplicação |
-| `ImGuiSelectionBasicStorage` / `ImGuiSelectionExternalStorage` | — | **não existe**: quem guarda a seleção é a aplicação |
+| `ImGuiSelectionBasicStorage` / `ImGuiSelectionExternalStorage` | `SelectionStorage` (`contains`, `set`, `clear`, `apply`, `focusAfterDeletion`) | existe: conjunto de ids que aplica os pedidos do bloco por índice ou por um `idAt(índice)` da aplicação, e diz que item fica com o foco depois de apagar. Não guarda a ordem de seleção (o `PreserveOrder`) nem tem iterador sobre os escolhidos: percorre-se a lista e pergunta-se `contains` |
 | `IsItemToggledSelection` / `IsItemSelected` | `isItemSelected`/`isItemToggledSelection` | existe (do último item submetido no bloco) |
-| Os ~12 exemplos do demo (clipper, déleção, dual list box, tabela, checkboxes, múltiplos escopos, tiled assets browser, árvores, avançado) e o box-select (arrastar) | `beginMultiSelect` + `MultiSelectFlags::BoxSelect`/`NoAutoSelect`, com listas virtuais e árvores | parcial: os mecanismos existem, os exemplos do demo não estão todos feitos |
+| Os ~12 exemplos do demo (clipper, déleção, dual list box, tabela, checkboxes, múltiplos escopos, tiled assets browser, árvores, avançado) e o box-select (arrastar) | `beginMultiSelect` + `MultiSelectFlags::BoxSelect`/`NoAutoSelect`, com listas virtuais e árvores | parcial: a galeria tem agora os de delecção, dual list box, vários escopos e tiled assets browser, além da lista simples e da de um item; faltam os de clipper, tabela, checkboxes, árvores e avançado. A dual list box não tem arrastar, duplo clique nem ordenação, e o assets browser é uma grelha de `selectable` (sem ícones, zoom ou arrastar) |
 
 ## Árvores, headers, tabs
 
@@ -172,8 +172,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ColorEdit3`/`ColorEdit4` numa linha (campos, amostra que abre o seletor, HDR) | `colorEdit3`/`colorEdit4` (`ColorEditFlags`: `Float`, `Hdr`, `NoInputs`, `NoPicker`) | existe |
 | `ColorPicker4` aberto na janela | `colorEdit` | existe; sem rótulo visível enche o rect |
 | `ColorButton` | `colorButton` (com o rótulo ao lado, como o `colorEdit`) | existe |
-| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` no `colorEdit3`/`4` (`Float`, `Uint8`, `Hdr`, `NoInputs`, `NoPicker`, `NoLabel`, `AlphaPreview`, `AlphaPreviewHalf`, `DisplayRgb`/`Hsv`/`Hex`, `PickerHueBar`/`Wheel`); o `colorEdit` do picker aceita `NoLabel` e os do matiz | parcial: faltam `AlphaBar` como opção (a barra está sempre no de 4 canais), entrada `InputHSV` (os valores guardados são sempre RGB), vários modos de campos ao mesmo tempo, o menu de opções com o botão direito e a amostra `Sub`/de referência no picker. O hex é um só campo, aplicado com 6 ou 8 dígitos |
-| `SetColorEditOptions` | `setColorEditOptions(flags)` | existe: valores por omissão de campos, tipo, picker e `AlphaPreview`; o que a chamada disser vence dentro do mesmo grupo. Não há menu para o utilizador os mudar |
+| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` no `colorEdit3`/`4` (`Float`, `Uint8`, `Hdr`, `NoInputs`, `NoPicker`, `NoLabel`, `AlphaPreview`, `AlphaPreviewHalf`, `DisplayRgb`/`Hsv`/`Hex`, `PickerHueBar`/`Wheel`, `OptionsMenu`, `InputHsv`, `NoAlphaBar`); o `colorEdit` do picker recebe uma cor de referência opcional e mostra uma fila de campos por cada `Display*` pedido | parcial: a barra de alfa está ligada por omissão no de 4 canais (o `NoAlphaBar` tira-a, o contrário do `AlphaBar` do ImGui); o `InputHsv` só vale nos `colorEdit3`/`4` com `float` (os de `Color` ignoram-no); não há os pickers `Triangle`/`Square` nem `NoSidePreview`/`NoSmallPreview`. O hex é um só campo, aplicado com 6 ou 8 dígitos |
+| `SetColorEditOptions` | `setColorEditOptions(flags)` | existe: valores por omissão de campos, tipo, picker e `AlphaPreview`; o que a chamada disser vence dentro do mesmo grupo. Com o `OptionsMenu`, o botão direito abre um menu (campos, `0..255`/`0.0..1.0`, barra ou roda, copiar a cor) e a escolha fica nestas opções, que são globais e não por widget |
 | Palette widgets | — | **não existe** |
 
 ## Barras de progresso
@@ -274,7 +274,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Merge de ícones numa fonte, `GlyphRanges` por face | `FontAtlas::loadFont(bytes, size, ranges)` | os ranges são por face; o merge (uma face a acrescentar glifos a outra) **não existe** |
 | Métricas por face (`ImFont::Ascent`/`Descent`/`GetFontSize`) | `bakedSize(FontId)`, `lineHeight(FontId)`, `ascent(FontId)`, `measureText(FontId, ...)` | existe |
 | `ImFontAtlas` dinâmico (backend fornece as texturas: `ImTextureData`) | — | **não existe**: o atlas é construído uma vez e o backend carrega-o |
-| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | o combo é da aplicação (a galeria tem o seu, com `pushFont`), `setFontScale` | parcial: há escala global de fonte (o texto e as alturas de barras de título, menus e widgets com moldura acompanham; espaçamentos, larguras, rectângulos dados pela aplicação e as linhas do sequenciador não). Não há densidade de rasterização |
+| `ShowFontSelector`, `RasterizerDensity`, escala de fonte global | `fontSelector`, `setFontScale` | parcial: há escala global de fonte (o texto e as alturas de barras de título, menus e widgets com moldura acompanham; espaçamentos, larguras, rectângulos dados pela aplicação e as linhas do sequenciador não). Não há densidade de rasterização |
 | Inspector do atlas (`ShowFontAtlas`: loader, compactar/esticar, rects empacotadas, glifos com zoom, realce de cada rect) | — | **não existe**: a aplicação lê `pixels()`, `width()`, `height()`, `faceCount()` e as métricas das faces, mas não há inspetor |
 
 ## Imagens
@@ -320,11 +320,11 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ShowUserGuide` (tabelas de atalhos) | — | **não existe** |
 | `ShowDebugLogWindow` | `debugLogWindow(&open)` sobre o `setDebugLog` | existe |
 | `ShowIDStackToolWindow` | — | **não existe** |
-| `ShowStyleSelector` / `ShowFontSelector` | o combo é da aplicação (`setTheme`, `pushFont`) | parcial: não há seletores prontos |
+| `ShowStyleSelector` / `ShowFontSelector` | `styleSelector(label)` / `fontSelector(label)` | existe: o de estilo lista os quatro `ThemePreset` e troca só as cores (a pré-visualização fica vazia num tema editado); o de fontes lista as primeiras 32 faces do atlas por número e tamanho (as faces não têm nome) e muda a fonte base |
 | Style vars (`PushStyleColor/Var`, `PopStyleColor/Var`) | `pushStyleColor(&Theme::campo)`, `pushStyleVar(&Theme::campo)` | existe (ponteiro para membro: qualquer campo do tema) |
 | `ImGuiStyle` mutável em runtime | `setTheme` + `theme()` | existe (global, com as style vars para o caso pontual) |
 | Config flags (`io.ConfigFlags`) | — | **não existe** |
-| Log/clipboard (`LogToTTY`, `LogToClipboard`) | clipboard pelo backend, sem log | parcial |
+| Log/clipboard (`LogToTTY`, `LogToFile`, `LogToClipboard`, `LogToBuffer`, `LogText`) | `logToString`, `logToClipboard`, `logText`, `logFinish` | parcial: o texto dos itens submetidos (mesmo fora de vista) com mudanças de linha e a indentação do `indent()`. Não escreve em TTY nem em ficheiro (a aplicação escreve a string), não abre os nós automaticamente e não acrescenta as decorações do ImGui (`[x]`, `###`, separadores). Não apanha o que o `endFrame()` desenha, o texto que o widget encurta sai encurtado, e o log fecha no fim do frame |
 
 ## Apps de exemplo (menu "Examples" do demo)
 
@@ -334,7 +334,7 @@ resolvem o mesmo problema, mas não como exemplos prontos:
 | App do demo | iGUI | Estado |
 | --- | --- | --- |
 | Main menu bar | `beginMainMenuBar` | existe |
-| Assets Browser | `beginVirtualList`/`beginVirtualTable` + `beginMultiSelect` | parcial: os widgets existem, não o exemplo |
+| Assets Browser | `beginVirtualList`/`beginVirtualTable` + `beginMultiSelect` | parcial: a secção de seleção múltipla da galeria tem uma grelha com escolha em caixa e delecção; falta o resto do exemplo (ícones, zoom, arrastar, ordenar) |
 | Console | `inputTextMultiline` (`followTail`) + `inputText` com `CaptureTab`/`CaptureUpDown`; widget de consola no modo retido | parcial: no modo imediato compõe-se, o widget pronto é do modo retido |
 | Custom rendering | `draw*` do Context, `windowDrawList`/`foregroundDrawList` | existe |
 | Documents | `beginTabBar` (documento por guardar, fecho) + `beginDockSpace`/`beginDockPanel` | existe: os widgets, não o exemplo |

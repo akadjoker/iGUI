@@ -99,6 +99,12 @@ public:
         return 0.0f;
     }
 
+    // Faces the provider holds, ids 1 to the count; zero when it cannot list them.
+    virtual uint32_t faceCount() const
+    {
+        return 0u;
+    }
+
     // Which texture, and which texel of it, solid-colour geometry should use.
     // A provider whose atlas holds a white texel returns the atlas and that
     // texel: shapes and glyphs then come from one texture, so a backend that

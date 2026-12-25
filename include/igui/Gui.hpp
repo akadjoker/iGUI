@@ -11,6 +11,7 @@
 #include <ct/deque.hpp>
 #include <ct/function.hpp>
 #include <ct/hashmap.hpp>
+#include <ct/hashset.hpp>
 #include <ct/slotmap.hpp>
 #include <ct/vector.hpp>
 
@@ -1346,7 +1347,11 @@ public:
             AllowOutOfRange = 1u << 3,
             /// A dragged value is rounded to what the format shows (ImGui does it
             /// by default; here it is asked for). Typed values are kept as typed.
-            RoundToFormat = 1u << 4
+            RoundToFormat = 1u << 4,
+            /// Modifiers change the speed, as ImGui does without NoSpeedTweaks. A
+            /// dragged box: Alt 1/100, Shift 10x (held, or Shift at the press); arrow
+            /// keys on a box or a slider: Control 1/10, Shift 10x.
+            SpeedTweaks = 1u << 5
         };
     };
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
@@ -1548,8 +1553,12 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
-    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar and PickerHueWheel.
-    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u);
+    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar, PickerHueWheel,
+    // OptionsMenu, NoAlphaBar and, given in the call, DisplayRgb/Hsv/Hex: one row of
+    // fields for each, below the picker. With a reference it draws the current colour
+    // beside the original one, and a click on the original restores it.
+    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u,
+            const Color* reference = nullptr);
     // A colour swatch with the label next to it, for a widget that opens the
     // picker (colorEdit) somewhere else. Returns true when the swatch is clicked.
     bool colorButton(StringView label, const Color& value, const Rect& bounds);
@@ -2054,6 +2063,34 @@ public:
             float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f, unsigned flags = ComboFlags::None);
+    /// @brief A combo of the ready-made themes (ThemePreset). Choosing one replaces the
+    ///        colours and keeps the font and every size. Empty preview for a theme that
+    ///        matches none. True when the theme changed.
+    bool styleSelector(StringView label, float width = 0.0f);
+    /// @brief A combo of the faces of the text provider (the first 32), by number and
+    ///        baked size. Choosing one makes it the base font, under any pushFont().
+    ///        Draws nothing and returns false when the provider lists no faces.
+    bool fontSelector(StringView label, float width = 0.0f);
+    // ── Text log ─────────────────────────────────────────────────────────────
+    /// @brief Appends to `out` the text of everything submitted until logFinish(), in
+    ///        submission order: a new line when it goes down, a space otherwise, four
+    ///        spaces for each indent() made since here. Items scrolled out of view are
+    ///        included. Not captured: widget states and shapes (ticks, slider fills,
+    ///        arrows, separators), what a closed node, a collapsed window or a virtual
+    ///        list does not submit, custom DrawList text, text a widget shortens to fit
+    ///        (it is logged shortened) and anything drawn by endFrame(). Nodes are not
+    ///        opened for the log. `out` must live until logFinish(). Ignored while a
+    ///        log is already open; endFrame() closes it.
+    void logToString(ct::String& out);
+    /// @brief The same, and logFinish() puts the text in the clipboard.
+    void logToClipboard();
+    /// @brief Adds text to the open log as it is.
+    void logText(StringView text);
+    void logFinish();
+    bool isLogging() const
+    {
+        return logOut_ != nullptr;
+    }
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
     bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,
@@ -2153,7 +2190,7 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f,
-            unsigned flags = 0u);
+            unsigned flags = 0u, const Color* reference = nullptr);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
     struct ColorEditFlags
     {
@@ -2183,7 +2220,16 @@ public:
             Uint8 = 1u << 10,
             /// The picker's hue: a bar beside the square (default) or a wheel around a triangle.
             PickerHueBar = 1u << 11,
-            PickerHueWheel = 1u << 12
+            PickerHueWheel = 1u << 12,
+            /// A right click opens a menu: what the fields show and copying the colour; on
+            /// the picker, the hue bar or wheel. The choice goes to setColorEditOptions
+            /// and groups the call fixes are not offered.
+            OptionsMenu = 1u << 13,
+            /// The float channels given to colorEdit3/4 are hue, saturation and value.
+            /// The Color overloads ignore it.
+            InputHsv = 1u << 14,
+            /// The picker shows no opacity bar.
+            NoAlphaBar = 1u << 15
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
@@ -3503,6 +3549,13 @@ private:
     FontPush fonts_[kFontStackSize];
     int fontDepth_;
     void clearStyleStacks();
+    ct::String* logOut_ = nullptr;
+    ct::String logClipboard_;
+    float logLineY_ = 0.0f;
+    int logDepth_ = 0;
+    bool logLineOpen_ = false;
+    bool logWrote_ = false;
+    void logRendered(StringView text, const Vec2& position, float logicalSize);
     bool activeWidgetEdited_;
     WidgetId hotWidget_;
     // Tempo acumulado desde o primeiro frame, para o que anima sozinho (a barra
@@ -3921,6 +3974,12 @@ private:
     // O valor no início do arrasto na escala da pista (0..1): é o que faz um drag
     // logarítmico andar depressa em cima e devagar em baixo.
     double dragStartNorm_;
+    // SpeedTweaks: the factor in use and the pointer of the previous frame, to start
+    // again from there when the factor changes.
+    double dragTweak_ = 1.0;
+    double dragLastX_ = 0.0;
+    // Factor of an arrow key step under SpeedTweaks.
+    double keyStepTweak(KeyCode left, KeyCode right) const;
     float tooltipDelay_;
     // Duplo clique: o instante e o sítio da última carregada de cada botão, e o
     // botão cujo clique deste frame foi um duplo (ver isPointerDoubleClicked).
@@ -4344,7 +4403,10 @@ private:
             unsigned flags = 0u, String::size_type* anchor = nullptr);
     // Offset of the caret position nearest to x (from the start of the line).
     bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags,
-            bool bytes);
+            bool bytes, bool hsvStored = false);
+    bool colorRgbFields(float* channels, int count, bool real, bool hdr, float cell);
+    void colorOptionsMenu(WidgetId id, const Rect& target, unsigned callFlags, unsigned flags,
+            const float* channels, int count, float strength, bool picker);
     bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
     String::size_type textOffsetAt(const String& value, String::size_type begin,
             String::size_type end, float x, bool password) const;
@@ -4491,6 +4553,83 @@ private:
             float fontSize) const;
     void updateCodeCompletion(CodeEditorState& state, const CodeEditorOptions& options);
     void acceptCodeCompletion(CodeEditorState& state);
+};
+
+/// @brief A selection kept by id, for the lists of beginMultiSelect(id, count): ImGui's
+///        SelectionBasicStorage. `idAt(index)` gives the id of the item at an index of the
+///        list as submitted; the calls without it use the index as the id.
+class SelectionStorage
+{
+public:
+    bool contains(uint64_t id) const
+    {
+        return ids_.contains(id);
+    }
+    size_t size() const
+    {
+        return static_cast<size_t>(ids_.size());
+    }
+    bool empty() const
+    {
+        return ids_.empty();
+    }
+    void set(uint64_t id, bool selected)
+    {
+        if (selected) ids_.insert(id);
+        else
+            ids_.erase(id);
+    }
+    void clear()
+    {
+        ids_.clear();
+    }
+
+    /// @brief Applies Context::multiSelectRequests(), in order. Indices outside the
+    ///        list are dropped. Deselecting the whole list empties the storage, ids
+    ///        that are not in it (filtered out) included.
+    template<typename IdAt>
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount, IdAt idAt)
+    {
+        for (const Context::SelectionRequest& request : requests)
+        {
+            const int first = request.first > 0 ? request.first : 0;
+            const int last = request.last < itemCount - 1 ? request.last : itemCount - 1;
+            if (!request.selected && first == 0 && last == itemCount - 1 && itemCount > 0)
+            {
+                ids_.clear();
+                continue;
+            }
+            for (int index = first; index <= last; ++index)
+                set(static_cast<uint64_t>(idAt(index)), request.selected);
+        }
+    }
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount)
+    {
+        apply(requests, itemCount, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+    /// @brief Call before removing the selected items: the index, in the list as it
+    ///        still is, of the item that should take the focus. It is `focused` when
+    ///        that one stays, else the next one that stays, else the previous; -1
+    ///        when none does.
+    template<typename IdAt>
+    int focusAfterDeletion(int itemCount, int focused, IdAt idAt) const
+    {
+        if (focused < 0 || focused >= itemCount) focused = -1;
+        for (int index = focused < 0 ? 0 : focused; index < itemCount; ++index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        for (int index = focused - 1; index >= 0; --index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        return -1;
+    }
+    int focusAfterDeletion(int itemCount, int focused) const
+    {
+        return focusAfterDeletion(
+                itemCount, focused, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+private:
+    ct::HashSet<uint64_t> ids_;
 };
 
 } // namespace ig
