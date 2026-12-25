@@ -454,6 +454,10 @@ public:
             ct::Function<ig::retained::TextureHandle(const unsigned char* alpha, int w, int h)>;
     using UpdateTextureA8Fn = ct::Function<bool(ig::retained::TextureHandle,
             const unsigned char* alpha, int w, int h)>;
+    /// A rectangle of a one-byte texture: alpha is its first byte, stride the bytes from one row to
+    /// the next.
+    using UpdateTextureA8RegionFn = ct::Function<bool(ig::retained::TextureHandle,
+            const unsigned char* alpha, int x, int y, int w, int h, int stride)>;
 
     /// @brief Register a texture upload function.
     void setTextureUpload(UploadTextureFn fn)
@@ -482,6 +486,12 @@ public:
     void setTextureUpdateA8(UpdateTextureA8Fn fn)
     {
         updateTexA8_ = std::move(fn);
+    }
+    /// @brief Optional: replaces only the changed rectangle of a one-byte page. When it returns
+    /// false, or only the whole page will do, the functions above get the whole page.
+    void setTextureUpdateA8Region(UpdateTextureA8RegionFn fn)
+    {
+        updateTexA8Region_ = static_cast<UpdateTextureA8RegionFn&&>(fn);
     }
 
     /// @brief Upload RGBA pixels to GPU texture.
@@ -1059,6 +1069,7 @@ private:
     UpdateTextureFn updateTex_;
     UploadTextureA8Fn uploadTexA8_;
     UpdateTextureA8Fn updateTexA8_;
+    UpdateTextureA8RegionFn updateTexA8Region_;
     struct DynamicAtlas
     {
         ig::retained::FontAtlas* atlas = nullptr;

@@ -786,9 +786,19 @@ Continua em falta neste nível:
       `setTheme` esvazia a pilha.
       *Onde:* `src/Gui.cpp` (`pushStyleColor`/`popStyleColor`/`pushStyleVar`/
       `popStyleVar`/`clearStyleStacks`), `tests/test_widgets.cpp`.
-- [ ] **Protocolo de texturas dinâmicas** no backend (como o
-      `ImGuiBackendFlags_RendererHasTextures` do ImGui 1.92): atualizações
-      incrementais do atlas e texturas de ícones, em vez do upload inteiro.
+- [x] **Protocolo de texturas dinâmicas** no backend (como o
+      `ImGuiBackendFlags_RendererHasTextures` do ImGui 1.92), a parte do atlas no
+      modo retained: a página dinâmica guarda o retângulo escrito
+      (`dynamicDirtyRect`) e o `setTextureUpdateA8Region`, opcional, envia só
+      esse retângulo (com stride). Sem ele, ou se devolver `false`, vai a página
+      inteira como antes; o retângulo só se esquece depois de um envio bem
+      sucedido. *O que falta:* o adaptador zen não o usa (o `GlRaster`, o
+      `SoftRaster` e o `ExternalRaster` só substituem a textura inteira); páginas
+      RGBA (emoji a cores) vão inteiras, como o crescimento e o recomeço da
+      página; texturas de ícones; e o backend não cria nem destrói texturas a
+      pedido.
+      *Onde:* `src/widgets/Retained.cpp`, `src/widgets/WidgetApp.cpp` (`paint`),
+      `include/igui/widgets/WidgetApp.hpp`, `tests/test_atlas_region.cpp`.
 - [x] **`imGuiIO` equivalente** (a parte de configuração): `ig::ContextConfig`
       com `config()`/`setConfig()` — duplo clique, limiar de arrasto, repetição
       dos botões, atrasos de hover e tooltip, navegação por teclado, efeito do

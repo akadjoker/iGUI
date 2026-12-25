@@ -659,7 +659,11 @@ public:
     /// number is stale.
     uint32_t dynamicGeneration() const;
     bool dynamicDirty() const;
-    void clearDynamicDirty();
+    /// @brief The part of the dynamic page written since the last upload. False when nothing was, or when only the whole page will do
+    /// (it started again, grew, turned into colour or was scaled anew).
+    bool dynamicDirtyRect(int& x, int& y, int& width, int& height) const;
+    /// @brief Lowers the dirty flag. With @p uploaded false the upload failed: the rectangle is kept and goes with the next one.
+    void clearDynamicDirty(bool uploaded = true);
     // Device pixels per unit of the sizes asked for (a window on a 2x screen with the UI in
     // CSS-sized units: 2). The dynamic glyphs are rasterised at that scale and measured in units;
     // changing it bakes them again. Default 1.

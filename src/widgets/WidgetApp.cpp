@@ -2661,16 +2661,27 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
         if (!atlas->dynamicDirty()) continue;
         // a one-byte texture takes the coverage until a colour glyph makes the page RGBA; the same
         // texture then takes four bytes a pixel
-        const bool sent = entry.a8 && !atlas->dynamicColor() && updateTexA8_ &&
-                          updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
-                                  atlas->dynamicWidth(), atlas->dynamicHeight());
+        const bool alpha = entry.a8 && !atlas->dynamicColor();
+        bool sent = false;
+        int x = 0, y = 0, width = 0, height = 0;
+        if (alpha && updateTexA8Region_ && atlas->dynamicDirtyRect(x, y, width, height))
+        {
+            const int stride = atlas->dynamicWidth();
+            sent = updateTexA8Region_(atlas->dynamicTexture(),
+                    atlas->dynamicAlpha() + static_cast<size_t>(y) * static_cast<size_t>(stride) + x,
+                    x, y, width, height, stride);
+        }
+        if (!sent)
+            sent = alpha && updateTexA8_ &&
+                   updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
+                           atlas->dynamicWidth(), atlas->dynamicHeight());
         if (!sent)
         {
-            updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(), atlas->dynamicWidth(),
-                    atlas->dynamicHeight());
+            sent = updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(),
+                    atlas->dynamicWidth(), atlas->dynamicHeight());
             atlas->releaseDynamicPixels();
         }
-        atlas->clearDynamicDirty();
+        atlas->clearDynamicDirty(sent);
     }
 }
 

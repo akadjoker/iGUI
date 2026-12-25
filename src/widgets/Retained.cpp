@@ -289,6 +289,9 @@ struct FontAtlas::Impl
     bool rgbaFresh = false;
     bool color = false;
     bool dirty = false;
+    // What the texture does not have yet: a rectangle (empty while x1 is 0), or all of the page
+    int dirtyX0 = 0, dirtyY0 = 0, dirtyX1 = 0, dirtyY1 = 0;
+    bool dirtyAll = false;
     uint32_t generation = 0; // moved whenever the glyphs' places on the dynamic page, or the page, change
     int penX = 1, penY = 1, rowHeight = 0;
     // the platform's emoji font: 0 not wanted, 1 wanted and not read yet, 2 read (it is the last of fallbacks), 3 not found
@@ -304,6 +307,19 @@ struct FontAtlas::Impl
     {
         for (Face* f: faces) delete f;
         faces.clear();
+    }
+    void forgetDirtyRect()
+    {
+        dirtyX0 = dirtyY0 = dirtyX1 = dirtyY1 = 0;
+        dirtyAll = false;
+    }
+    void addDirtyRect(int x, int y, int w, int h)
+    {
+        const bool empty = dirtyX1 == 0;
+        if (empty || x < dirtyX0) dirtyX0 = x;
+        if (empty || y < dirtyY0) dirtyY0 = y;
+        if (x + w > dirtyX1) dirtyX1 = x + w;
+        if (y + h > dirtyY1) dirtyY1 = y + h;
     }
     bool hasPage() const
     {
@@ -329,6 +345,7 @@ struct FontAtlas::Impl
         rgbaFresh = false;
         penX = penY = 1;
         rowHeight = 0;
+        dirtyAll = true;
         ++generation;
     }
     // The page becomes RGBA, what it holds kept: the first colour glyph is about to go on it.
@@ -345,6 +362,7 @@ struct FontAtlas::Impl
         ct::Vector<unsigned char> none;
         alpha.swap(none);
         color = true;
+        dirtyAll = true; // four bytes a pixel from now on
         rgbaFresh = true;
         dirty = true;
     }
@@ -498,6 +516,7 @@ bool FontAtlas::prepareDynamic()
     ++impl_->generation;
     impl_->enabled = false;
     impl_->dirty = false;
+    impl_->forgetDirtyRect();
     // pixel (0, 0), where the baked page has its white texel (whitePixelUV), is white here too (nothing is packed at it: the pen
     // starts at 1, 1): shapes can be drawn with this page as well (DrawList::setSolidAlternate)
     impl_->alpha[0] = 255;
@@ -590,9 +609,20 @@ bool FontAtlas::dynamicDirty() const
 {
     return impl_ && impl_->dirty;
 }
-void FontAtlas::clearDynamicDirty()
+bool FontAtlas::dynamicDirtyRect(int& x, int& y, int& width, int& height) const
 {
-    if (impl_) impl_->dirty = false;
+    if (!impl_ || impl_->dirtyAll || impl_->dirtyX1 == 0) return false;
+    x = impl_->dirtyX0;
+    y = impl_->dirtyY0;
+    width = impl_->dirtyX1 - impl_->dirtyX0;
+    height = impl_->dirtyY1 - impl_->dirtyY0;
+    return true;
+}
+void FontAtlas::clearDynamicDirty(bool uploaded)
+{
+    if (!impl_) return;
+    impl_->dirty = false;
+    if (uploaded) impl_->forgetDirtyRect();
 }
 
 const Font* FontAtlas::fontAtHeight(int face, float pixelHeight)
@@ -807,6 +837,7 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
                 }
         }
         impl_->rgbaFresh = impl_->color;
+        impl_->addDirtyRect(impl_->penX, impl_->penY, gw, gh);
         glyph.uv = { static_cast<float>(impl_->penX) / static_cast<float>(impl_->width),
             static_cast<float>(impl_->penY) / static_cast<float>(impl_->height),
             static_cast<float>(gw) / static_cast<float>(impl_->width),
