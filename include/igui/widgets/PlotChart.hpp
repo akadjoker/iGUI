@@ -234,7 +234,8 @@ public:
     /// the nearest sample; `values` has one text per series, by index (empty: that one is drawn by the chart).
     void setReadout(const String& header, const ct::Vector<String>& values);
     void clearReadout();
-    /// Text right-aligned in the header.
+    /// Text right-aligned in the header. In a narrow chart it is cut with an ellipsis to the room the readout leaves, and the
+    /// whole of it is the tooltip of the header (unless the application set a tooltip).
     void setNote(const String& text);
     /// A table under the plot: the row labels, and one column for each series (or any other column).
     void setStats(const ct::Vector<String>& rowLabels, const ct::Vector<PlotStatsColumn>& columns);
@@ -299,6 +300,7 @@ private:
     struct Impl;
     Impl* impl_;
     bool emitYMode(int axis, PlotYMode mode);
+    void showNoteTip(bool on);
 };
 
 } // namespace retained

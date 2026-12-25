@@ -305,6 +305,9 @@ struct PlotChart::Impl
     ct::Vector<String> readoutValues;
     bool readoutSet = false;
     String note;
+    ElideMemo noteMemo;
+    bool noteShort = false; // the note was cut (or left out) in the last paint
+    bool noteTip = false;   // the tooltip is the chart's own: the whole note
     ct::Vector<String> statsRows;
     ct::Vector<PlotStatsColumn> statsColumns;
     bool interactive = true;
@@ -1850,6 +1853,8 @@ void PlotChart::setNote(const String& text)
 {
     if (impl_->note == text) return;
     impl_->note = text;
+    if (impl_->noteTip) setTooltip("");
+    impl_->noteTip = false;
     markDirty();
 }
 
@@ -2144,9 +2149,19 @@ void PlotChart::onMousePress(MouseEvent& e)
         d.drag = Impl::Drag::None;
 }
 
+// The whole note as the tooltip of the header, when the note did not fit; a tooltip the application set stays.
+void PlotChart::showNoteTip(bool on)
+{
+    Impl& d = *impl_;
+    if (on == d.noteTip || (on && hasTooltip())) return;
+    d.noteTip = on;
+    setTooltip(on ? d.note : String());
+}
+
 void PlotChart::onMouseMove(MouseEvent& e)
 {
     Impl& d = *impl_;
+    showNoteTip(d.noteShort && d.drag == Impl::Drag::None && e.y >= d.abs.y && e.y < d.abs.y + d.headerH);
     WidgetApp& app = WidgetApp::instance();
     const bool inside = d.inPlot(e.x, e.y);
     // a gesture
@@ -2251,6 +2266,7 @@ void PlotChart::onMouseRelease(MouseEvent& e)
 void PlotChart::onMouseLeave()
 {
     Impl& d = *impl_;
+    showNoteTip(false);
     if (!d.hover) return;
     d.hover = false;
     d.hoverSeries = -1;
@@ -2498,7 +2514,8 @@ void PlotChart::paint(PaintContext& ctx)
     const float headerY = a.y + 2.0f + asc;
     ctx.font.SetColor(t.textColor);
     char buffer[64];
-    if (d.readoutSet && !d.readoutHeader.empty()) ctx.font.Print(d.readoutHeader.c_str(), a.x + 6.0f, headerY);
+    const char* header = nullptr;
+    if (d.readoutSet && !d.readoutHeader.empty()) header = d.readoutHeader.c_str();
     else if (d.hover && d.hoverInside)
     {
         const double step = (d.x1 - d.x0) / 200.0;
@@ -2511,12 +2528,22 @@ void PlotChart::paint(PaintContext& ctx)
             plot::formatTimeInto(buffer, sizeof buffer, d.hoverXData, step);
         else
             plot::formatValueInto(buffer, sizeof buffer, d.hoverXData, step);
-        ctx.font.Print(buffer, a.x + 6.0f, headerY);
+        header = buffer;
     }
+    if (header) ctx.font.Print(header, a.x + 6.0f, headerY);
+    d.noteShort = false;
     if (!d.note.empty())
     {
-        ctx.font.SetColor(t.textSecondary);
-        ctx.font.Print(d.note.c_str(), a.x + a.w - ctx.font.GetTextWidth(d.note.c_str()) - 6.0f, headerY);
+        // the note takes what the text before it leaves (in steps, so a time that runs does not fit it again in every frame)
+        float room = a.w - 12.0f;
+        if (header) room = floorf((room - ctx.font.GetTextWidth(header) - 12.0f) / 16.0f) * 16.0f;
+        const ElideMemo& fitted = ctx.fitTextMemo(d.note, fmaxf(room, 0.0f), d.noteMemo);
+        d.noteShort = fitted.elided;
+        if (fitted.shownWidth <= room)
+        {
+            ctx.font.SetColor(t.textSecondary);
+            ctx.font.Print(fitted.elided ? fitted.shown.c_str() : d.note.c_str(), a.x + a.w - fitted.shownWidth - 6.0f, headerY);
+        }
     }
     // the legend: a swatch, the name, the value of the nearest sample under the cursor, a cross
     if (d.legendVisible)

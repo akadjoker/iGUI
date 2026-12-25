@@ -860,6 +860,62 @@ void testData()
 }
 
 // ── 7b. points and levels ─────────────────────────────────────────────────────────────────────────────────────────────────
+// The note of a narrow chart: cut to the room of the header, never over the edge or the readout, and whole in the tooltip.
+void testNote()
+{
+    printf("-- the note in a narrow chart\n");
+    const char* const kLong = "Write the path of the X axis in the settings";
+    Screen s(500.0f, 300.0f);
+    s.useDynamicPage();
+    auto* chart = s.h.root()->createChild<PlotChart>();
+    s.h.frames(2);
+    chart->setRect({ 100, 40, 200, 200 });
+    s.h.frames(3);
+    const Shot bare = s.take();
+    chart->setNote(kLong);
+    s.h.frames(3);
+    const Shot noted = s.take();
+    check(differing(bare, noted, 100, 40, 300, 70) > 50, "the note is drawn in the header");
+    check(differing(bare, noted, 0, 0, 106, 300) == 0, "nothing of it before the left edge");
+    check(differing(bare, noted, 294, 0, 500, 300) == 0, "nothing of it after the right edge");
+    s.h.moveTo(200.0f, 50.0f);
+    check(chart->tooltip() == kLong, "over the header the tooltip is the whole note");
+    s.h.moveTo(200.0f, 150.0f);
+    check(!chart->hasTooltip(), "over the plot there is none");
+    s.h.moveTo(200.0f, 50.0f);
+    s.h.moveTo(20.0f, 280.0f);
+    check(!chart->hasTooltip(), "nor when the pointer leaves");
+
+    // a readout keeps its room
+    chart->setNote("");
+    chart->setReadout("12.500 s", ct::Vector<String>());
+    s.h.frames(3);
+    const Shot readout = s.take();
+    int end = 0; // the last column the readout touches
+    for (int x = 106; x < 300; ++x)
+        if (differing(bare, readout, x, 44, x + 1, 62) > 0) end = x;
+    chart->setNote(kLong);
+    s.h.frames(3);
+    const Shot both = s.take();
+    check(end > 106 && differing(readout, both, 100, 40, end + 6, 66) == 0, "the note leaves the readout alone");
+    check(differing(readout, both, end + 6, 40, 300, 66) > 20, "and is drawn after it");
+
+    s.h.moveTo(200.0f, 50.0f);
+    chart->setNote("1 kHz");
+    s.h.frames(2);
+    s.h.moveTo(201.0f, 50.0f);
+    check(!chart->hasTooltip(), "a note that fits needs no tooltip");
+    chart->setTooltip("mine");
+    chart->setNote(kLong);
+    s.h.frames(2);
+    s.h.moveTo(202.0f, 50.0f);
+    check(chart->tooltip() == "mine", "a tooltip of the application stays");
+    s.h.moveTo(20.0f, 280.0f);
+    check(chart->tooltip() == "mine", "also when the pointer leaves");
+    chart->setRect({ 100, 40, 40, 200 });
+    s.h.frames(3);
+}
+
 void testMarks()
 {
     printf("-- series drawn as points\n");
@@ -1603,6 +1659,7 @@ int main()
     testDecimation();
     testLayerRebuilds();
     testData();
+    testNote();
     testMarks();
     testLevels();
     testLevelPixels();
