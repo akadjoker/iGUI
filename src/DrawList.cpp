@@ -555,6 +555,25 @@ void DrawList::addRectGradient(const Rect& rect, const Color& topLeft, const Col
     emitGeometry(firstIndex, 6u, clip, solidTexture_, &rect);
 }
 
+void DrawList::addTriangleGradient(const Vec2& a, const Vec2& b, const Vec2& c, const Color& colorA,
+        const Color& colorB, const Color& colorC, const Rect& clip)
+{
+    const float minX = fminf(a.x, fminf(b.x, c.x)), minY = fminf(a.y, fminf(b.y, c.y));
+    const Rect bounds(minX, minY, fmaxf(a.x, fmaxf(b.x, c.x)) - minX,
+            fmaxf(a.y, fmaxf(b.y, c.y)) - minY);
+    if (rectOutsideClip(bounds, 0.0f, clip)) return;
+
+    const uint32_t vertex = static_cast<uint32_t>(geometry_->vertices.size());
+    const uint32_t index = static_cast<uint32_t>(geometry_->indices.size());
+    DrawVertex* v = geometry_->vertices.append_uninitialized(3u);
+    DrawIndex* out = allocIndices(3u);
+    writeVertex(v[0], a.x, a.y, solidUv_, faded(colorA));
+    writeVertex(v[1], b.x, b.y, solidUv_, faded(colorB));
+    writeVertex(v[2], c.x, c.y, solidUv_, faded(colorC));
+    for (uint32_t i = 0u; i < 3u; ++i) out[i] = vertex + i;
+    emitGeometry(index, 3u, clip, solidTexture_, &bounds);
+}
+
 void DrawList::addImage(TextureId texture, const Rect& rect, const Vec2& uvMin, const Vec2& uvMax,
         const Color& color, const Rect& clip)
 {

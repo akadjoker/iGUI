@@ -306,6 +306,9 @@ public:
         const Vec2 points[3] = { a, b, c };
         addPolygonFilled(Span<const Vec2>(points, 3), color, clip);
     }
+    /// @brief A triangle with a colour at each corner, without antialiasing.
+    void addTriangleGradient(const Vec2& a, const Vec2& b, const Vec2& c, const Color& colorA,
+            const Color& colorB, const Color& colorC, const Rect& clip);
     void addText(StringView text, const Vec2& position, FontId font, float logicalSize,
             const Color& color, const Rect& clip);
 
