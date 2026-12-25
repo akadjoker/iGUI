@@ -5535,6 +5535,61 @@ void Context::endMainMenuBar()
     endWindow();
 }
 
+namespace
+{
+
+char lowerAscii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool containsIgnoringCase(StringView value, const char* term, size_t length)
+{
+    for (size_t start = 0u; start + length <= value.size(); ++start)
+    {
+        size_t i = 0u;
+        while (i < length && lowerAscii(value.data()[start + i]) == lowerAscii(term[i])) ++i;
+        if (i == length) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool TextFilter::passes(StringView value) const
+{
+    const auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    const char* at = text.data();
+    const char* const end = at + text.size();
+    bool wanted = false;
+    bool found = false;
+    while (at != end)
+    {
+        const char* stop = at;
+        while (stop != end && *stop != ',') ++stop;
+        const char* first = at;
+        const char* last = stop;
+        while (first != last && blank(*first)) ++first;
+        while (first != last && blank(last[-1])) --last;
+        const bool exclude = first != last && *first == '-';
+        if (exclude) ++first;
+        while (first != last && blank(*first)) ++first;
+        if (first != last)
+        {
+            const bool contained =
+                    containsIgnoringCase(value, first, static_cast<size_t>(last - first));
+            if (exclude && contained) return false;
+            if (!exclude)
+            {
+                wanted = true;
+                found = found || contained;
+            }
+        }
+        at = stop != end ? stop + 1 : end;
+    }
+    return !wanted || found;
+}
+
 bool Context::beginMenuBar(const Rect& bounds)
 {
     WindowState* window = currentWindow();
@@ -11650,6 +11705,11 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
+}
+
+bool Context::inputTextFilter(StringView labelText, TextFilter& filter, float width)
+{
+    return inputText(labelText, filter.text, width);
 }
 
 bool Context::inputTextMultiline(StringView labelText, String& value, float width, float height,

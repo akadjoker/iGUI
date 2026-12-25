@@ -607,6 +607,17 @@ struct ContextConfig
     String windowStatePath;
 };
 
+/// @brief A text filter in the manner of ImGuiTextFilter: terms separated by commas,
+///        "-term" excludes, blanks around a term are ignored, ASCII case does not count.
+class TextFilter
+{
+public:
+    String text;
+    /// @brief True when value has one of the terms and none of the excluded ones. With
+    ///        nothing but exclusions, or nothing at all, what is not excluded passes.
+    bool passes(StringView value) const;
+};
+
 class Context
 {
 public:
@@ -1916,6 +1927,8 @@ public:
             unsigned flags = InputTextFlags::None);
     bool inputTextWithHint(StringView label, StringView hint, String& value, float width = 0.0f,
             unsigned flags = InputTextFlags::None);
+    /// @brief The input field of a TextFilter. True when its text changed.
+    bool inputTextFilter(StringView label, TextFilter& filter, float width = 0.0f);
     bool inputTextMultiline(StringView label, String& value, float width = 0.0f,
             float height = 120.0f, bool followTail = false);
     bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr);
