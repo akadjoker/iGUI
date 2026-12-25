@@ -811,6 +811,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_options(igui_node_groups_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_node_groups COMMAND igui_node_groups_tests)
 
+        add_executable(igui_outliner_tests tests/test_outliner.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_outliner_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_outliner_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_outliner_tests PRIVATE igui_widgets)
+        add_test(NAME igui_outliner COMMAND igui_outliner_tests)
+
         # TreeView and PropertyGrid: the filter, the rename in the row, the keys of the selection, the reset button, rows taken out by a callback
         add_executable(igui_tree_props_tests tests/test_tree_props.cpp adapters/zen/SoftRaster.cpp)
         target_compile_features(igui_tree_props_tests PRIVATE cxx_std_17)

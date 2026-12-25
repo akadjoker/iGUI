@@ -1,4 +1,5 @@
 #include "TreePropertyColorWidgets.hpp"
+#include "AppWidgets.hpp"
 #include "EditText.hpp"
 #include "ScrollWidgets.hpp"
 #include "SpinSlider.hpp"
@@ -339,6 +340,12 @@ TreeNode::~TreeNode()
 {
     for (auto* c: children_) delete c;
     if (view_) view_->forgetNode(this);
+    if (outliner_) outliner_->forgetNode(this);
+}
+
+void TreeNode::tellOutliner()
+{
+    if (outliner_) outliner_->markDirty();
 }
 
 // What a node shows changed (not its place in the tree): the view that shows it paints again.
@@ -347,6 +354,7 @@ void TreeNode::setText(const String& text)
     if (text_ == text) return;
     text_ = text;
     textW_ = -1.0f;
+    if (outliner_) outliner_->nodeTextChanged();
     if (!view_) return;
     if (!view_->filter_.empty()) view_->flatDirty_ = true;
     view_->markDirty();
@@ -364,6 +372,7 @@ void TreeNode::setIconColor(const Color& color)
     if (iconColor_.r == color.r && iconColor_.g == color.g && iconColor_.b == color.b && iconColor_.a == color.a) return;
     iconColor_ = color;
     if (view_) view_->markDirty();
+    tellOutliner();
 }
 
 void TreeNode::clearIconColor()
@@ -390,8 +399,10 @@ TreeNode* TreeNode::addChild(const String& text)
     auto* n = new TreeNode(text);
     n->parent_ = this;
     n->view_ = view_;
+    n->outliner_ = outliner_;
     children_.push_back(n);
     bumpRevision();
+    tellOutliner();
     return n;
 }
 
@@ -402,6 +413,7 @@ void TreeNode::removeChild(int index)
     children_.erase(children_.begin() + index);
     bumpRevision();
     if (view_) view_->reportLostSelection();
+    if (outliner_) outliner_->reportLostSelection(); // (last)
 }
 
 void TreeNode::clear()
@@ -410,6 +422,7 @@ void TreeNode::clear()
     children_.clear();
     bumpRevision();
     if (view_) view_->reportLostSelection();
+    if (outliner_) outliner_->reportLostSelection(); // (last)
 }
 
 int TreeNode::addToggle(IconId iconOn, IconId iconOff, bool on, const String& tipOn,
@@ -505,6 +518,7 @@ void TreeNode::setIcon(const String& name)
         iconId_ = IconId::Error;
     else
         iconId_ = IconId::None;
+    tellOutliner();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

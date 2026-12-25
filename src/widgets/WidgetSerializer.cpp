@@ -1897,6 +1897,8 @@ struct WidgetFields
     static void fields(Io& io, Outliner*)
     {
         io.value("drag", &Outliner::dragEnabled_);
+        io.value("multiSelect", &Outliner::multiSelect_);
+        io.value("rename", &Outliner::renameEnabled_);
     }
     template<typename Io>
     static void fields(Io& io, PropertyGrid*)

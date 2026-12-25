@@ -20,6 +20,7 @@ namespace retained
 class ColorPicker;
 class PropertyGrid;
 class TreeView;
+class Outliner;
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  TreeNode — node in a tree hierarchy (not a Widget)
@@ -44,6 +45,7 @@ public:
         iconId_ = id;
         iconStr_.clear();
         bumpRevision();
+        tellOutliner();
     }
 
     /// @brief Tint of the icon of the row (setIconId, setIcon): without one (alpha 0, the default) the icon follows the theme's iconColor,
@@ -111,6 +113,7 @@ public:
     {
         expanded_ = e;
         bumpRevision();
+        tellOutliner();
     }
 
     /// @brief Counter of every structural change to any tree node. A view that
@@ -179,6 +182,7 @@ public:
 
 private:
     friend class TreeView;
+    friend class Outliner;
 
     String text_;
     String secondary_;
@@ -191,6 +195,8 @@ private:
     IconId iconId_ = IconId::None;
     TreeNode* parent_ = nullptr;
     TreeView* view_ = nullptr; // the view showing this node, told when it is deleted
+    Outliner* outliner_ = nullptr; // the same for a node of an Outliner
+    void tellOutliner();
     ct::Vector<TreeNode*> children_;
     bool expanded_ = true;
     bool dimmed_ = false;

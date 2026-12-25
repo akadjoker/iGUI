@@ -1,5 +1,8 @@
 #include "AppWidgets.hpp"
 #include "TreePropertyColorWidgets.hpp"
+#include "TextInputWidgets.hpp"
+#include "TextMatch.hpp"
+#include "WidgetApp.hpp"
 #include "pch.hpp"
 #include <algorithm>
 #include <cctype>
@@ -595,6 +598,41 @@ Menu* ContextMenuBuilder::build(Widget* target, const ct::Vector<ContextMenuItem
 //  Outliner
 // ═════════════════════════════════════════════════════════════════════════════
 
+// The text field that names a node in its row. Every key it gets is its own.
+class Outliner::RenameInput : public TextInput
+{
+public:
+    explicit RenameInput(Outliner* owner)
+            : owner_(owner)
+    {
+        setTabStop(false);
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        e.consumed = true;
+        if (e.key == Key::Escape) owner_->finishRename(false, true);
+        else if (e.key == Key::Return || e.key == Key::KPEnter)
+            owner_->finishRename(true, true);
+        else
+            TextInput::onKeyPress(e);
+    }
+
+    void onKeyRelease(KeyEvent& e) override
+    {
+        e.consumed = true;
+    }
+
+    void onFocusLost() override
+    {
+        TextInput::onFocusLost();
+        owner_->finishRename(true, false); // (last: a handler may take the outliner out of the tree)
+    }
+
+private:
+    Outliner* owner_;
+};
+
 Outliner::Outliner()
 {
     acceptsFocus_ = true;
@@ -602,12 +640,15 @@ Outliner::Outliner()
 
 Outliner::~Outliner()
 {
+    tearingDown_ = true;
+    renaming_ = nullptr;
     for (auto* r: roots_) delete r;
 }
 
 TreeNode* Outliner::addRoot(const String& text)
 {
     auto* n = new TreeNode(text);
+    n->outliner_ = this;
     roots_.push_back(n);
     flatDirty_ = true;
     markDirty();
@@ -616,20 +657,82 @@ TreeNode* Outliner::addRoot(const String& text)
 
 void Outliner::clear()
 {
+    tearingDown_ = true;
     for (auto* r: roots_) delete r;
+    tearingDown_ = false;
     roots_.clear();
     flatRows_.clear();
+    visMap_.clear();
+    lockMap_.clear();
+    extra_.clear();
     selected_ = nullptr;
+    lead_ = nullptr;
+    selectionLost_ = false;
+    reducePending_ = false;
     dragCandidate_ = nullptr;
     dragNode_ = nullptr;
     dropSpot_ = DropSpot();
     hoveredRow_ = -1;
     flatDirty_ = true;
+    if (renaming_)
+    {
+        renaming_ = nullptr;
+        renameInput_->setVisible(false);
+    }
+    markDirty();
+    refocusAfterRename();
+}
+
+// A node is being deleted: nothing may go on pointing at it
+void Outliner::forgetNode(TreeNode* n)
+{
+    if (tearingDown_) return;
+    if (dragNode_ == n) dragNode_ = nullptr;
+    if (dragCandidate_ == n)
+    {
+        dragCandidate_ = nullptr;
+        reducePending_ = false;
+    }
+    if (dropSpot_.target == n) dropSpot_ = DropSpot();
+    if (lead_ == n) lead_ = nullptr;
+    if (renaming_ == n)
+    {
+        renaming_ = nullptr;
+        renameInput_->setVisible(false);
+    }
+    extra_.erase(n);
+    visMap_.erase(n);
+    lockMap_.erase(n);
+    flatRows_.clear();
+    flatDirty_ = true;
+    if (selected_ == n)
+    {
+        selected_ = nullptr;
+        selectionLost_ = true;
+    }
+    markDirty();
+}
+
+// Told once the node is out of the tree, not from inside its destructor
+void Outliner::reportLostSelection()
+{
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    refocusAfterRename();
+    if (app.hasGone(this, seen) || !selectionLost_) return;
+    selectionLost_ = false;
+    selectionChanged.emit(nullptr);
+}
+
+void Outliner::nodeTextChanged()
+{
+    if (!filter_.empty()) flatDirty_ = true;
     markDirty();
 }
 
 void Outliner::setNodeVisible(TreeNode* node, bool vis)
 {
+    if (!node || node->outliner_ != this) return;
     visMap_[node] = vis;
     markDirty();
 }
@@ -641,6 +744,7 @@ bool Outliner::isNodeVisible(TreeNode* node) const
 
 void Outliner::setNodeLocked(TreeNode* node, bool locked)
 {
+    if (!node || node->outliner_ != this) return;
     lockMap_[node] = locked;
     markDirty();
 }
@@ -655,42 +759,332 @@ TreeNode* Outliner::selectedNode() const
     return selected_;
 }
 
-namespace
+// ── Selection ─────────────────────────────────────────────────────────────
+
+void Outliner::setSelectedNode(TreeNode* node)
 {
-// Carries the flags of the nodes that are still there, and drops the entries of
-// the ones that are gone: a new node allocated at a recycled address would
-// otherwise inherit the visibility and lock of the one it replaced.
-void carryNodeFlags(TreeNode* node, const ct::HashMap<TreeNode*, bool>& visible,
-        const ct::HashMap<TreeNode*, bool>& locked, ct::HashMap<TreeNode*, bool>& outVisible,
-        ct::HashMap<TreeNode*, bool>& outLocked)
-{
-    if (const bool* v = visible.find(node)) outVisible[node] = *v;
-    if (const bool* l = locked.find(node)) outLocked[node] = *l;
-    for (auto* child: node->children())
-        carryNodeFlags(child, visible, locked, outVisible, outLocked);
+    if (node && node->outliner_ != this) return;
+    extra_.clear();
+    selected_ = node;
+    lead_ = nullptr;
+    reducePending_ = false;
+    markDirty();
 }
-} // namespace
+
+void Outliner::setMultiSelect(bool on)
+{
+    if (on == multiSelect_) return;
+    multiSelect_ = on;
+    reducePending_ = false;
+    lead_ = nullptr;
+    if (!on) extra_.clear();
+    markDirty();
+}
+
+bool Outliner::isNodeSelected(const TreeNode* node) const
+{
+    return node && (node == selected_ || extra_.find(const_cast<TreeNode*>(node)) != nullptr);
+}
+
+void Outliner::selectedNodes(ct::Vector<TreeNode*>& out) const
+{
+    out.clear();
+    if (selected_) out.push_back(selected_);
+    if (extra_.empty()) return;
+    ct::Vector<TreeNode*> stack;
+    for (int i = static_cast<int>(roots_.size()) - 1; i >= 0; --i) stack.push_back(roots_[i]);
+    while (!stack.empty())
+    {
+        TreeNode* const n = stack.back();
+        stack.pop_back();
+        if (n != selected_ && extra_.find(n)) out.push_back(n);
+        for (int i = static_cast<int>(n->children().size()) - 1; i >= 0; --i) stack.push_back(n->children()[i]);
+    }
+}
+
+void Outliner::setSelectedNodes(const ct::Vector<TreeNode*>& nodes)
+{
+    TreeNode* first = nullptr;
+    bool keep = false;
+    for (TreeNode* n: nodes)
+    {
+        if (!n || n->outliner_ != this) continue;
+        if (!first) first = n;
+        if (n == selected_) keep = true;
+        if (!multiSelect_) break;
+    }
+    if (!keep) selected_ = first;
+    extra_.clear();
+    if (multiSelect_)
+        for (TreeNode* n: nodes)
+            if (n && n->outliner_ == this && n != selected_) extra_[n] = true;
+    lead_ = nullptr;
+    reducePending_ = false;
+    markDirty();
+}
+
+// The rows from one to the other, besides the selected one; true when that changed the set
+bool Outliner::selectRows(int from, int to)
+{
+    ct::HashMap<TreeNode*, bool> next;
+    bool changed = false;
+    for (int i = from < to ? from : to; i <= (from < to ? to : from); ++i)
+    {
+        TreeNode* const n = flatRows_[i].node;
+        if (n == selected_) continue;
+        next[n] = true;
+        if (!extra_.find(n)) changed = true;
+    }
+    changed = changed || next.size() != extra_.size();
+    extra_ = next;
+    return changed;
+}
+
+bool Outliner::emitSelection(TreeNode* was, bool setChanged)
+{
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    if (selected_ != was && app.emitGone(this, selectionChanged, selected_)) return true;
+    return setChanged && app.emitGone(this, selectionSetChanged);
+}
+
+// A key went to this node: it alone is selected
+void Outliner::moveSelection(TreeNode* node)
+{
+    TreeNode* const was = selected_;
+    const bool had = !extra_.empty();
+    extra_.clear();
+    selected_ = node;
+    lead_ = nullptr;
+    const int row = rowOf(node);
+    if (row >= 0) scrollToRow(row);
+    emitSelection(was, had);
+}
+
+void Outliner::pressSelect(MouseEvent& e, int row, TreeNode* pressed)
+{
+    TreeNode* const was = selected_;
+    bool setChanged = false;
+    const int from = multiSelect_ && selected_ && e.button == 0 && e.shift ? rowOf(selected_) : -1;
+    if (from >= 0)
+    {
+        setChanged = selectRows(from, row);
+        lead_ = pressed;
+    }
+    else if (multiSelect_ && selected_ && e.button == 0 && e.ctrl)
+    {
+        lead_ = nullptr;
+        if (pressed == selected_)
+        {
+            // the next one of the set takes its place
+            selected_ = nullptr;
+            ct::Vector<TreeNode*> rest;
+            selectedNodes(rest);
+            if (!rest.empty())
+            {
+                selected_ = rest[0];
+                extra_.erase(selected_);
+                setChanged = true;
+            }
+        }
+        else
+        {
+            if (!extra_.erase(pressed)) extra_[pressed] = true;
+            setChanged = true;
+        }
+    }
+    else if (multiSelect_ && isNodeSelected(pressed))
+    {
+        // the set stays, for a drag or a menu on it
+        if (pressed != selected_)
+        {
+            extra_.erase(pressed);
+            if (selected_) extra_[selected_] = true;
+            selected_ = pressed;
+            lead_ = nullptr;
+        }
+        reducePending_ = e.button == 0 && !extra_.empty();
+    }
+    else
+    {
+        setChanged = !extra_.empty();
+        extra_.clear();
+        if (selected_ != pressed) lead_ = nullptr;
+        selected_ = pressed;
+    }
+    if (!isNodeSelected(pressed)) dragCandidate_ = nullptr; // (taken out of the set: it is not dragged)
+    if (selected_ != was || setChanged) emitSelection(was, setChanged);
+}
+
+// ── Rows ──────────────────────────────────────────────────────────────────
 
 void Outliner::rebuildFlat()
 {
-    ct::HashMap<TreeNode*, bool> visible;
-    ct::HashMap<TreeNode*, bool> locked;
-    for (auto* r: roots_) carryNodeFlags(r, visMap_, lockMap_, visible, locked);
-    visMap_ = visible;
-    lockMap_ = locked;
-
+    // the app may add nodes, or open them, without a word to the outliner
+    if (!flatDirty_ && revisionSeen_ == TreeNode::revision()) return;
     flatRows_.clear();
-    for (auto* r: roots_) flattenNode(r, 0);
+    matches_ = 0;
+    if (filter_.empty())
+        for (auto* r: roots_) flattenNode(r, 0);
+    else
+        for (auto* r: roots_) flattenMatches(r, 0);
+    revisionSeen_ = TreeNode::revision();
     flatDirty_ = false;
+    if (!filter_.empty()) scrollOffset_ = fmaxf(0.f, fminf(scrollOffset_, maxScroll()));
 }
 
 void Outliner::flattenNode(TreeNode* n, int depth)
 {
-    flatRows_.push_back({ n, depth });
+    flatRows_.push_back({ n, depth, n->isExpanded() && n->hasChildren() });
     if (n->isExpanded())
     {
         for (auto* c: n->children()) flattenNode(c, depth + 1);
     }
+}
+
+bool Outliner::flattenMatches(TreeNode* n, int depth)
+{
+    const size_t at = flatRows_.size();
+    const bool match = containsIgnoringCase(n->text(), filter_);
+    if (match) ++matches_;
+    flatRows_.push_back({ n, depth, false });
+    bool open = false;
+    for (auto* c: n->children())
+        if (flattenMatches(c, depth + 1)) open = true;
+    if (!open && !match)
+    {
+        flatRows_.pop_back();
+        return false;
+    }
+    flatRows_[at].open = open;
+    return true;
+}
+
+void Outliner::setFilter(const String& text)
+{
+    if (text == filter_) return;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    cancelRename();
+    if (app.hasGone(this, seen)) return;
+    filter_ = text;
+    flatDirty_ = true;
+    markDirty();
+    rebuildFlat();
+    scrollOffset_ = 0.f;
+    const int row = rowOf(selected_);
+    if (row >= 0) scrollToRow(row);
+}
+
+int Outliner::filterMatchCount()
+{
+    rebuildFlat();
+    return matches_;
+}
+
+int Outliner::rowOf(const TreeNode* n) const
+{
+    if (!n) return -1;
+    for (size_t i = 0; i < flatRows_.size(); ++i)
+        if (flatRows_[i].node == n) return static_cast<int>(i);
+    return -1;
+}
+
+void Outliner::scrollToRow(int row)
+{
+    const float top = static_cast<float>(row) * rowHeight_;
+    if (top < scrollOffset_) scrollOffset_ = top;
+    else if (top + rowHeight_ > scrollOffset_ + rect_.h)
+        scrollOffset_ = top + rowHeight_ - rect_.h;
+    scrollOffset_ = fmaxf(0.f, fminf(scrollOffset_, maxScroll()));
+    markDirty();
+}
+
+void Outliner::revealNode(TreeNode* node)
+{
+    if (!node || node->outliner_ != this) return;
+    for (TreeNode* p = node->parent(); p; p = p->parent())
+        if (!p->isExpanded()) p->setExpanded(true);
+    flatDirty_ = true;
+    rebuildFlat();
+    const int row = rowOf(node);
+    if (row >= 0) scrollToRow(row);
+}
+
+// ── Naming a node in its row ──────────────────────────────────────────────
+
+bool Outliner::beginRename(TreeNode* node)
+{
+    if (!node || node->outliner_ != this || !isEnabledInTree()) return false;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    if (renaming_)
+    {
+        // (the handler of the last name may remove the node asked for)
+        dragCandidate_ = node;
+        finishRename(true, false);
+        if (app.hasGone(this, seen) || dragCandidate_ != node) return false;
+        dragCandidate_ = nullptr;
+    }
+    rebuildFlat();
+    const int row = rowOf(node);
+    if (row < 0) return false;
+    scrollToRow(row);
+    if (!renameInput_)
+    {
+        renameInput_ = createChild<RenameInput>(this);
+        renameInput_->setVisible(false);
+    }
+    renaming_ = node;
+    renameInput_->setText(node->text());
+    renameInput_->setVisible(true);
+    placeRename();
+    app.setFocused(renameInput_);
+    if (app.hasGone(this, seen) || !renaming_) return false;
+    renameInput_->selectAll();
+    markDirty();
+    return true;
+}
+
+void Outliner::cancelRename()
+{
+    finishRename(false, true);
+}
+
+void Outliner::finishRename(bool keep, bool refocus)
+{
+    if (!renaming_) return;
+    TreeNode* const node = renaming_;
+    renaming_ = nullptr;
+    const String text = renameInput_->text();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    if (refocus) refocusAfterRename();
+    if (app.hasGone(this, seen)) return;
+    renameInput_->setVisible(false);
+    markDirty();
+    if (!keep || text.empty() || text == node->text()) return;
+    const String before = node->text();
+    node->setText(text);
+    nodeRenamed.emit(node, before); // (last)
+}
+
+void Outliner::refocusAfterRename()
+{
+    if (renaming_ || !renameInput_) return;
+    WidgetApp& app = WidgetApp::instance();
+    if (app.focused() == renameInput_) app.setFocused(this);
+}
+
+void Outliner::placeRename()
+{
+    const int row = rowOf(renaming_);
+    if (row < 0) return;
+    const float right = eyeColX() - 4.f;
+    const float x = fmaxf(0.f, fminf(textColX(flatRows_[row].depth) - 4.f, right - 60.f));
+    const Rect to = { x, row * rowHeight_ - scrollOffset_ + 1.f, fmaxf(20.f, right - x), rowHeight_ - 2.f };
+    const Rect now = renameInput_->rect();
+    if (to.x != now.x || to.y != now.y || to.w != now.w || to.h != now.h) renameInput_->setRect(to);
 }
 
 float Outliner::maxScroll() const
@@ -727,7 +1121,8 @@ void Outliner::layout()
 void Outliner::paint(PaintContext& ctx)
 {
     if (!visible_) return;
-    if (flatDirty_) rebuildFlat();
+    rebuildFlat();
+    if (renaming_) placeRename();
 
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
@@ -750,13 +1145,14 @@ void Outliner::paint(PaintContext& ctx)
         float ry = abs.y + i * rowHeight_ - scrollOffset_;
 
         // Selection highlight
-        if (fr.node == selected_)
+        const bool picked = fr.node == selected_ || (!extra_.empty() && extra_.find(fr.node));
+        if (picked)
         {
             ctx.fill.SetColor(t.selectionColor);
             ctx.fill.Rectangle(abs.x, ry, abs.w, rowHeight_, true);
         }
         // Hover highlight
-        if (i == hoveredRow_ && fr.node != selected_)
+        if (i == hoveredRow_ && !picked)
         {
             ctx.fill.SetColor(t.app.rowHover);
             ctx.fill.Rectangle(abs.x, ry, abs.w, rowHeight_, true);
@@ -771,7 +1167,7 @@ void Outliner::paint(PaintContext& ctx)
             float triX = abs.x + 4 + indent_ * fr.depth;
             float triY = ry + rowHeight_ * 0.5f;
             ctx.fill.SetColor(t.app.outlinerArrow);
-            if (fr.node->isExpanded())
+            if (filter_.empty() ? fr.node->isExpanded() : fr.open)
             {
                 ctx.fill.Triangle(triX, triY - 3, triX + 7, triY - 3, triX + 3.5f, triY + 3, true);
             }
@@ -816,7 +1212,7 @@ void Outliner::paint(PaintContext& ctx)
         if (locked) ctx.line.Circle(lockX + 8, ry + rowHeight_ * 0.5f - 6, 4, false);
     }
 
-    if (dragNode_ && dropSpot_.valid)
+    if (dragNode_ && dropSpot_.valid && dropSpot_.row < static_cast<int>(flatRows_.size()))
     {
         const Color accent(100, 170, 255, 255);
         const float scrolled = abs.y - scrollOffset_;
@@ -843,32 +1239,40 @@ void Outliner::paint(PaintContext& ctx)
 
     ctx.popClip();
 
+    // a name field scrolled out of the view stays inside the outliner
+    const bool cut = renaming_ != nullptr;
+    if (cut) ctx.pushClip(abs);
     Widget::paint(ctx);
+    if (cut) ctx.popClip();
 }
 
 void Outliner::onMousePress(MouseEvent& e)
 {
-    if (flatDirty_) rebuildFlat();
+    rebuildFlat();
 
     dragCandidate_ = nullptr;
+    reducePending_ = false;
+    pressX_ = e.x;
+    pressY_ = e.y;
     int row = hitTestRow(e.localY);
     if (row < 0 || row >= static_cast<int>(flatRows_.size()))
     {
         e.consumed = true;
+        if (e.button == 1) nodeContextMenu.emit(nullptr, e.x, e.y);
         return;
     }
 
-    auto& fr = flatRows_[row];
-    Rect abs = absoluteRect();
+    const FlatRow& fr = flatRows_[row];
+    TreeNode* const pressed = fr.node; // (read before any handler runs: a handler may change the rows)
 
     // Eye toggle
     float eyeX = eyeColX();
     if (e.localX >= eyeX && e.localX < eyeX + 16)
     {
-        bool vis = !isNodeVisible(fr.node);
-        setNodeVisible(fr.node, vis);
-        visibilityChanged.emit(fr.node, vis);
+        bool vis = !isNodeVisible(pressed);
+        setNodeVisible(pressed, vis);
         e.consumed = true;
+        visibilityChanged.emit(pressed, vis);
         return;
     }
 
@@ -876,18 +1280,18 @@ void Outliner::onMousePress(MouseEvent& e)
     float lckX = lockColX();
     if (e.localX >= lckX && e.localX < lckX + 16)
     {
-        bool lock = !isNodeLocked(fr.node);
-        setNodeLocked(fr.node, lock);
-        lockChanged.emit(fr.node, lock);
+        bool lock = !isNodeLocked(pressed);
+        setNodeLocked(pressed, lock);
         e.consumed = true;
+        lockChanged.emit(pressed, lock);
         return;
     }
 
-    // Triangle expand/collapse
+    // Triangle expand/collapse (a filtered tree is open where it has to be)
     float triX = 4 + indent_ * fr.depth;
-    if (e.localX >= triX && e.localX < triX + 16 && fr.node->hasChildren())
+    if (filter_.empty() && e.localX >= triX && e.localX < triX + 16 && pressed->hasChildren())
     {
-        fr.node->setExpanded(!fr.node->isExpanded());
+        pressed->setExpanded(!pressed->isExpanded());
         flatDirty_ = true;
         markDirty();
         e.consumed = true;
@@ -895,29 +1299,141 @@ void Outliner::onMousePress(MouseEvent& e)
     }
 
     // Select
-    TreeNode* const pressed = fr.node; // (read before any handler runs: a handler may change the rows)
-    if (selected_ != pressed)
-    {
-        selected_ = pressed;
-        markDirty();
-        e.consumed = true;
-        if (WidgetApp::instance().emitGone(this, selectionChanged, pressed)) return; // (a handler took the outliner out of the tree)
-    }
-    dragCandidate_ = pressed;
     e.consumed = true;
-    if (e.button == 0 && e.clickCount == 2) nodeActivated.emit(pressed);
+    dragCandidate_ = pressed; // (forgetNode takes it away if a handler removes the node)
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    pressSelect(e, row, pressed);
+    if (app.hasGone(this, seen)) return;
+    if (e.button == 1)
+    {
+        if (isNodeSelected(pressed)) nodeContextMenu.emit(pressed, e.x, e.y);
+        return;
+    }
+    if (dragCandidate_ == pressed && e.button == 0 && e.clickCount == 2 && !(multiSelect_ && (e.ctrl || e.shift)))
+        nodeActivated.emit(pressed);
+}
+
+void Outliner::onMouseRelease(MouseEvent& e)
+{
+    Widget::onMouseRelease(e);
+    if (e.button != 0 || !reducePending_) return;
+    reducePending_ = false;
+    if (extra_.empty()) return;
+    extra_.clear();
+    markDirty();
+    selectionSetChanged.emit(); // (last)
+}
+
+void Outliner::onKeyPress(KeyEvent& e)
+{
+    if (!focused_ || !isEnabledInTree()) return;
+    rebuildFlat();
+    const int count = static_cast<int>(flatRows_.size());
+    const int cur = rowOf(selected_);
+    TreeNode* const node = cur >= 0 ? flatRows_[cur].node : nullptr;
+    const int page = static_cast<int>(rect_.h / rowHeight_);
+
+    if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
+    {
+        // (with nothing listening the key goes on, to a dialog's default button)
+        if (!node || nodeActivated.empty()) return;
+        e.consumed = true;
+        nodeActivated.emit(node);
+        return;
+    }
+    if (renameEnabled_ && node && e.key == ig::retained::Key::F2)
+    {
+        e.consumed = true;
+        beginRename(node);
+        return;
+    }
+    if (multiSelect_ && e.key == ig::retained::Key::Escape)
+    {
+        if (!selected_ && extra_.empty()) return;
+        e.consumed = true;
+        TreeNode* const was = selected_;
+        const bool had = !extra_.empty();
+        extra_.clear();
+        selected_ = nullptr;
+        lead_ = nullptr;
+        emitSelection(was, had);
+        return;
+    }
+    if (multiSelect_ && count > 0 && e.ctrl && e.key == ig::retained::Key::A)
+    {
+        e.consumed = true;
+        TreeNode* const was = selected_;
+        if (!node) selected_ = flatRows_[0].node;
+        const bool changed = selectRows(0, count - 1);
+        if (selected_ != was || changed) emitSelection(was, changed);
+        return;
+    }
+    if (multiSelect_ && node && e.shift && !e.ctrl)
+    {
+        // The rows from the selected one to where the keys have gone
+        const int lead = lead_ ? rowOf(lead_) : -1;
+        const int from = lead >= 0 ? lead : cur;
+        const int to = listKeyTarget(e.key, from, count, page);
+        if (to != from)
+        {
+            e.consumed = true;
+            const bool changed = selectRows(cur, to);
+            lead_ = flatRows_[to].node;
+            scrollToRow(to);
+            if (changed) selectionSetChanged.emit(); // (last)
+            return;
+        }
+    }
+
+    const int target = listKeyTarget(e.key, cur, count, page);
+    if (target != cur)
+    {
+        e.consumed = true;
+        moveSelection(flatRows_[target].node);
+    }
+    else if (e.key == ig::retained::Key::Left && node)
+    {
+        e.consumed = true;
+        if (filter_.empty() && node->isExpanded() && node->hasChildren())
+        {
+            node->setExpanded(false);
+            flatDirty_ = true;
+        }
+        else if (node->parent())
+            moveSelection(node->parent());
+    }
+    else if (e.key == ig::retained::Key::Right && node)
+    {
+        e.consumed = true;
+        if (!filter_.empty())
+        {
+            if (flatRows_[cur].open) moveSelection(flatRows_[cur + 1].node);
+        }
+        else if (!node->isExpanded() && node->hasChildren())
+        {
+            node->setExpanded(true);
+            flatDirty_ = true;
+        }
+        else if (node->hasChildren())
+            moveSelection(node->children()[0]);
+    }
 }
 
 void Outliner::onMouseScroll(MouseEvent& e)
 {
+    rebuildFlat();
     scrollOffset_ -= e.scrollY * rowHeight_ * 3;
     scrollOffset_ = std::max(0.0f, std::min(scrollOffset_, maxScroll()));
+    if (renaming_) placeRename();
     markDirty();
     e.consumed = true;
 }
 
 void Outliner::onMouseMove(MouseEvent& e)
 {
+    if (reducePending_ && (fabsf(e.x - pressX_) >= 3.f || fabsf(e.y - pressY_) >= 3.f))
+        reducePending_ = false; // (it is a drag now)
     hoverX_ = e.localX;
     int row = hitTestRow(e.localY);
     if (row != hoveredRow_)
@@ -953,6 +1469,9 @@ void Outliner::onMouseLeave()
 
 bool Outliner::isDragSource() const
 {
+    // (dragging inside the name field selects text)
+    const WidgetApp& app = WidgetApp::instance();
+    if (renaming_ && renameInput_->absoluteRect().contains(app.mouseX(), app.mouseY())) return false;
     if (!dragEnabled_ || hoveredRow_ < 0 || hoveredRow_ >= static_cast<int>(flatRows_.size()))
         return false;
     if (hoverX_ >= rect_.w - 40) return false;
@@ -965,6 +1484,7 @@ bool Outliner::isDragSource() const
 DragPayload Outliner::onDragBegin()
 {
     DragPayload payload;
+    reducePending_ = false;
     if (!dragCandidate_) return payload;
     dragNode_ = dragCandidate_;
     payload.type = "outliner-node";
@@ -990,15 +1510,16 @@ void Outliner::onDropReceive(const DragPayload& p)
 {
     if (!dragNode_) return;
     const DropSpot spot = dropSpotAt(p.dropY - absoluteRect().y);
-    if (!spot.valid) return;
-    nodeDropped.emit(dragNode_, spot.target, spot.zone);
+    if (!spot.valid || !dragNode_) return;
+    TreeNode* const dragged = dragNode_;
+    nodeDropped.emit(dragged, spot.target, spot.zone);
 }
 
 Outliner::DropSpot Outliner::dropSpotAt(float localY)
 {
     DropSpot spot;
     if (!dragNode_) return spot;
-    if (flatDirty_) rebuildFlat();
+    rebuildFlat();
     const float content = std::max(0.0f, localY + scrollOffset_);
     const int rows = static_cast<int>(flatRows_.size());
     const int row = static_cast<int>(content / rowHeight_);
