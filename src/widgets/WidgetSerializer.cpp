@@ -1787,6 +1787,7 @@ struct WidgetFields
         io.value("monotone", &CurveEditor::monotone_);
         io.value("playhead", &CurveEditor::playhead_);
         io.value("showPlayhead", &CurveEditor::showPlayhead_);
+        io.value("multiSelect", &CurveEditor::multi_);
     }
     static void saved(const CurveEditor& w, json& j)
     {
@@ -1804,6 +1805,7 @@ struct WidgetFields
     }
     static void loaded(CurveEditor& w, const json& j)
     {
+        w.setMultiSelect(w.multi_);
         w.setViewRange(w.viewMinT_, w.viewMaxT_, w.viewMinV_, w.viewMaxV_);
         for (const json& one: listOf(j, "curves").items())
         {

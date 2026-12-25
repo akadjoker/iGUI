@@ -2,6 +2,7 @@
 #include "FitClip.hpp"
 #include "GridSteps.hpp"
 #include "Theme.hpp"
+#include "WidgetApp.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -991,6 +992,12 @@ void CurveEditor::removeCurve(int curveId)
     if (curveId >= 0 && curveId < (int) curves_.size())
     {
         curves_.erase(curves_.begin() + curveId);
+        eachRef([curveId](CurveKeyRef& r)
+                {
+                    if (r.curve == curveId) return false;
+                    if (r.curve > curveId) --r.curve;
+                    return true;
+                });
         if (dragCurve_ == curveId) endKeyDrag();
         else if (dragCurve_ > curveId)
             --dragCurve_;
@@ -1001,6 +1008,9 @@ void CurveEditor::removeCurve(int curveId)
 void CurveEditor::clearCurves()
 {
     curves_.clear();
+    drag_.clear();
+    undo_.clear();
+    selBefore_.clear();
     endKeyDrag();
     markDirty();
 }
@@ -1018,6 +1028,11 @@ int CurveEditor::addKey(int curveId, float time, float value)
             [](const CurveKey& a, const CurveKey& b) { return a.time < b.time; });
     int idx = static_cast<int>(it - keys.begin());
     keys.insert(it, k);
+    eachRef([curveId, idx](CurveKeyRef& r)
+            {
+                if (r.curve == curveId && r.key >= idx) ++r.key;
+                return true;
+            });
     if (dragCurve_ == curveId && dragKey_ >= idx) ++dragKey_;
 
     autoTangents(curves_[curveId], idx);
@@ -1035,6 +1050,13 @@ void CurveEditor::removeKey(int curveId, int keyIdx)
     auto& keys = curves_[curveId].keys;
     if (keyIdx < 0 || keyIdx >= (int) keys.size()) return;
     keys.erase(keys.begin() + keyIdx);
+    eachRef([curveId, keyIdx](CurveKeyRef& r)
+            {
+                if (r.curve != curveId) return true;
+                if (r.key == keyIdx) return false;
+                if (r.key > keyIdx) --r.key;
+                return true;
+            });
     if (dragCurve_ == curveId)
     {
         if (dragKey_ == keyIdx) endKeyDrag();
@@ -1062,6 +1084,13 @@ void CurveEditor::setKey(int curveId, int keyIdx, float time, float value)
         const auto held = keys[keyIdx];
         keys[keyIdx] = keys[to];
         keys[to] = held;
+        eachRef([curveId, keyIdx, to](CurveKeyRef& r)
+                {
+                    if (r.curve == curveId && r.key == keyIdx) r.key = to;
+                    else if (r.curve == curveId && r.key == to)
+                        r.key = keyIdx;
+                    return true;
+                });
         if (dragCurve_ == curveId)
         {
             if (dragKey_ == keyIdx) dragKey_ = to;
@@ -1082,6 +1111,8 @@ void CurveEditor::endKeyDrag()
     dragging_ = false;
     dragCurve_ = -1;
     dragKey_ = -1;
+    drag_.clear();
+    undo_.clear();
 }
 
 void CurveEditor::setViewRange(float minT, float maxT, float minV, float maxV)
@@ -1300,6 +1331,9 @@ CurveEditor::HitResult CurveEditor::hitTest(float mx, float my) const
 
             if (k.selected)
             {
+                // (multiSelect: the handle of an end key lies on the key, and the key is what is dragged)
+                if (multi_ && fabsf(mx - kx) + fabsf(my - ky) < 3.0f) return { ci, ki, false, false };
+
                 float tix = timeToX(k.time + k.tanInX);
                 float tiy = valueToY(k.value + k.tanInY);
                 if ((mx - tix) * (mx - tix) + (my - tiy) * (my - tiy) < tanHitR * tanHitR)
@@ -1336,11 +1370,18 @@ void CurveEditor::onMousePress(MouseEvent& e)
 
     auto hit = hitTest(e.x, e.y);
 
-    if (doubleClickEdit_ && e.clickCount >= 2 && !curves_.empty())
+    // (with multiSelect a quick second Ctrl or Shift click is a selection, not an edit)
+    if (doubleClickEdit_ && e.clickCount >= 2 && !curves_.empty() && !(multi_ && (e.ctrl || e.shift)))
     {
         if (hit.curve >= 0 && !hit.tangent)
         {
+            const bool wasSelected = multi_ && curves_[hit.curve].keys[hit.key].selected;
+            WidgetApp& app = WidgetApp::instance();
+            const uint32_t seen = app.deletions();
+            e.consumed = true;
             removeKey(hit.curve, hit.key);
+            if (wasSelected && !app.hasGone(this, seen)) keySelectionChanged.emit();
+            return;
         }
         else if (hit.curve < 0)
         {
@@ -1353,6 +1394,12 @@ void CurveEditor::onMousePress(MouseEvent& e)
             addKey(0, t, v);
         }
         e.consumed = true;
+        return;
+    }
+
+    if (multi_)
+    {
+        pressMulti(e, hit);
         return;
     }
 
@@ -1390,6 +1437,13 @@ void CurveEditor::onMousePress(MouseEvent& e)
 
 void CurveEditor::onMouseRelease(MouseEvent& e)
 {
+    // (the release of any button ends the capture, so it ends the gesture too; the one of a pan does not)
+    if (selGesture_ && !(panning_ && e.button == 1))
+    {
+        e.consumed = true;
+        endSelectGesture();
+        return;
+    }
     if (panning_)
     {
         panning_ = false;
@@ -1426,6 +1480,17 @@ void CurveEditor::onMouseMove(MouseEvent& e)
         return;
     }
 
+    if (selGesture_ && (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f) reduce_ = false;
+    if (boxPress_)
+    {
+        boxX_ = e.x;
+        boxY_ = e.y;
+        boxing_ = boxing_ || (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f;
+        if (boxing_) markDirty();
+        e.consumed = true;
+        return;
+    }
+
     if (!dragging_) return;
     e.consumed = true;
     if (dragCurve_ < 0 || dragCurve_ >= (int) curves_.size() || dragKey_ < 0 ||
@@ -1440,6 +1505,19 @@ void CurveEditor::onMouseMove(MouseEvent& e)
 
     if (snapTime_ > 0) t = snap(t, snapTime_);
     if (snapValue_ > 0) v = snap(v, snapValue_);
+
+    if (multi_ && !dragTangent_)
+    {
+        // (a pointer that trembles on a selected key is a click)
+        if (reduce_ || !Math::isFinite(t) || !Math::isFinite(v)) return;
+        for (const KeyState& d: drag_)
+            if (d.ref.curve == dragCurve_ && d.ref.key == dragKey_)
+            {
+                moveGroup(static_cast<double>(t) - d.was.time, v - d.was.value);
+                return;
+            }
+        return;
+    }
 
     auto& k = curves_[dragCurve_].keys[dragKey_];
 
@@ -1501,6 +1579,391 @@ void CurveEditor::onMouseMove(MouseEvent& e)
     onKeyChanged.emit(dragCurve_, dragKey_, k.time, k.value);
 }
 
+// ---- selection (multiSelect) ----
+
+void CurveEditor::setMultiSelect(bool on)
+{
+    acceptsFocus_ = on;
+    if (multi_ == on) return;
+    if (!on) clearKeySelection();
+    multi_ = on;
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+}
+
+bool CurveEditor::keyExists(const CurveKeyRef& r) const
+{
+    return r.curve >= 0 && r.curve < static_cast<int>(curves_.size()) && r.key >= 0 &&
+            r.key < static_cast<int>(curves_[r.curve].keys.size());
+}
+
+void CurveEditor::listSelected(ct::Vector<KeyState>& out, bool visibleOnly) const
+{
+    out.clear();
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+    {
+        if (visibleOnly && !curves_[c].visible) continue;
+        const auto& keys = curves_[c].keys;
+        for (int k = 0; k < static_cast<int>(keys.size()); ++k)
+            if (keys[k].selected) out.push_back({ { c, k }, keys[k] });
+    }
+}
+
+void CurveEditor::selectedKeys(ct::Vector<CurveKeyRef>& out) const
+{
+    out.clear();
+    if (!multi_) return;
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+        for (int k = 0; k < static_cast<int>(curves_[c].keys.size()); ++k)
+            if (curves_[c].keys[k].selected) out.push_back({ c, k });
+}
+
+bool CurveEditor::selectOnly(const ct::Vector<KeyState>& keys)
+{
+    ct::Vector<KeyState> before, after;
+    listSelected(before, false);
+    for (auto& c: curves_)
+        for (auto& k: c.keys) k.selected = false;
+    for (const KeyState& s: keys)
+        if (keyExists(s.ref)) curves_[s.ref.curve].keys[s.ref.key].selected = true;
+    listSelected(after, false);
+    bool same = before.size() == after.size();
+    for (size_t i = 0; same && i < before.size(); ++i)
+        same = before[i].ref.curve == after[i].ref.curve && before[i].ref.key == after[i].ref.key;
+    if (!same) markDirty();
+    return !same;
+}
+
+void CurveEditor::setSelectedKeys(const ct::Vector<CurveKeyRef>& refs)
+{
+    if (!multi_) return;
+    ct::Vector<KeyState> keys;
+    for (const CurveKeyRef& r: refs) keys.push_back({ r, {} });
+    selectOnly(keys);
+    if (selGesture_) listSelected(selBefore_, false); // (not the gesture's doing)
+}
+
+void CurveEditor::selectAllKeys()
+{
+    if (!multi_) return;
+    ct::Vector<KeyState> keys;
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+        if (curves_[c].visible)
+            for (int k = 0; k < static_cast<int>(curves_[c].keys.size()); ++k) keys.push_back({ { c, k }, {} });
+    selectOnly(keys);
+    if (selGesture_) listSelected(selBefore_, false);
+}
+
+void CurveEditor::clearKeySelection()
+{
+    if (!multi_) return;
+    selectOnly({});
+}
+
+bool CurveEditor::selectionDiffers() const
+{
+    ct::Vector<KeyState> now;
+    listSelected(now, false);
+    if (now.size() != selBefore_.size()) return true;
+    for (size_t i = 0; i < now.size(); ++i)
+        if (now[i].ref.curve != selBefore_[i].ref.curve || now[i].ref.key != selBefore_[i].ref.key) return true;
+    return false;
+}
+
+// What a move of the selection starts from.
+void CurveEditor::collectMoved()
+{
+    listSelected(drag_, true);
+    undo_.clear();
+    for (const KeyState& d: drag_)
+        for (int k = d.ref.key - 1; k <= d.ref.key + 1; ++k)
+            if (keyExists({ d.ref.curve, k })) undo_.push_back({ { d.ref.curve, k }, curves_[d.ref.curve].keys[k] });
+}
+
+void CurveEditor::pressMulti(MouseEvent& e, const HitResult& hit)
+{
+    // (a gesture whose release never came leaves nothing behind)
+    drag_.clear();
+    undo_.clear();
+    listSelected(selBefore_, false);
+    dragging_ = reduce_ = boxPress_ = boxing_ = false;
+    selGesture_ = true;
+    pressX_ = boxX_ = e.x;
+    pressY_ = boxY_ = e.y;
+    e.consumed = true;
+
+    if (hit.curve < 0)
+    {
+        boxPress_ = true;
+        if (!e.ctrl && !e.shift) selectOnly({});
+        return;
+    }
+    CurveKey& key = curves_[hit.curve].keys[hit.key];
+    dragTangent_ = hit.tangent;
+    dragTanIn_ = hit.tanIn;
+    if (hit.tangent)
+        undo_.push_back({ { hit.curve, hit.key }, key });
+    else
+    {
+        if (e.ctrl) key.selected = !key.selected;
+        else if (e.shift)
+            key.selected = true;
+        else if (!key.selected)
+        {
+            selectOnly({});
+            key.selected = true;
+        }
+        else
+        {
+            ct::Vector<KeyState> now;
+            listSelected(now, false);
+            reduce_ = now.size() > 1;
+        }
+        markDirty();
+        if (!key.selected) return; // (toggled off: nothing to drag)
+        collectMoved();
+    }
+    dragging_ = true;
+    dragCurve_ = hit.curve;
+    dragKey_ = hit.key;
+    dragStartX_ = e.x;
+    dragStartY_ = e.y;
+}
+
+// The keys of drag_ to where they were plus (dt, dv), as far as all of them can go: no further than an unselected
+// neighbour (so the keys stay in time order) and the limits.
+bool CurveEditor::moveGroup(double dt, float dv)
+{
+    double lowT = -1.0e30, highT = 1.0e30;
+    float lowV = -1.0e30f, highV = 1.0e30f;
+    for (const KeyState& d: drag_)
+    {
+        if (!keyExists(d.ref))
+        {
+            endKeyDrag(); // (the application changed the keys itself, through curve())
+            return false;
+        }
+        const auto& keys = curves_[d.ref.curve].keys;
+        const int k = d.ref.key;
+        if (k > 0 && !keys[k - 1].selected) lowT = fmax(lowT, keys[k - 1].time + 0.001 - d.was.time);
+        if (k + 1 < static_cast<int>(keys.size()) && !keys[k + 1].selected) highT = fmin(highT, keys[k + 1].time - 0.001 - d.was.time);
+        if (limited_)
+        {
+            lowT = fmax(lowT, limMinT_ - d.was.time);
+            highT = fmin(highT, limMaxT_ - d.was.time);
+            lowV = fmaxf(lowV, limMinV_ - d.was.value);
+            highV = fminf(highV, limMaxV_ - d.was.value);
+        }
+    }
+    // (a key already past a neighbour or a limit is not pushed, it just goes no further)
+    dt = fmax(fmin(dt, fmax(highT, 0.0)), fmin(lowT, 0.0));
+    dv = fmaxf(fminf(dv, fmaxf(highV, 0.0f)), fminf(lowV, 0.0f));
+    bool changed = false;
+    for (const KeyState& d: drag_)
+    {
+        CurveKey& k = curves_[d.ref.curve].keys[d.ref.key];
+        const double time = d.was.time + dt;
+        const float value = d.was.value + dv;
+        changed = changed || k.time != time || k.value != value;
+        k.time = time;
+        k.value = value;
+    }
+    if (!changed) return false;
+    for (const KeyState& d: drag_)
+        for (int k = d.ref.key - 1; k <= d.ref.key + 1; ++k) autoTangents(curves_[d.ref.curve], k);
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t i = drag_.size(); i > 0; --i)
+    {
+        if (i > drag_.size() || !keyExists(drag_[i - 1].ref)) continue; // (a handler removed keys)
+        const CurveKeyRef r = drag_[i - 1].ref;
+        const CurveKey& k = curves_[r.curve].keys[r.key];
+        if (app.emitGone(this, onKeyChanged, r.curve, r.key, static_cast<float>(k.time), k.value)) return true;
+    }
+    return false;
+}
+
+void CurveEditor::endSelectGesture()
+{
+    if (boxing_)
+    {
+        const float x0 = Math::min2(pressX_, boxX_), x1 = Math::max2(pressX_, boxX_);
+        const float y0 = Math::min2(pressY_, boxY_), y1 = Math::max2(pressY_, boxY_);
+        for (auto& c: curves_)
+        {
+            if (!c.visible) continue;
+            for (auto& k: c.keys)
+            {
+                const float x = timeToX(k.time), y = valueToY(k.value);
+                if (x >= x0 && x <= x1 && y >= y0 && y <= y1) k.selected = true;
+            }
+        }
+    }
+    if (reduce_ && keyExists({ dragCurve_, dragKey_ }))
+    {
+        ct::Vector<KeyState> one;
+        one.push_back({ { dragCurve_, dragKey_ }, {} });
+        selectOnly(one);
+    }
+    const bool changed = selectionDiffers();
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+    if (changed) keySelectionChanged.emit();
+}
+
+// Escape during a drag: the keys and the selection as they were when the button went down. The keys that had moved
+// are told again, as they were told on the way.
+void CurveEditor::cancelGesture()
+{
+    ct::Vector<KeyState> back;
+    for (const KeyState& u: undo_)
+    {
+        if (!keyExists(u.ref)) continue;
+        CurveKey& k = curves_[u.ref.curve].keys[u.ref.key];
+        const bool differs = k.time != u.was.time || k.value != u.was.value || k.tanInX != u.was.tanInX || k.tanInY != u.was.tanInY ||
+                k.tanOutX != u.was.tanOutX || k.tanOutY != u.was.tanOutY;
+        const bool moved = dragTangent_ ? differs : k.time != u.was.time || k.value != u.was.value;
+        k = u.was;
+        if (moved) back.push_back(u);
+    }
+    selectOnly(selBefore_);
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t i = back.size(); i > 0; --i)
+    {
+        const CurveKeyRef r = back[i - 1].ref;
+        if (!keyExists(r)) continue;
+        const CurveKey& k = curves_[r.curve].keys[r.key];
+        if (app.emitGone(this, onKeyChanged, r.curve, r.key, static_cast<float>(k.time), k.value)) return;
+    }
+}
+
+void CurveEditor::deleteSelected()
+{
+    ct::Vector<KeyState> picked;
+    listSelected(picked, true);
+    if (onKeyRemoved.empty())
+    {
+        // nobody to tell key by key: one pass for each curve
+        for (auto& c: curves_)
+        {
+            if (!c.visible) continue;
+            ct::Vector<int> gaps;
+            size_t to = 0;
+            for (size_t i = 0; i < c.keys.size(); ++i)
+            {
+                if (!c.keys[i].selected) c.keys[to++] = c.keys[i];
+                else if (gaps.empty() || gaps.back() != static_cast<int>(to))
+                    gaps.push_back(static_cast<int>(to));
+            }
+            while (c.keys.size() > to) c.keys.pop_back();
+            for (int g: gaps)
+            {
+                autoTangents(c, g - 1);
+                autoTangents(c, g);
+            }
+        }
+        markDirty();
+    }
+    else
+    {
+        WidgetApp& app = WidgetApp::instance();
+        for (size_t i = picked.size(); i > 0; --i)
+        {
+            const CurveKeyRef r = picked[i - 1].ref;
+            if (!keyExists(r) || !curves_[r.curve].keys[r.key].selected) continue; // (a handler changed them)
+            const uint32_t seen = app.deletions();
+            removeKey(r.curve, r.key);
+            if (app.hasGone(this, seen)) return;
+        }
+    }
+    keySelectionChanged.emit();
+}
+
+void CurveEditor::onKeyPress(KeyEvent& e)
+{
+    if (!multi_ || !focused_ || !isEnabledInTree() || e.alt) return;
+    if (e.key == ig::retained::Key::Escape)
+    {
+        if (selGesture_)
+        {
+            e.consumed = true;
+            cancelGesture();
+            return;
+        }
+        ct::Vector<KeyState> now;
+        listSelected(now, false);
+        if (now.empty()) return;
+        e.consumed = true;
+        selectOnly({});
+        keySelectionChanged.emit();
+        return;
+    }
+    const bool all = e.ctrl && e.key == ig::retained::Key::A;
+    const bool fit = !e.ctrl && e.key == ig::retained::Key::F;
+    const bool remove = !e.ctrl && (e.key == ig::retained::Key::Delete || e.key == ig::retained::Key::Backspace);
+    int across = 0, up = 0;
+    if (!e.ctrl)
+    {
+        if (e.key == ig::retained::Key::Left) across = -1;
+        else if (e.key == ig::retained::Key::Right)
+            across = 1;
+        else if (e.key == ig::retained::Key::Up)
+            up = 1;
+        else if (e.key == ig::retained::Key::Down)
+            up = -1;
+    }
+    if (!all && !fit && !remove && !across && !up) return;
+    ct::Vector<KeyState> picked;
+    listSelected(picked, true);
+    if (!all && !fit && picked.empty()) return;
+    e.consumed = true;
+    if (selGesture_) return; // (not under the pointer's feet)
+    if (fit) fitView();
+    else if (all)
+    {
+        listSelected(selBefore_, false);
+        selectAllKeys();
+        const bool changed = selectionDiffers();
+        selBefore_.clear();
+        if (changed) keySelectionChanged.emit();
+    }
+    else if (remove)
+        deleteSelected();
+    else
+    {
+        const float stepT = snapTime_ > 0 ? snapTime_ : fabsf(viewMaxT_ - viewMinT_) * 0.01f;
+        const float stepV = snapValue_ > 0 ? snapValue_ : fabsf(viewMaxV_ - viewMinV_) * 0.01f;
+        if (!Math::isFinite(stepT) || !Math::isFinite(stepV)) return;
+        collectMoved();
+        if (moveGroup(static_cast<double>(stepT) * across, stepV * static_cast<float>(up))) return;
+        drag_.clear();
+        undo_.clear();
+    }
+}
+
+void CurveEditor::paintSelectionBox(PaintContext& ctx, const Rect& b) const
+{
+    const float x0 = Math::max2(Math::min2(pressX_, boxX_), b.x), x1 = Math::min2(Math::max2(pressX_, boxX_), b.x + b.w);
+    const float y0 = Math::max2(Math::min2(pressY_, boxY_), b.y), y1 = Math::min2(Math::max2(pressY_, boxY_), b.y + b.h);
+    if (!(x1 > x0 && y1 > y0)) return;
+    const Color c = Theme::instance().selectionColor;
+    ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a / 2));
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.fill.SetColor(c.r, c.g, c.b, 230);
+    ctx.fillRect(x0, y0, x1 - x0, 1);
+    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
+    ctx.fillRect(x0, y0, 1, y1 - y0);
+    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+}
+
 void CurveEditor::onMouseScroll(MouseEvent& e)
 {
     float mx = e.x, my = e.y;
@@ -1542,6 +2005,7 @@ void CurveEditor::paint(PaintContext& ctx)
     paintCurves(ctx, b);
     paintKeys(ctx, b);
     if (showPlayhead_) paintPlayhead(ctx, b);
+    if (boxing_) paintSelectionBox(ctx, b);
 
     // Border
     ctx.fill.SetColor(50, 52, 58, 255);

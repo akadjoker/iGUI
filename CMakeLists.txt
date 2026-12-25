@@ -825,6 +825,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_libraries(igui_select_piano_roll_tests PRIVATE igui_widgets)
         add_test(NAME igui_select_piano_roll COMMAND igui_select_piano_roll_tests)
 
+        # CurveEditor with several keys selected
+        add_executable(igui_select_curve_editor_tests tests/test_select_curve_editor.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_select_curve_editor_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_select_curve_editor_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_select_curve_editor_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_curve_editor COMMAND igui_select_curve_editor_tests)
+
         # StepSequencer, EqualizerCurve, Spectrogram and BalanceWheel
         add_executable(igui_studio_widgets_tests tests/test_studio_widgets.cpp adapters/zen/SoftRaster.cpp)
         target_compile_features(igui_studio_widgets_tests PRIVATE cxx_std_17)
