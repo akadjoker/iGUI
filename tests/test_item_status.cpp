@@ -8426,8 +8426,79 @@ void test_dock_tab_close_uses_its_own_open()
     assert(gDockShowA);
 }
 
+// More panels in a region than its tab bar can show: they narrow, then scroll.
+void test_dock_tabs_scroll()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    const char* names[] = { "Panel 0", "Panel 1", "Panel 2", "Panel 3", "Panel 4", "Panel 5", "Panel 6", "Panel 7" };
+    int count = 8;
+    int open = -1;
+    auto build = [&](ig::Context& c)
+    {
+        open = -1;
+        if (!c.beginWindow("host", ig::Rect(0.0f, 0.0f, 800.0f, 600.0f))) return;
+        if (c.beginDockSpace("editor"))
+        {
+            c.setDockSizes(200.0f, 0.0f, 0.0f);
+            for (int i = 0; i < count; ++i)
+            {
+                if (!c.beginDockPanel(names[i], ig::DockSlot::Left)) continue;
+                open = i;
+                c.endDockPanel();
+            }
+            c.endDockSpace();
+        }
+        c.endWindow();
+    };
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    assert(open == 0);
+    const float bar = context.theme().widgetHeight;
+    const float y = context.theme().titleBarHeight + bar * 0.5f;
+    const float stripRight = 200.0f - bar;
+    const auto wheel = [&](float amount)
+    {
+        ig::Event event;
+        event.type = ig::EventType::PointerWheel;
+        event.wheelY = amount;
+        context.pushEvent(ig::Event::pointerMove(20.0f, y));
+        harness.frame(build);
+        context.pushEvent(event);
+        harness.frame(build);
+        harness.frame(build);
+    };
+    const auto click = [&](float x)
+    {
+        context.pushEvent(ig::Event::pointerMove(x, y));
+        harness.frame(build);
+        harness.click(x, y, build);
+        harness.frame(build);
+        harness.frame(build);
+    };
+    for (int i = 0; i < 40; ++i) wheel(-1.0f);
+    assert(open == 0);
+    click(stripRight - 12.0f);
+    assert(open == 7);
+    click(8.0f);
+    assert(open > 0 && open < 7);
+    for (int i = 0; i < 40; ++i) wheel(1.0f);
+    click(8.0f);
+    assert(open == 0);
+
+    // three of them fit when narrowed: the last one is whole at the end of the strip
+    count = 3;
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    wheel(-5.0f);
+    click(8.0f);
+    assert(open == 0);
+    click(stripRight - 12.0f);
+    assert(open == 2);
+}
+
 int main()
 {
+    test_dock_tabs_scroll();
     test_slider_item_status();
     test_click_without_drag_edits();
     test_checkbox_item_status();

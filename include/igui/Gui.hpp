@@ -2370,6 +2370,8 @@ private:
         bool closeRequested;
         bool closed;
 
+        float width = 0.0f; // in the tab bar
+
         DockTabState()
                 : id(InvalidWidgetId),
                   title(),
@@ -2403,6 +2405,11 @@ private:
         WidgetId selected[4];
         bool tabListOpen[4];
         bool tabBarHidden[4];
+        // Tabs that do not fit even when narrowed: how far they are scrolled, and the tab and
+        // the range that was brought into view.
+        float tabScroll[4];
+        float tabMaximumScroll[4];
+        WidgetId tabShown[4];
         uint64_t tabBarFrame[4];
         // Frame in which the region of each slot was last drawn (every tab of a slot calls
         // beginDockPanel).
@@ -2429,6 +2436,9 @@ private:
                 selected[i] = InvalidWidgetId;
                 tabListOpen[i] = false;
                 tabBarHidden[i] = false;
+                tabScroll[i] = 0.0f;
+                tabMaximumScroll[i] = 0.0f;
+                tabShown[i] = InvalidWidgetId;
                 tabBarFrame[i] = 0u;
                 regionFrame[i] = 0u;
                 contentFrame[i] = 0u;
@@ -3625,6 +3635,8 @@ private:
     int plotImpl(bool histogram, StringView label, const float* values, int count,
             const Rect& bounds, int offset, StringView overlay, float scaleMin, float scaleMax);
     Rect dockSlotBounds(const DockSpaceState& dockSpace, DockSlot slot) const;
+    // Widths of the tabs of a region that is too narrow for them, and their scroll.
+    void fitDockTabs(DockSpaceState& dockSpace, uint32_t slotIndex, const Rect& strip);
     struct DockLimits
     {
         float minimumCenter;

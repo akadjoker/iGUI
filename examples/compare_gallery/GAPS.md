@@ -519,8 +519,8 @@ Continua em falta neste nível:
       voltar à de fora. Um `pushItemWidth(0)` herda a que estava.
       *Onde:* `src/Gui.cpp` (`pushItemWidth`/`popItemWidth`/`calcItemWidth`),
       `include/igui/Gui.hpp` (`LayoutState`), `tests/test_item_status.cpp`.
-- [ ] **Layout, o resto**: uma altura de linha "por omissão" configurável (o
-      `style.ItemSpacing` já existe).
+- [x] **Layout, o resto**: a altura de linha por omissão é o `Theme::widgetHeight` e o
+      espaço o `itemSpacing`, os dois mudam-se em blocos com o `pushStyleVar`.
       *Onde:* `src/Gui.cpp` (`beginLayout`, `advanceLayout`, `sameLine`).
 - [x] **`beginCombo`/`endCombo`**: popup de conteúdo livre, com o `drawComboHeader`
       a servir os dois (o `comboBox` e o `beginCombo`), o cursor do layout dentro do
@@ -637,9 +637,14 @@ Continua em falta neste nível:
       `endTabBar`), `include/igui/Gui.hpp` (`TabBarFlags`, `TabItemFlags`,
       `TabBarState`, `TabBarSubmitState`), `tests/test_item_status.cpp`
       (`test_tab_item_button_and_bands`, `test_tab_list_popup_button`).
-- [ ] **O `TabListButton`** (a listinha de tabs numa janelinha própria) e as tabs de
-      um dock space (que já tem as dele).
-      *Onde:* `src/Gui.cpp` (`beginTabBar`), o `DockSpaceState` é o precedente.
+- [x] **Tabs que não cabem**: sem `Fitting`, as tabs do meio rolam com duas setas no
+      fim da barra e com a roda, e a tab escolhida (ou a que recebe o teclado) entra à
+      vista; um `tabItemButton` sem banda tem o seu lugar entre as tabs. Num dock space
+      as tabs estreitam até um mínimo e depois rolam com a roda; a lista de tabs das duas
+      barras já existia (`TabListPopupButton` e o botão do dock).
+      *Onde:* `src/Gui.cpp` (`scrollTabBar`, `endTabBar`, `fitDockTabs`),
+      `tests/test_immediate_fields.cpp` (`test_tabs_scroll`),
+      `tests/test_item_status.cpp` (`test_dock_tabs_scroll`).
 - [x] **A rolagem horizontal e as colunas presas** (`TableStyle::scrollX` +
       `innerWidth` + `freezeCols`): as colunas são a largura pedida (dividida pelos
       pesos) e o que não couber na tabela rola dentro dela, com a roda horizontal
