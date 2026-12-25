@@ -425,6 +425,20 @@ void testConfigUsed()
 }
 
 // Two scroll bars with one id, isRectVisible() and the counts of each window.
+// One very short frame does not stay in the mean rate.
+void testFrameRate()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    for (int i = 0; i < 61; ++i)
+    {
+        context.beginFrame(ig::FrameInfo(800.0f, 600.0f, 1.0f, i == 0 ? 0.000001f : 0.01f));
+        context.endFrame();
+    }
+    const float rate = context.frameStats().framesPerSecond;
+    check(rate > 99.0f && rate < 110.0f, "the rate is that of the frames");
+}
+
 void testBarsAndCounts()
 {
     ig::TestBackend backend;
@@ -474,6 +488,7 @@ void testBarsAndCounts()
 
 int main()
 {
+    testFrameRate();
     testBarsAndCounts();
     testOff();
     testNoFalseClash();

@@ -2125,10 +2125,10 @@ const DrawData& Context::endFrame()
             if (WindowState* window = windows_.get(windowOrder_[i])) countDrawn(*window);
     if (frame_.deltaSeconds > 0.0f)
     {
-        const float rate = 1.0f / frame_.deltaSeconds;
-        frameStats_.framesPerSecond += frameStats_.framesPerSecond > 0.0f
-                                               ? (rate - frameStats_.framesPerSecond) * 0.05f
-                                               : rate;
+        // The mean is of the time: of the rate, one very short frame would weigh for long.
+        float& rate = frameStats_.framesPerSecond;
+        const float before = rate > 0.0f ? 1.0f / rate : frame_.deltaSeconds;
+        rate = 1.0f / (before + (frame_.deltaSeconds - before) * 0.05f);
     }
     const PointerCursor shape = drawCursor_ ? PointerCursor::None : pointerCursor_;
     if (shape != appliedPointerCursor_)
