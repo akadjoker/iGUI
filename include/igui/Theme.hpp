@@ -126,6 +126,13 @@ struct Theme
     Color lineNumberActive;
     Color currentLineHighlight;
     Color scrollbarThumb;
+    // Immediate mode. Alpha 0 keeps the usual colour: each area's own track, the plain thumb.
+    Color scrollbarTrack = Color(0, 0, 0, 0);
+    Color scrollbarThumbHovered = Color(0, 0, 0, 0);
+    Color scrollbarThumbActive = Color(0, 0, 0, 0);
+    float scrollbarRounding = 0.0f;
+    // Inset of the thumb inside its track.
+    float scrollbarPadding = 0.0f;
     Color carouselArrowBg;
     Color carouselArrowFg;
     Color carouselDotActive;

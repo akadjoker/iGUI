@@ -2509,8 +2509,7 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
 
     if (hasScrollbar)
     {
-        drawList->addRectFilled(scrollbar, theme_.sliderBackground, clip);
-        drawList->addRectFilled(thumb, theme_.scrollbarThumb, clip);
+        paintScrollbar(*drawList, scrollbar, thumb, theme_.sliderBackground, clip, scrollbarId);
     }
 
     if (focused)
