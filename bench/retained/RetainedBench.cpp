@@ -34,6 +34,7 @@
 #include <igui/widgets/SideTabBar.hpp>
 #include <igui/widgets/TitleBar.hpp>
 #include <igui/widgets/StateMachineEditor.hpp>
+#include <igui/widgets/StudioWidgets.hpp>
 #include <igui/widgets/ThumbnailGrid.hpp>
 #include <igui/widgets/Timeline.hpp>
 #include <igui/widgets/ToolBar.hpp>
@@ -1075,6 +1076,9 @@ void heavyScenes()
                 }
             });
     heavyScene("tabs_500", [&](Harness& h) { TabLayout* w = h.root()->createChild<TabLayout>(); for (int i = 0; i < 500; ++i) w->addTab<Label>(text("Tab", i), "page"); });
+    heavyScene("steps_64x256", [&](Harness& h) { StepSequencer* w = h.root()->createChild<StepSequencer>(64, 256); for (int i = 0; i < 64 * 256; i += 3) w->setStep(i / 256, i % 256, 0.7f); });
+    heavyScene("equalizer_24", [&](Harness& h) { EqualizerCurve* w = h.root()->createChild<EqualizerCurve>(); for (int i = 0; i < 24; ++i) { EqBand b; b.frequency = 40.0f * static_cast<float>(i + 1); b.gain = 3.0f; w->addBand(b); } });
+    heavyScene("dock_200_tabs", [&](Harness& h) { DockPanel* w = h.root()->createChild<DockPanel>(); for (int i = 0; i < 200; ++i) w->addPanel<Label>(text("Panel", i), "x"); w->showPanel(text("Panel", 150)); });
     heavyScene("flow_5000", [&](Harness& h) { FlowLayout* w = h.root()->createChild<ScrollView>()->setContent<FlowLayout>(); for (int i = 0; i < 5000; ++i) w->createChild<Button>(text("B", i)); });
     heavyScene("richtext_5000",
             [&](Harness& h)

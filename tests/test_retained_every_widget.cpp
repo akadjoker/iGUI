@@ -42,6 +42,7 @@
 #include <igui/widgets/TitleBar.hpp>
 #include <igui/widgets/SpinSlider.hpp>
 #include <igui/widgets/StateMachineEditor.hpp>
+#include <igui/widgets/StudioWidgets.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
 #include <igui/widgets/ThumbnailGrid.hpp>
 #include <igui/widgets/Timeline.hpp>
@@ -141,6 +142,10 @@ const Entry kWidgets[] = {
     WF(SpectrumAnalyzer, Animated, ct::Vector<float> m = wave(64); w->setMagnitudes(m.data(), 64)),
     W(WaveformView, ct::Vector<float> s = wave(2000); w->setSamples(s.data(), 2000)),
     W(PianoRoll, for (int i = 0; i < 12; ++i) w->addNote(60 + i, static_cast<float>(i) * 0.5f, 0.5f)),
+    W(StepSequencer, w->setRowName(0, kNames[2]); w->setStep(0, 0, 1.0f); w->setStep(2, 5, 0.4f); w->setPlayStep(5)),
+    W(EqualizerCurve, w->addBand({ EqBand::Type::LowShelf, 120.0f, 6.0f, 0.7f, true }); w->addBand({ EqBand::Type::Peak, 2000.0f, -8.0f, 3.0f, true })),
+    W(Spectrogram, for (int i = 0; i < 20; ++i) { ct::Vector<float> s = wave(64); w->pushColumn(s.data(), 64); }),
+    W(BalanceWheel, w->setLabel(kNames[2]); w->setBalance(0.3f, 0.4f)),
     W(RadialGauge, w->setValue(80.0f)),
     W(PowerBar, w->setValue(80.0f)),
     WN("InfoTile", InfoTile, , "i", "21", "km"),

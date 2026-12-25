@@ -30,6 +30,7 @@
 #include "TitleBar.hpp"
 #include "SpinSlider.hpp"
 #include "StateMachineEditor.hpp"
+#include "StudioWidgets.hpp"
 #include "TextInputWidgets.hpp"
 #include "ThumbnailGrid.hpp"
 #include "Timeline.hpp"

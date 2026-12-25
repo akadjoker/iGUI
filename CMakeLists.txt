@@ -295,6 +295,7 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         src/widgets/ShortcutEdit.cpp
         src/widgets/SpinSlider.cpp
         src/widgets/StateMachineEditor.cpp
+        src/widgets/StudioWidgets.cpp
         src/widgets/SymbolOutline.cpp
         src/widgets/TextClip.cpp
         src/widgets/TextInputWidgets.cpp
@@ -777,6 +778,13 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_options(igui_plot_chart_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_plot_chart COMMAND igui_plot_chart_tests)
         set_tests_properties(igui_plot_chart PROPERTIES TIMEOUT 900)
+
+        # StepSequencer, EqualizerCurve, Spectrogram and BalanceWheel
+        add_executable(igui_studio_widgets_tests tests/test_studio_widgets.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_studio_widgets_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_studio_widgets_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_studio_widgets_tests PRIVATE igui_widgets)
+        add_test(NAME igui_studio_widgets COMMAND igui_studio_widgets_tests)
         if(TARGET igui AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_executable(igui_splitters_tests tests/test_splitters.cpp adapters/zen/SoftRaster.cpp)
             target_compile_features(igui_splitters_tests PRIVATE cxx_std_17)
