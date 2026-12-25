@@ -113,7 +113,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `Combo` (lista de strings) | `comboBox` | existe |
 | `BeginCombo`/`EndCombo` (conteúdo próprio: árvore, imagens, multi-seleção) | `beginCombo`/`endCombo` | existe: o popup leva o que o chamador submeter entre os dois (o cursor do layout fica dentro dele e `availableWidth()` passa a ser a largura do popup). A largura é a do cabeçalho e cresce com o conteúdo; a altura é a do conteúdo até `visibleItems` linhas (8 por omissão, como o `HeightRegular` do ImGui) |
 | `Combo` com filtro de pesquisa | `beginCombo` + `inputText` | existe: o filtro é conteúdo do popup, submetido pelo chamador (a galeria faz isso) |
-| `ImGuiComboFlags_*` (NoArrowButton, NoPreview, WidthFitPreview, HeightSmall/Regular/Largest) | `beginCombo(label, preview, width, visibleItems)` | parcial: o `visibleItems` faz de `Height*`; não há `NoArrowButton`, `NoPreview`, `WidthFitPreview` nem `PopupAlignLeft` |
+| `ImGuiComboFlags_*` (NoArrowButton, NoPreview, WidthFitPreview, HeightSmall/Regular/Largest) | `beginCombo(label, preview, width, visibleItems, flags)` e `comboBox(..., width, flags)`, com `ComboFlags` | existe: `NoArrowButton`, `NoPreview`, `WidthFitPreview` e `PopupAlignLeft`; o `visibleItems` faz de `Height*`. Com `NoPreview` a largura pedida é a do popup; o `PopupAlignLeft` só se nota num popup mais largo do que o cabeçalho |
 | Scroll dentro do popup de um combo (o ImGui mostra 8 linhas e rola) | `beginCombo(...)` | existe: o popup mostra `visibleItems` linhas (8 por omissão, o `HeightRegular`), a roda do rato e a barra à direita rolam a lista, e o que não cabe é cortado. Com um `beginChild` lá dentro quem rola é o child (com a barra dele), como no "Options" do menu de ficheiros do demo |
 | `SetItemDefaultFocus` (a lista abre no item escolhido) | `setItemDefaultFocus` | existe, para o popup de um combo: só vale na abertura, e rolar à mão desiste dele. Fora de um combo dá o teclado ao item quando a janela aparece |
 | `ListBox` (uma entrada) | `listBox` | existe |
@@ -129,7 +129,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `TreeNode` | `treeNode` | existe |
-| `TreeNodeEx` com flags (`Selected`, `DefaultOpen`, `OpenOnArrow`, `SpanAvailWidth`, `SpanFullWidth`, `Framed`, `Leaf`, `Bullet`, `NavLeftJumpsToParent`) | `TreeStyle` (bullet, selected, openOnArrow, spanAvailWidth) no `treeNode`/`collapsingHeader`, `TreeItemStyle` no `treeItem` | parcial: `bullet`, `selected`, `openOnArrow`, `spanAvailWidth` e a folha (`TreeItemStyle::leaf`) existem; não há `framed`, `spanFullWidth` nem `navLeftJumpsToParent`; o estado de aberto é da aplicação |
+| `TreeNodeEx` com flags (`Selected`, `DefaultOpen`, `OpenOnArrow`, `SpanAvailWidth`, `SpanFullWidth`, `Framed`, `Leaf`, `Bullet`, `NavLeftJumpsToParent`) | `TreeStyle` (bullet, selected, openOnArrow, spanAvailWidth, framed, spanFullWidth, navLeftJumpsToParent) no `treeNode`/`collapsingHeader`, `TreeItemStyle` no `treeItem` | existe: o `Leaf` é o `TreeItemStyle::leaf` e o estado de aberto é da aplicação. O `navLeftJumpsToParent` também faz a seta direita abrir; o pai é o `treeNode` acima com menos indentação (`collapsingHeader` e `treeItem` não contam) |
 | `TreePush`/`TreePop`, `Indent`/`Unindent` | `indent`/`unindent` | existe |
 | `CollapsingHeader` | `collapsingHeader` | existe |
 | `CollapsingHeader` com botão de fecho (`bool* p_open`) | `collapsingHeader(label, expanded, open)` | existe (o x fecha-o e o header deixa de ser desenhado) |
@@ -161,7 +161,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | --- | --- | --- |
 | `PlotLines` (overlay, escala, cores do tema) | `plotLines` | existe (decimado a uma coluna por pixel, desenhado como uma só fita, destaca a amostra sob o ponteiro, devolve o índice) |
 | `PlotHistogram` | `plotHistogram` | existe (barras a partir da linha do zero, que sobe para o topo com escalas negativas, desenhadas numa só chamada) |
-| As variantes do demo (dados animados, `PlotEx` interna) | — | parcial: os dados são sempre `const float *` + contagem (sem *getter* nem *stride*), e a escala automática é tudo-ou-nada |
+| As variantes do demo (dados animados, `PlotEx` interna) | `plotLines`/`plotHistogram` com `PlotGetter` + `user`, ou com `offset` e `stride` em bytes; `Context::PlotAutoScale` num dos limites da escala | existe: sem copiar os dados; `PlotAutoScale` é o `FLT_MAX` do ImGui e `scaleMax <= scaleMin` continua a ser automático dos dois lados. O `PlotEx` interno não existe |
 | — | `gradientEditor`, `curveEditor`, `timeline`, `sequencer` | (extras do iGUI, noutro domínio) |
 
 ## Cores
@@ -171,8 +171,8 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ColorEdit3`/`ColorEdit4` numa linha (campos, amostra que abre o seletor, HDR) | `colorEdit3`/`colorEdit4` (`ColorEditFlags`: `Float`, `Hdr`, `NoInputs`, `NoPicker`) | existe |
 | `ColorPicker4` aberto na janela | `colorEdit` | existe; sem rótulo visível enche o rect |
 | `ColorButton` | `colorButton` (com o rótulo ao lado, como o `colorEdit`) | existe |
-| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` (`Float`, `Hdr`, `NoInputs`, `NoPicker`) no `colorEdit3`/`4` | parcial: a barra de alfa está sempre no de 4 canais; não há `AlphaPreview`, entrada HSV/HEX, `NoLabel` (usa-se `##`) nem roda/triângulo de matiz |
-| `SetColorEditOptions` | — | **não existe** |
+| Flags de color edit (`AlphaBar`, `AlphaPreview`, `InputRGB/HSV/HEX`, `Sub`, `NoInputs`, `NoLabel`, `PickerHueWheel`/`Bar`/`Triangle`/`Square`) | `ColorEditFlags` no `colorEdit3`/`4` (`Float`, `Uint8`, `Hdr`, `NoInputs`, `NoPicker`, `NoLabel`, `AlphaPreview`, `AlphaPreviewHalf`, `DisplayRgb`/`Hsv`/`Hex`, `PickerHueBar`/`Wheel`); o `colorEdit` do picker aceita `NoLabel` e os do matiz | parcial: faltam `AlphaBar` como opção (a barra está sempre no de 4 canais), entrada `InputHSV` (os valores guardados são sempre RGB), vários modos de campos ao mesmo tempo, o menu de opções com o botão direito e a amostra `Sub`/de referência no picker. O hex é um só campo, aplicado com 6 ou 8 dígitos |
+| `SetColorEditOptions` | `setColorEditOptions(flags)` | existe: valores por omissão de campos, tipo, picker e `AlphaPreview`; o que a chamada disser vence dentro do mesmo grupo. Não há menu para o utilizador os mudar |
 | Palette widgets | — | **não existe** |
 
 ## Barras de progresso
