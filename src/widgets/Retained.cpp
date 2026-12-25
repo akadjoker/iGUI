@@ -2078,13 +2078,19 @@ void DrawList::addTriangle(Vec2 a, Vec2 b, Vec2 c, const Color& color, float thi
 
 void DrawList::addImage(TextureHandle texture, const Rect& rect, const Rect& uv, const Color& color)
 {
+    const Vec2 uvs[4] = { { uv.x, uv.y }, { uv.x + uv.w, uv.y }, { uv.x + uv.w, uv.y + uv.h }, { uv.x, uv.y + uv.h } };
+    addImage(texture, rect, uvs, color);
+}
+
+void DrawList::addImage(TextureHandle texture, const Rect& rect, const Vec2 (&uvs)[4], const Color& color)
+{
     if (!texture || rect.w <= 0.0f || rect.h <= 0.0f) return;
 
     uint32_t offset = static_cast<uint32_t>(indices_.size());
-    uint32_t v0 = addVertex(rect.x, rect.y, uv.x, uv.y, color);
-    uint32_t v1 = addVertex(rect.x + rect.w, rect.y, uv.x + uv.w, uv.y, color);
-    uint32_t v2 = addVertex(rect.x + rect.w, rect.y + rect.h, uv.x + uv.w, uv.y + uv.h, color);
-    uint32_t v3 = addVertex(rect.x, rect.y + rect.h, uv.x, uv.y + uv.h, color);
+    uint32_t v0 = addVertex(rect.x, rect.y, uvs[0].x, uvs[0].y, color);
+    uint32_t v1 = addVertex(rect.x + rect.w, rect.y, uvs[1].x, uvs[1].y, color);
+    uint32_t v2 = addVertex(rect.x + rect.w, rect.y + rect.h, uvs[2].x, uvs[2].y, color);
+    uint32_t v3 = addVertex(rect.x, rect.y + rect.h, uvs[3].x, uvs[3].y, color);
 
     uint32_t* ix = appendIndices(6);
     ix[0] = v0;

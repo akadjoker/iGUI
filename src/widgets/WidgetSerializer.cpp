@@ -1989,6 +1989,9 @@ struct WidgetFields
         io.value("checkerboard", &VideoCanvas::checker_);
         io.value("grid", &VideoCanvas::grid_);
         io.value("safeAreas", &VideoCanvas::safe_);
+        io.value("quarterTurns", &VideoCanvas::turns_, 0, 3);
+        io.value("flipX", &VideoCanvas::flipX_);
+        io.value("flipY", &VideoCanvas::flipY_);
     }
     template<typename Io>
     static void fields(Io& io, Viewport3D*)

@@ -838,6 +838,9 @@ public:
     void addTriangle(Vec2 a, Vec2 b, Vec2 c, const Color& color, float thickness = 1.0f);
     void addImage(TextureHandle texture, const Rect& rect, const Rect& uv,
             const Color& color = Color(255, 255, 255, 255));
+    /// The same with a texture coordinate for each corner (top-left, top-right, bottom-right, bottom-left): a picture turned or mirrored.
+    void addImage(TextureHandle texture, const Rect& rect, const Vec2 (&uvs)[4],
+            const Color& color = Color(255, 255, 255, 255));
     void addText(const Font& font, Vec2 pos, const Color& color, const char* text,
             float scale = 1.0f);
 
