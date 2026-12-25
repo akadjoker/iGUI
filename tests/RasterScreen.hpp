@@ -44,6 +44,9 @@ public:
     {
         if (dynamic_)
         {
+            // the widgets go while their textures can still be destroyed (another screen may have taken the callback)
+            h.app.setTextureDestroy([this](TextureHandle t) { raster_.destroyTexture(t); });
+            h.app.releaseSurface();
             // the page is the rasteriser's texture: let go of it (and of the callbacks that point at this object) first
             h.app.removeDynamicAtlas(h.atlas());
             h.app.setTextureUpload(ct::Function<TextureHandle(const unsigned char*, int, int)>());
