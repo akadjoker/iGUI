@@ -1031,6 +1031,24 @@ static constexpr float kTabStart = 4.f;   // before the first tab
 static constexpr float kTabListW = 22.f;  // the button with the list of the tabs
 static constexpr float kTabPad = 10.f;
 
+// With icons in it the bar stops only where a tab starts, so none is cut at the left:
+// the first such place from `at` on, or the last one up to it.
+static float snapTabScroll(const DockNode* leaf, float at, bool forward)
+{
+    bool icons = false;
+    for (const auto& tab: leaf->tabs) icons = icons || tab.icon != IconId::None;
+    if (!icons) return at;
+    float start = 0.f, before = 0.f;
+    for (const auto& tab: leaf->tabs)
+    {
+        // (the scroll is kept in whole pixels, below the real start)
+        if (floorf(start) >= floorf(at)) return forward || floorf(start) == floorf(at) ? start : before;
+        before = start;
+        start += tab.cachedWidth + kTabGap;
+    }
+    return before;
+}
+
 // The width of each tab, whether they fit, and how far the bar is scrolled.
 void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
 {
@@ -1068,7 +1086,16 @@ void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
     }
     leaf->shownTab = current;
     leaf->tabRoom = room;
-    leaf->tabScroll = leaf->tabOverflow ? floorf(Math::clamp(leaf->tabScroll, 0.f, Math::max2(0.f, total - room) + 0.99f)) : 0.f; // (whole pixels)
+    leaf->tabScroll = leaf->tabOverflow ? floorf(snapTabScroll(leaf, Math::clamp(leaf->tabScroll, 0.f, Math::max2(0.f, total - room) + 0.99f), true)) : 0.f; // (whole pixels)
+
+    float left = kTabStart - leaf->tabScroll;
+    for (auto& tab: leaf->tabs)
+    {
+        // A named tab may lose the end of its name, never its icon.
+        const float whole = tab.compact ? tab.cachedWidth : kTabPad + kTabIcon;
+        tab.shown = !leaf->tabOverflow || tab.icon == IconId::None || (left >= 0.f && left + whole <= room + 1.f); // (the scroll lost a fraction)
+        left += tab.cachedWidth + kTabGap;
+    }
 }
 
 void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
@@ -1087,7 +1114,7 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
     {
         auto& tab = leaf->tabs[i];
         const float tw = tab.cachedWidth;
-        if (leaf->tabOverflow && (tx >= tabsR.x + tabsR.w || tx + tw <= tabsR.x))
+        if (!tab.shown || (leaf->tabOverflow && (tx >= tabsR.x + tabsR.w || tx + tw <= tabsR.x)))
         {
             tx += tw + kTabGap;
             continue;
@@ -1304,6 +1331,7 @@ void DockPanel::onMouseScroll(MouseEvent& e)
     if (by == 0.f) return;
     e.consumed = true;
     leaf->tabScroll = Math::max2(0.f, leaf->tabScroll - by * 60.f); // (paint keeps it inside)
+    if (by > 0.f) leaf->tabScroll = snapTabScroll(leaf, leaf->tabScroll, false);
     markDirty();
 }
 
@@ -1318,7 +1346,7 @@ int DockPanel::hitTab(DockNode* leaf, float ox, float oy, float sx, float sy) co
     {
         float tw = leaf->tabs[i].cachedWidth;
         if (tw <= 0) tw = 60.f;
-        if (sx >= tx && sx < tx + tw) return i;
+        if (sx >= tx && sx < tx + tw) return leaf->tabs[i].shown ? i : -1;
         tx += tw + 2.f;
     }
     return -1;

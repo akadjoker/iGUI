@@ -127,7 +127,8 @@ void Label::paintLines(PaintContext& ctx, const Rect& area)
             }
             length = end;
         }
-        ctx.printElided({ area.x, area.y, area.w, area.h }, text_.substr(at, length), y, ctx.font.GetAscender());
+        ctx.printElided({ area.x, area.y, area.w, area.h }, text_.substr(at, length), y,
+                ctx.font.GetAscender(), elideMode_);
         at += length;
         while (at < text_.size() && text_[at] == ' ') ++at;
     }
@@ -163,7 +164,7 @@ void Label::paint(PaintContext& ctx)
     const bool cut = elide_ && abs.w > 0 && !text_.empty() && textW > room;
     if (cut)
     {
-        cutText = ctx.fitText(text_, room);
+        cutText = ctx.fitText(text_, room, textW, elideMode_);
         textW = ctx.font.GetTextWidth(cutText.c_str());
     }
     const String& shown = cut ? cutText : text_;

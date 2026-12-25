@@ -2,6 +2,7 @@
 #include "RetainedHarness.hpp"
 
 #include <igui/Syntax.hpp>
+#include <igui/widgets/BasicWidgets.hpp>
 #include <igui/widgets/DataWidgets.hpp>
 #include <igui/widgets/LayoutWidgets.hpp>
 
@@ -418,6 +419,128 @@ void testSelectNode()
     check(f.grid->selectedNode() == nullptr && f.grid->selectedNodes().empty(), "nullptr clears the selection");
 }
 
+const char* const kPaths[3] = { "/camera/front/image_raw", "/camera/front_left/image_raw", "/camera/front/camera_info" };
+
+// the pixels of row a and row b of a shot that differ, over their first `width` columns
+int rowsDiffering(const Shot& s, int left, int width, int ya, int yb, int high)
+{
+    int n = 0;
+    for (int y = 0; y < high; ++y)
+        for (int x = left; x < left + width; ++x)
+            if (pixel(s, x, ya + y) != pixel(s, x, yb + y)) ++n;
+    return n;
+}
+
+// about 110 pixels of room for the text: the least that tells the two cameras apart, cut at the start
+const float kGridW = 128.0f;
+const float kLabelW = 120.0f;
+
+void testColumnElide()
+{
+    printf("a narrow column cuts its texts where it is told to\n");
+    Screen screen(kGridW, 160.0f);
+    TreeGrid* grid = screen.h.root()->createChild<TreeGrid>();
+    grid->setZebraStripes(false);
+    grid->addColumn("Topic", 60.0f);
+    grid->setStretchLastColumn(true);
+    for (const char* path : kPaths) grid->addRoot({ path });
+    grid->rebuild();
+    grid->setRect({ 0.0f, 0.0f, kGridW, 160.0f });
+    screen.h.frames(2);
+    const int top = static_cast<int>(kHeaderH) + 3, high = static_cast<int>(kRowH) - 6, step = static_cast<int>(kRowH);
+    auto different = [&](const Shot& s, int a, int b) { return rowsDiffering(s, 2, int(kGridW) - 10, top + a * step, top + b * step, high) > 0; };
+
+    check(grid->columnElide(0) == ElideMode::End, "the end is the default");
+    const Shot end = screen.take();
+    check(!different(end, 0, 1) && !different(end, 0, 2), "cut at the end the three look the same");
+
+    grid->setColumnElide(0, ElideMode::Start);
+    screen.h.frames(1);
+    const Shot start = screen.take();
+    check(different(start, 0, 1) && different(start, 0, 2) && different(start, 1, 2), "cut at the start the three are different");
+
+    grid->setColumnElide(0, ElideMode::Middle);
+    screen.h.frames(1);
+    const Shot middle = screen.take();
+    check(different(middle, 0, 2) && different(middle, 1, 2), "cut in the middle the ends are seen");
+    check(differing(start, middle, 0, 0, int(kGridW), 160) > 0 && differing(end, middle, 0, 0, int(kGridW), 160) > 0, "a memo of one mode is not used in another");
+
+    grid->setColumnElide(0, ElideMode::End);
+    screen.h.frames(1);
+    check(differing(end, screen.take(), 0, 0, int(kGridW), 160) == 0, "back to the end it draws what it drew");
+    grid->setColumnElide(-1, ElideMode::Start);
+    grid->setColumnElide(9, ElideMode::Start);
+    check(grid->columnElide(0) == ElideMode::End && grid->columnElide(9) == ElideMode::End, "a column that does not exist is ignored");
+
+    const Color mark = Theme::instance().app.gridFilterMatch;
+    auto marked = [&]()
+    {
+        screen.h.frames(2);
+        const Shot s = screen.take();
+        return countColor(s, 2, top, int(kGridW) - 2, top + high, over(mark, Theme::instance().panelColor), 3);
+    };
+    grid->setFilter("camera/");
+    const int atEnd = marked();
+    grid->setColumnElide(0, ElideMode::Start);
+    check(atEnd > 0 && marked() == 0, "a match that was cut away is not marked");
+}
+
+void testLabelElideMode()
+{
+    printf("an eliding label cuts its text where it is told to\n");
+    Screen screen(kLabelW, 90.0f);
+    Label* labels[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        labels[i] = screen.h.root()->createChild<Label>(kPaths[i]);
+        labels[i]->setElide(true);
+    }
+    auto shot = [&](ElideMode mode)
+    {
+        for (int i = 0; i < 3; ++i) labels[i]->setElideMode(mode);
+        screen.h.frames(1);
+        for (int i = 0; i < 3; ++i) labels[i]->setRect({ 0.0f, 30.0f * i, kLabelW, 30.0f });
+        screen.h.frames(1);
+        return screen.take();
+    };
+    auto different = [](const Shot& s, int a, int b) { return rowsDiffering(s, 0, int(kLabelW), a * 30, b * 30, 30) > 0; };
+    const Shot end = shot(ElideMode::End);
+    check(!different(end, 0, 1) && !different(end, 0, 2), "cut at the end the three look the same");
+    const Shot start = shot(ElideMode::Start);
+    check(different(start, 0, 1) && different(start, 0, 2) && different(start, 1, 2), "cut at the start the three are different");
+    const Shot middle = shot(ElideMode::Middle);
+    check(different(middle, 0, 2) && different(middle, 1, 2), "cut in the middle the ends are seen");
+    check(differing(end, shot(ElideMode::End), 0, 0, int(kLabelW), 90) == 0, "back to the end it draws what it drew");
+}
+
+void testFitStart()
+{
+    printf("the start and the middle are cut at whole characters, within the room\n");
+    Harness h;
+    ig::retained::DrawList list;
+    ig::retained::PaintContext ctx(list);
+    ctx.buFont = h.font();
+    const String text = "/ação/câmara/é/imagem_ção";
+    for (float room = 0.0f; room < 260.0f; room += 3.0f)
+    {
+        for (ElideMode mode : { ElideMode::Middle, ElideMode::Start })
+        {
+            const String cut = ctx.fitText(text, room, -1.0f, mode);
+            const bool fits = ctx.font.GetTextWidth(cut.c_str()) <= room || cut == String("...");
+            bool whole = true;
+            for (size_t i = 0; i < cut.size(); ++i)
+            {
+                // a continuation byte follows a lead byte or another continuation (two bytes at most here)
+                const bool inside = (static_cast<unsigned char>(cut[i]) & 0xC0) == 0x80;
+                const bool lead = i > 0 && (static_cast<unsigned char>(cut[i - 1]) & 0xE0) == 0xC0;
+                if (inside != lead) whole = false;
+            }
+            if (!fits || !whole) check(false, "a cut text fits and has no broken character");
+        }
+    }
+    check(ctx.fitTextStart(text, 1000.0f) == text, "a text that fits is not cut");
+}
+
 } // namespace
 
 int main()
@@ -430,6 +553,9 @@ int main()
     testFilter();
     testContextTooltipDrag();
     testSelectNode();
+    testColumnElide();
+    testLabelElideMode();
+    testFitStart();
     if (failures()) printf("%d failure(s)\n", failures());
     else
         printf("all passed\n");

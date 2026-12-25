@@ -11,6 +11,7 @@
 #include <ct/deque.hpp>
 #include <ct/function.hpp>
 #include <ct/hashmap.hpp>
+#include <ct/hashset.hpp>
 #include <ct/slotmap.hpp>
 #include <ct/vector.hpp>
 
@@ -26,6 +27,23 @@
 
 namespace ig
 {
+
+// When a setNextWindow*() request applies.
+enum class Condition : uint8_t
+{
+    Always,
+    Once,         // the first such request a window gets
+    FirstUseEver, // only a window with no saved state and no earlier request
+    Appearing     // each time the window shows up after being away
+};
+
+// Who gets a routed shortcut() when several ask for the same chord.
+enum class ShortcutRoute : uint8_t
+{
+    Focused, // the focused window or child; the innermost one wins
+    Global,  // from anywhere, unless a focused caller wants it
+    Always   // no routing and no key owner
+};
 
 struct WindowState
 {
@@ -90,6 +108,10 @@ struct WindowState
     // Submetida agora pela primeira vez, ou depois de ter estado fora (ver
     // isWindowAppearing).
     bool appeared = false;
+    bool collapsible = false;
+    // For Condition::Once and FirstUseEver.
+    bool conditionUsed = false;
+    bool loadedFromState = false;
     DrawList drawList;
     DrawList overlayDrawList;
 
@@ -634,6 +656,8 @@ struct ContextConfig
     bool clickEffect = false;
     float clickEffectSeconds = 0.5f;
     bool debugLog = false;
+    /// @brief tooltip() and beginTooltip() also answer for a disabled item.
+    bool disabledTooltips = false;
     /// @brief The file window geometry is kept in; empty keeps none.
     String windowStatePath;
 };
@@ -710,7 +734,20 @@ public:
         bool focusOnAppearing = true;
         // No bars with scroll / scrollX: the wheel still scrolls.
         bool hideScrollbar = false;
+        // An arrow in the title bar and a double click on it collapse the window
+        // to the title bar. Same state as minimized.
+        bool collapsible = false;
     };
+
+    /// @brief Collapses or expands the window of the next beginWindow(). A window
+    ///        without a title bar ignores it.
+    void setNextWindowCollapsed(bool collapsed, Condition condition = Condition::Always);
+    /// @brief True when the last beginWindow() returned false because the window
+    ///        is collapsed (minimized).
+    bool isWindowCollapsed() const
+    {
+        return lastBegunCollapsed_;
+    }
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
     bool beginWindow(StringView title, const Rect& initialBounds, const WindowOptions& options,
@@ -818,6 +855,15 @@ public:
     void popId();
 
     void setTheme(const Theme& theme);
+    /// @brief Scales text, on top of the theme's and pushFont()'s size: measuring,
+    ///        drawing and the heights of title bars, menus and framed widgets
+    ///        follow it. Padding, spacing, widths and rects given by the caller do
+    ///        not. Values outside 0.1 to 10 are ignored. Set it between frames.
+    void setFontScale(float scale);
+    float fontScale() const
+    {
+        return fontScale_;
+    }
     // ── Style vars ───────────────────────────────────────────────────────────
     // Muda um campo do tema dentro de um bloco, sem tocar no tema global. O campo é
     // um ponteiro para membro, por isso vale para qualquer um deles (cor ou medida)
@@ -894,6 +940,11 @@ public:
     bool capturesPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    /// @brief Overrides wantsKeyboard() for the next frame only, from its
+    ///        beginFrame() on. The last call wins.
+    void setNextFrameWantCaptureKeyboard(bool want);
+    /// @brief The same for wantsPointer() and capturesPointer().
+    void setNextFrameWantCaptureMouse(bool want);
     bool isAnyItemHovered() const { return hotWidget_ != InvalidWidgetId; }
     bool isAnyItemActive() const { return activeWidget_ != InvalidWidgetId; }
     bool isAnyItemFocused() const { return focusedWidget_ != InvalidWidgetId; }
@@ -954,6 +1005,12 @@ public:
     bool button(StringView label, const Rect& bounds);
     // Compact text action for inspectors and toolbars.
     bool smallButton(StringView label, const Rect& bounds);
+    /// @brief Underlined text in Theme::linkColor that takes the hand cursor, the keyboard focus
+    ///        and a click like a button. True when clicked.
+    bool textLink(StringView label, const Rect& bounds);
+    /// @brief textLink() that hands @p url (the visible label when empty) to the handler of
+    ///        setOpenUrlHandler(). The library opens nothing itself.
+    bool textLinkOpenUrl(StringView label, StringView url, const Rect& bounds);
     // A square button with an arrow in it (the ArrowButton of ImGui). The label is
     // an id: use "##left" when there is no text to show.
     bool arrowButton(StringView label, ArrowDirection direction, const Rect& bounds);
@@ -1292,7 +1349,11 @@ public:
             AllowOutOfRange = 1u << 3,
             /// A dragged value is rounded to what the format shows (ImGui does it
             /// by default; here it is asked for). Typed values are kept as typed.
-            RoundToFormat = 1u << 4
+            RoundToFormat = 1u << 4,
+            /// Modifiers change the speed, as ImGui does without NoSpeedTweaks. A
+            /// dragged box: Alt 1/100, Shift 10x (held, or Shift at the press); arrow
+            /// keys on a box or a slider: Control 1/10, Shift 10x.
+            SpeedTweaks = 1u << 5
         };
     };
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
@@ -1494,8 +1555,12 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
-    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar and PickerHueWheel.
-    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u);
+    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar, PickerHueWheel,
+    // OptionsMenu, NoAlphaBar and, given in the call, DisplayRgb/Hsv/Hex: one row of
+    // fields for each, below the picker. With a reference it draws the current colour
+    // beside the original one, and a click on the original restores it.
+    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u,
+            const Color* reference = nullptr);
     // A colour swatch with the label next to it, for a widget that opens the
     // picker (colorEdit) somewhere else. Returns true when the swatch is clicked.
     bool colorButton(StringView label, const Color& value, const Rect& bounds);
@@ -1517,6 +1582,9 @@ public:
     // Draw an already-owned backend texture. TextureId remains backend-neutral.
     void image(TextureId texture, const Rect& bounds, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    /// @brief The same over a background of the caller's colour (the ImageWithBg of ImGui).
+    void image(TextureId texture, const Rect& bounds, const Vec2& uvMin, const Vec2& uvMax,
+            const Color& tint, const Color& background);
     // The label is an identifier only; the texture is the button's visual.
     bool imageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
@@ -1584,7 +1652,9 @@ public:
             AllowWhenBlockedByPopup = 1u << 3,
             /// Basta o rect: ignora o clip (um item a sair de um child conta como
             /// "debaixo do ponteiro" mesmo na parte que o child corta).
-            RectOnly = 1u << 4
+            RectOnly = 1u << 4,
+            /// A disabled item answers too; Delay and Stationary count for it.
+            AllowWhenDisabled = 1u << 5
         };
     };
     bool isItemHovered() const
@@ -1601,6 +1671,9 @@ public:
         const bool wantsActive = (flags & ItemHoverFlags::AllowWhenBlockedByActiveItem) != 0u;
         const bool wantsPopup = (flags & ItemHoverFlags::AllowWhenBlockedByPopup) != 0u;
         const bool wantsRectOnly = (flags & ItemHoverFlags::RectOnly) != 0u;
+        if (item_.hoveredDisabled && (flags & ItemHoverFlags::AllowWhenDisabled) != 0u)
+            return (!wantsDelay || disabledHover_.seconds >= hoverDelay_) &&
+                   (!wantsStationary || disabledHover_.still >= hoverDelay_);
         if (wantsDelay && !item_.hoveredDelayed) return false;
         if (wantsStationary && !item_.hoveredStationary) return false;
         if (!item_.hovered)
@@ -1800,17 +1873,41 @@ public:
     ///        only the clashing ids, clear and copy. The list follows its end while
     ///        it is scrolled there. Opening it records nothing by itself.
     void debugLogWindow(bool* open = nullptr);
+    /// @brief A window with the ids behind the hovered item: the window, every pushId()
+    ///        and the item, with the names at hand. It keeps the last item while the
+    ///        pointer is over the window itself. Closed, it costs nothing.
+    void idStackWindow(bool* open = nullptr);
+    /// @brief The path idStackWindow() shows, "window/node/item"; a level whose name was
+    ///        not at hand is its id in hexadecimal. Empty before an item was hovered.
+    String idStackPath() const;
+    /// @brief How to use the interface, as bullet items in the current window.
+    void userGuide();
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
     bool isKeyPressed(KeyCode key) const;
     // These two need the application to push Event::keyUp() as well.
     bool isKeyDown(KeyCode key) const;
+    /// @brief How many times a held key counts in this frame, at a rate of its own and not
+    ///        the system's: 1 when it goes down, then once every interval seconds after
+    ///        delay. More than 1 in a long frame. An interval of 0 or less counts once
+    ///        more, at the delay.
+    int keyPressedAmount(KeyCode key, float delay, float interval) const;
     bool isKeyReleased(KeyCode key) const;
     bool shortcut(KeyCode key, bool control = true, bool shift = false) const;
     /// @brief The same, with all four modifiers matched exactly (the form above
     ///        does not look at Alt and Super).
     bool shortcut(KeyCode key, bool control, bool shift, bool alt, bool super = false) const;
+    /// @brief A shortcut with a route, all four modifiers matched exactly. Call it
+    ///        every frame: who else wants the chord is learnt from the calls, so a
+    ///        stronger caller submitted later is known from the second frame on.
+    ///        The forms above take no part in the routing.
+    bool shortcut(KeyCode key, ShortcutRoute route, bool control = true, bool shift = false,
+            bool alt = false, bool super = false);
+    /// @brief While the last item is hovered or active it owns @p key: shortcut(),
+    ///        keyboard navigation and other widgets do not see it. isKeyPressed()
+    ///        still does.
+    void setItemKeyOwner(KeyCode key);
     // True for every frame the given button is held down, from the press
     // through the frame it's released (inclusive) - not just the one frame
     // it went down. For a caller that needs to tell "the user is actively
@@ -1943,6 +2040,11 @@ public:
 
     bool button(StringView label);
     bool smallButton(StringView label);
+    /// @brief textLink() at the layout cursor, as wide as its text.
+    bool textLink(StringView label);
+    bool textLinkOpenUrl(StringView label, StringView url = StringView());
+    /// @brief Who opens the links of textLinkOpenUrl(); an empty function removes it.
+    void setOpenUrlHandler(ct::Function<void(StringView)> handler);
     bool arrowButton(StringView label, ArrowDirection direction, float size = 0.0f);
     bool checkbox(StringView label, bool& value);
     bool checkboxFlags(StringView label, unsigned& flags, unsigned flagValue);
@@ -1982,6 +2084,34 @@ public:
             float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f, unsigned flags = ComboFlags::None);
+    /// @brief A combo of the ready-made themes (ThemePreset). Choosing one replaces the
+    ///        colours and keeps the font and every size. Empty preview for a theme that
+    ///        matches none. True when the theme changed.
+    bool styleSelector(StringView label, float width = 0.0f);
+    /// @brief A combo of the faces of the text provider (the first 32), by number and
+    ///        baked size. Choosing one makes it the base font, under any pushFont().
+    ///        Draws nothing and returns false when the provider lists no faces.
+    bool fontSelector(StringView label, float width = 0.0f);
+    // ── Text log ─────────────────────────────────────────────────────────────
+    /// @brief Appends to `out` the text of everything submitted until logFinish(), in
+    ///        submission order: a new line when it goes down, a space otherwise, four
+    ///        spaces for each indent() made since here. Items scrolled out of view are
+    ///        included. Not captured: widget states and shapes (ticks, slider fills,
+    ///        arrows, separators), what a closed node, a collapsed window or a virtual
+    ///        list does not submit, custom DrawList text, text a widget shortens to fit
+    ///        (it is logged shortened) and anything drawn by endFrame(). Nodes are not
+    ///        opened for the log. `out` must live until logFinish(). Ignored while a
+    ///        log is already open; endFrame() closes it.
+    void logToString(ct::String& out);
+    /// @brief The same, and logFinish() puts the text in the clipboard.
+    void logToClipboard();
+    /// @brief Adds text to the open log as it is.
+    void logText(StringView text);
+    void logFinish();
+    bool isLogging() const
+    {
+        return logOut_ != nullptr;
+    }
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
     bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,
@@ -2081,7 +2211,7 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f,
-            unsigned flags = 0u);
+            unsigned flags = 0u, const Color* reference = nullptr);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
     struct ColorEditFlags
     {
@@ -2111,7 +2241,20 @@ public:
             Uint8 = 1u << 10,
             /// The picker's hue: a bar beside the square (default) or a wheel around a triangle.
             PickerHueBar = 1u << 11,
-            PickerHueWheel = 1u << 12
+            PickerHueWheel = 1u << 12,
+            /// A right click opens a menu: what the fields show and copying the colour; on
+            /// the picker, the hue bar or wheel. The choice goes to setColorEditOptions
+            /// and groups the call fixes are not offered.
+            OptionsMenu = 1u << 13,
+            /// The float channels given to colorEdit3/4 are hue, saturation and value.
+            /// The Color overloads ignore it.
+            InputHsv = 1u << 14,
+            /// The picker shows no opacity bar.
+            NoAlphaBar = 1u << 15,
+            /// No swatch beside the fields, so no way into the picker.
+            NoSmallPreview = 1u << 16,
+            /// The picker ignores the reference colour it is given.
+            NoSidePreview = 1u << 17
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
@@ -2127,6 +2270,8 @@ public:
             unsigned flags = ColorEditFlags::None);
     void image(TextureId texture, float width, float height, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    void image(TextureId texture, float width, float height, const Vec2& uvMin,
+            const Vec2& uvMax, const Color& tint, const Color& background);
     bool imageButton(StringView label, TextureId texture, float width, float height,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
@@ -2506,6 +2651,8 @@ private:
         bool hoveredStationary;
         bool hoveredBlockedByActive;
         bool hoveredBlockedByPopup;
+        // Over a disabled item, which counts as hovered for nothing else.
+        bool hoveredDisabled = false;
 
         ItemStatus()
                 : id(InvalidWidgetId),
@@ -3429,6 +3576,13 @@ private:
     FontPush fonts_[kFontStackSize];
     int fontDepth_;
     void clearStyleStacks();
+    ct::String* logOut_ = nullptr;
+    ct::String logClipboard_;
+    float logLineY_ = 0.0f;
+    int logDepth_ = 0;
+    bool logLineOpen_ = false;
+    bool logWrote_ = false;
+    void logRendered(StringView text, const Vec2& position, float logicalSize);
     bool activeWidgetEdited_;
     WidgetId hotWidget_;
     // Tempo acumulado desde o primeiro frame, para o que anima sozinho (a barra
@@ -3444,6 +3598,22 @@ private:
     DebugState* debug_ = nullptr;
     bool debugClashesOnly_ = false;
     void debugNote(DebugEvent kind, WidgetId id);
+    struct IdTool;
+    IdTool* idTool_ = nullptr;
+    void idToolName(StringView name);
+    void idToolCapture(WidgetId id);
+    struct HoverClock
+    {
+        WidgetId id = 0u;
+        uint64_t frame = 0u;
+        float seconds = 0.0f;
+        float still = 0.0f;
+        Vec2 position;
+    };
+    HoverClock disabledHover_;
+    bool disabledTooltips_ = false;
+    void hoverDisabled(const Rect& rect, const Rect& clip, WidgetId id);
+    bool tooltipWanted() const;
     bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus,
             PointerButton button, bool forceOpen = false);
     bool pressedPastMenu(const Rect& visible, uint32_t button) const;
@@ -3593,6 +3763,7 @@ private:
         // over which list, and the selection it adds to.
         bool box = false;
         bool boxPending = false;
+        uint64_t boxFrame = 0u;
         bool boxAdds = false;
         WidgetId boxOwner = InvalidWidgetId;
         Vec2 boxStart;
@@ -3847,6 +4018,12 @@ private:
     // O valor no início do arrasto na escala da pista (0..1): é o que faz um drag
     // logarítmico andar depressa em cima e devagar em baixo.
     double dragStartNorm_;
+    // SpeedTweaks: the factor in use and the pointer of the previous frame, to start
+    // again from there when the factor changes.
+    double dragTweak_ = 1.0;
+    double dragLastX_ = 0.0;
+    // Factor of an arrow key step under SpeedTweaks.
+    double keyStepTweak(KeyCode left, KeyCode right) const;
     float tooltipDelay_;
     // Duplo clique: o instante e o sítio da última carregada de cada botão, e o
     // botão cujo clique deste frame foi um duplo (ver isPointerDoubleClicked).
@@ -3893,8 +4070,43 @@ private:
     // todas as janelas e antes das message boxes (ver beginPopupModal).
     DrawList modalPopupDrawList_;
     DrawList dialogScrimDrawList_;
+    ct::Function<void(StringView)> openUrl_;
+    float fontScale_ = 1.0f;
+    float scaledFontSize() const
+    {
+        return theme_.fontSize * fontScale_;
+    }
+    // A height of the theme, grown by what the text grew.
+    float scaledHeight(float height) const
+    {
+        return fontScale_ > 1.0f ? height + theme_.fontSize * (fontScale_ - 1.0f) : height;
+    }
+    float scaledWidgetHeight() const
+    {
+        return scaledHeight(theme_.widgetHeight);
+    }
+    float scaledTitleBarHeight() const
+    {
+        return scaledHeight(theme_.titleBarHeight);
+    }
+    float scaledMenuItemHeight() const
+    {
+        return scaledHeight(theme_.menuItemHeight);
+    }
+    float scaledMenuBarHeight() const
+    {
+        return scaledHeight(theme_.menuBarHeight);
+    }
+    int8_t nextCollapsed_ = -1; // -1: nothing asked
+    Condition nextCollapsedCondition_ = Condition::Always;
+    bool lastBegunCollapsed_ = false;
     bool wantsKeyboard_;
     bool wantsTextInput_;
+    // Capture overrides, -1 for none: asked for the next frame, and in force.
+    int8_t nextCaptureKeyboard_ = -1;
+    int8_t nextCaptureMouse_ = -1;
+    int8_t captureKeyboard_ = -1;
+    int8_t captureMouse_ = -1;
     Rect textInputRect_;
     bool backspacePressed_;
     bool enterPressed_;
@@ -3929,11 +4141,30 @@ private:
     // then must not also push the entry the callback just superseded.
     bool historyTouched_ = false;
     bool keyPressed_[KeyCodeLimit];
+    // setItemKeyOwner(): in force, and what this frame's calls leave for the next.
+    WidgetId keyOwner_[KeyCodeLimit] = {};
+    WidgetId keyOwnerNext_[KeyCodeLimit] = {};
+    struct ShortcutClaim
+    {
+        uint32_t chord;
+        int score;
+        WidgetId location;
+        WindowHandle window;
+        bool needsFocus; // stale once that window loses the focus
+    };
+    ct::Vector<ShortcutClaim> claims_;
+    ct::Vector<ShortcutClaim> previousClaims_;
+    // The children under the last left press, outermost first.
+    ct::Vector<WidgetId> focusPath_;
+    bool shortcutPressed(KeyCode key, bool control, bool shift) const;
+    bool claimShortcut(uint32_t chord, ShortcutRoute route);
     bool keyControl_[KeyCodeLimit];
     bool keyShift_[KeyCodeLimit];
     bool keyAlt_[KeyCodeLimit] = {};
     bool keySuper_[KeyCodeLimit] = {};
     bool keyDown_[KeyCodeLimit] = {};
+    uint64_t keyDownFrame_[KeyCodeLimit] = {};
+    double keyDownAt_[KeyCodeLimit] = {};
     bool keyReleased_[KeyCodeLimit] = {};
     // Where a press began, per button (see capturesPointer).
     bool pressCaptured_[3] = {};
@@ -4218,7 +4449,10 @@ private:
             unsigned flags = 0u, String::size_type* anchor = nullptr);
     // Offset of the caret position nearest to x (from the start of the line).
     bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags,
-            bool bytes);
+            bool bytes, bool hsvStored = false);
+    bool colorRgbFields(float* channels, int count, bool real, bool hdr, float cell);
+    void colorOptionsMenu(WidgetId id, const Rect& target, unsigned callFlags, unsigned flags,
+            const float* channels, int count, float strength, bool picker);
     bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
     String::size_type textOffsetAt(const String& value, String::size_type begin,
             String::size_type end, float x, bool password) const;
@@ -4365,6 +4599,83 @@ private:
             float fontSize) const;
     void updateCodeCompletion(CodeEditorState& state, const CodeEditorOptions& options);
     void acceptCodeCompletion(CodeEditorState& state);
+};
+
+/// @brief A selection kept by id, for the lists of beginMultiSelect(id, count): ImGui's
+///        SelectionBasicStorage. `idAt(index)` gives the id of the item at an index of the
+///        list as submitted; the calls without it use the index as the id.
+class SelectionStorage
+{
+public:
+    bool contains(uint64_t id) const
+    {
+        return ids_.contains(id);
+    }
+    size_t size() const
+    {
+        return static_cast<size_t>(ids_.size());
+    }
+    bool empty() const
+    {
+        return ids_.empty();
+    }
+    void set(uint64_t id, bool selected)
+    {
+        if (selected) ids_.insert(id);
+        else
+            ids_.erase(id);
+    }
+    void clear()
+    {
+        ids_.clear();
+    }
+
+    /// @brief Applies Context::multiSelectRequests(), in order. Indices outside the
+    ///        list are dropped. Deselecting the whole list empties the storage, ids
+    ///        that are not in it (filtered out) included.
+    template<typename IdAt>
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount, IdAt idAt)
+    {
+        for (const Context::SelectionRequest& request : requests)
+        {
+            const int first = request.first > 0 ? request.first : 0;
+            const int last = request.last < itemCount - 1 ? request.last : itemCount - 1;
+            if (!request.selected && first == 0 && last == itemCount - 1 && itemCount > 0)
+            {
+                ids_.clear();
+                continue;
+            }
+            for (int index = first; index <= last; ++index)
+                set(static_cast<uint64_t>(idAt(index)), request.selected);
+        }
+    }
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount)
+    {
+        apply(requests, itemCount, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+    /// @brief Call before removing the selected items: the index, in the list as it
+    ///        still is, of the item that should take the focus. It is `focused` when
+    ///        that one stays, else the next one that stays, else the previous; -1
+    ///        when none does.
+    template<typename IdAt>
+    int focusAfterDeletion(int itemCount, int focused, IdAt idAt) const
+    {
+        if (focused < 0 || focused >= itemCount) focused = -1;
+        for (int index = focused < 0 ? 0 : focused; index < itemCount; ++index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        for (int index = focused - 1; index >= 0; --index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        return -1;
+    }
+    int focusAfterDeletion(int itemCount, int focused) const
+    {
+        return focusAfterDeletion(
+                itemCount, focused, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+private:
+    ct::HashSet<uint64_t> ids_;
 };
 
 } // namespace ig

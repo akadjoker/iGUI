@@ -33,12 +33,12 @@ bool isStretching(const ct::Vector<ColumnT>& cols, bool stretchLast, size_t i)
 // and that fits is printed here as the grid always printed it, one call, and only the cells that
 // are new, changed, or elided go through PaintContext::printElided.
 inline void printCell(PaintContext& ctx, const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo,
-        uint32_t fontId)
+        uint32_t fontId, ElideMode mode = ElideMode::End)
 {
-    if (!text.empty() && memo.holds(text, bounds.w, fontId) && !memo.elided)
+    if (!text.empty() && memo.holds(text, bounds.w, fontId, mode) && !memo.elided)
         ctx.font.Print(text.c_str(), bounds.x, y);
     else
-        ctx.printElided(bounds, text, y, ascender, memo, fontId);
+        ctx.printElided(bounds, text, y, ascender, memo, fontId, mode);
 }
 
 // The width of a grid for the column layout: finite, not negative, and not absurd.
@@ -2008,6 +2008,18 @@ void TreeGrid::reserveMemos(const Rect& abs)
     memos_.reserve(rows, cols + 2);
 }
 
+void TreeGrid::setColumnElide(int col, ElideMode mode)
+{
+    if (col < 0 || col >= static_cast<int>(columns_.size()) || columns_[col].elide == mode) return;
+    columns_[col].elide = mode;
+    markDirty();
+}
+
+ElideMode TreeGrid::columnElide(int col) const
+{
+    return col >= 0 && col < static_cast<int>(columns_.size()) ? columns_[col].elide : ElideMode::End;
+}
+
 void TreeGrid::setColumnStretch(int col, bool stretch)
 {
     if (col >= 0 && col < static_cast<int>(columns_.size()))
@@ -2617,10 +2629,18 @@ void TreeGrid::printNodeCell(PaintContext& ctx, const Node* node, int col, const
     else if (node->textColor.a > 0 && !isSelected(const_cast<Node*>(node)))
         c = node->textColor;
     if (node->dimmed) c.a = static_cast<uint8_t>(c.a / 2);
-    paintMatch(ctx, text, bounds.x, bounds.y, bounds.x + bounds.w);
+    const ElideMode mode = columnElide(col);
+    // cut before the end, the characters are not where the whole text has them: the match is looked for in what is shown
+    const String* seen = &text;
+    if (mode != ElideMode::End && !filter_.empty() && bounds.w > 0.0f)
+    {
+        const ElideMemo& fitted = ctx.fitTextMemo(text, bounds.w, memo, mode);
+        if (fitted.elided) seen = &fitted.shown;
+    }
+    paintMatch(ctx, *seen, bounds.x, bounds.y, bounds.x + bounds.w);
     ctx.font.SetColor(c);
-    printCell(ctx, bounds, text, y, asc, memo, fontId);
-    if (node->bold) printCell(ctx, { bounds.x + 0.6f, bounds.y, bounds.w, bounds.h }, text, y, asc, memo, fontId);
+    printCell(ctx, bounds, text, y, asc, memo, fontId, mode);
+    if (node->bold) printCell(ctx, { bounds.x + 0.6f, bounds.y, bounds.w, bounds.h }, text, y, asc, memo, fontId, mode);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

@@ -195,6 +195,15 @@ inline bool sameBytes(const String& a, const String& b)
 }
 } // namespace detail
 
+/// @brief Where a text that does not fit its room is cut: "/camera/fro...", "/cam...e_raw" or
+///        "...nt/image_raw". Paths that start alike are told apart by Start.
+enum class ElideMode : uint8_t
+{
+    End,
+    Middle,
+    Start
+};
+
 /// @brief What PaintContext::printElided remembers of one text it printed (a cell of a grid): the text,
 ///        its width, and when it did not fit the room, the text elided to it. Kept by the widget between
 ///        frames, one for each cell in sight; it holds only while the text, the room and the font are
@@ -207,15 +216,16 @@ struct ElideMemo
     uint32_t fontId = 0; // FontStamp::id of the font it was worked out with; 0: nothing in it yet
     float room = -1.0f;  // the width it was fitted to
     bool elided = false; // the text did not fit: `shown` is what is printed
+    ElideMode mode = ElideMode::End; // where it was cut
     float shownWidth = 0.0f;
     String shown; // the text elided to `room`; empty when the text fits
 
     /// Whether this memo was worked out for @p t, in @p roomWidth, with the font of id @p id: what
     /// it holds can be used. Inline, for a widget that prints the text itself when it holds and the
     /// text fits (not elided).
-    bool holds(const String& t, float roomWidth, uint32_t id) const
+    bool holds(const String& t, float roomWidth, uint32_t id, ElideMode cut = ElideMode::End) const
     {
-        return fontId == id && room == roomWidth && detail::sameBytes(text, t);
+        return fontId == id && room == roomWidth && mode == cut && detail::sameBytes(text, t);
     }
 };
 
@@ -328,6 +338,10 @@ struct PaintContext
     String fitText(const String& text, float room, float width = -1.0f);
     /// @brief The same, cut in the middle: a path keeps its start and, longer, its end.
     String fitTextMiddle(const String& text, float room);
+    /// @brief The same, cut at the start: the end of the text stays.
+    String fitTextStart(const String& text, float room);
+    /// @brief fitText, fitTextMiddle or fitTextStart, as @p mode says.
+    String fitText(const String& text, float room, float width, ElideMode mode);
     /// @brief Prints @p text (@p width wide) from x, with its baseline at y. Text that runs past a
     ///        side of @p bounds is cut there: a widget never draws over its neighbours. Up and
     ///        down the clip is loose, so a taller font is not cut. Text that fits is printed
@@ -338,7 +352,7 @@ struct PaintContext
     ///        cut with "..." as fitText does. When not even the dots fit, they are cut at
     ///        @p bounds (printWithin); a @p bounds with no width prints nothing. @p ascender is
     ///        the font's, for the loose clip above and below.
-    void printElided(const Rect& bounds, const String& text, float y, float ascender);
+    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMode mode = ElideMode::End);
     /// @brief printElided that remembers the measure of @p text (and its elision) in @p memo: a text printed
     ///        again in the same room with the same font is not measured or elided again, and with
     ///        a text that fits nothing is allocated. @p memo is used only when the text, the room
@@ -348,13 +362,14 @@ struct PaintContext
     void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo);
     /// @brief The same, for a widget that has asked for fontStamp().id once for all the texts it prints in a
     ///        paint with the same font: @p fontId is that id, and must be the one of the font in force.
-    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId);
+    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+            ElideMode mode = ElideMode::End);
     /// @brief The text cut to @p room (fitText) and its width, worked out once and kept in @p memo for a
     ///        widget that must know them before it prints (printElided prints as well). Afterwards
     ///        memo.elided says whether the text had to be cut, memo.shown is then what to print and
     ///        memo.shownWidth its width (the text's own when it was not cut). Held while the text, the
     ///        room and the font stay the same; a text longer than 512 bytes is worked out each time.
-    const ElideMemo& fitTextMemo(const String& whole, float room, ElideMemo& memo);
+    const ElideMemo& fitTextMemo(const String& whole, float room, ElideMemo& memo, ElideMode mode = ElideMode::End);
     /// @brief What the width of a text depends on besides the text, for the font in force. Made again
     ///        when the font, the height or the scale in force changes, not when the draw list's
     ///        kerning or the atlas's pixel scale does in the middle of a paint context (they do not
@@ -396,7 +411,9 @@ private:
     mutable float activeHeight_ = -1.0f;
     mutable const ig::retained::Font* active_ = nullptr;
     const FontStamp& makeFontStamp();
-    void rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId);
+    void rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+            ElideMode mode);
+    String fitTextTail(const String& text, float room, size_t headFifths);
 };
 
 

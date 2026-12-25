@@ -530,6 +530,13 @@ TextProvider::SolidStyle FontAtlas::solidStyle() const
     return style;
 }
 
+Span<const FontGlyph> FontAtlas::glyphs(FontId font) const
+{
+    const uint32_t index = faceIndex(font);
+    if (index >= faces_.size()) return Span<const FontGlyph>();
+    return Span<const FontGlyph>(faces_[index].glyphs.data(), faces_[index].glyphs.size());
+}
+
 const FontGlyph* FontAtlas::glyph(FontId font, uint32_t codepoint) const
 {
     const uint32_t index = faceIndex(font);

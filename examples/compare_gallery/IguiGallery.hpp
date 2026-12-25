@@ -32,10 +32,16 @@ void applyDemoStyle(ig::Context& ui);
 // completo sem ter de clicar em todas (é o que o --open-all faz).
 void openAllSections();
 
-// Abre as janelas do menu Tools (Style Editor / Metrics / About), que o demo abre
+// Abre as janelas do menu Tools (Style Editor / Metrics / About / ID Stack / Font Atlas), que o demo abre
 // por fora da janela do demo. É o que o --tools faz, para as poder capturar sem
 // ter de clicar no menu.
-void setTools(bool styleEditor, bool metrics, bool about);
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts);
+
+// A escala global da letra (setFontScale do Context); é o --font-scale.
+void setFontScale(float scale);
+
+// A textura do atlas, para a secção "Images".
+extern ig::TextureId gAtlasTexture;
 
 // Abre uma secção pelo nome, para pôr uma só lado a lado (é o que o --open faz).
 bool openSection(const char* name);

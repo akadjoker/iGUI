@@ -133,6 +133,8 @@ struct Theme
     float scrollbarRounding = 0.0f;
     // Inset of the thumb inside its track.
     float scrollbarPadding = 0.0f;
+    // Text of textLink() and its underline.
+    Color linkColor = Color(100, 170, 255, 255);
     Color carouselArrowBg;
     Color carouselArrowFg;
     Color carouselDotActive;
@@ -333,6 +335,7 @@ inline Theme makeTheme(ThemePreset preset)
         theme.tooltipBg = Color(40, 44, 52, 255);
         theme.tooltipText = Color(245, 246, 248, 255);
         theme.scrollbarThumb = Color(116, 126, 142, 145);
+        theme.linkColor = Color(20, 90, 190, 255);
         // Complete the light palette for modal widgets as well as the main UI.
         theme.dialogBg = theme.panelColor;
         theme.dialogBorder = theme.borderColor;

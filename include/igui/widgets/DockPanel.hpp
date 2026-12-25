@@ -52,6 +52,7 @@ struct DockNode
         float cachedWidth = 0.f; // measured during paint
         IconId icon = IconId::None;
         bool compact = false; // only its icon is drawn: the names do not fit
+        bool shown = true;    // false when its icon would be cut by the edge of the bar
     };
     ct::Vector<Tab> tabs;
     int currentTab = 0;

@@ -166,6 +166,9 @@ if(IGUI_BUILD_TESTS)
         igui_small_flags_tests
         igui_input_gaps_tests
         igui_combo_colour_gaps_tests
+        igui_window_input_gaps_tests
+        igui_colour_tools_gaps_tests
+        igui_inspection_tools_tests
         igui_table_gaps_tests
         igui_table_options_tests
         igui_menu_levels_tests
@@ -269,6 +272,17 @@ if(IGUI_BUILD_TESTS)
         target_link_libraries(igui_combo_colour_gaps_tests PRIVATE igui)
         target_link_options(igui_combo_colour_gaps_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_combo_colour_gaps COMMAND igui_combo_colour_gaps_tests)
+        add_executable(igui_window_input_gaps_tests tests/test_window_input_gaps.cpp)
+        target_link_libraries(igui_window_input_gaps_tests PRIVATE igui)
+        add_test(NAME igui_window_input_gaps COMMAND igui_window_input_gaps_tests)
+        add_executable(igui_colour_tools_gaps_tests tests/test_colour_tools_gaps.cpp)
+        target_link_libraries(igui_colour_tools_gaps_tests PRIVATE igui)
+        target_link_options(igui_colour_tools_gaps_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_colour_tools_gaps COMMAND igui_colour_tools_gaps_tests)
+        add_executable(igui_inspection_tools_tests tests/test_inspection_tools.cpp)
+        target_link_libraries(igui_inspection_tools_tests PRIVATE igui)
+        target_link_options(igui_inspection_tools_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_inspection_tools COMMAND igui_inspection_tools_tests)
         add_executable(igui_context_menus_tests tests/test_context_menus.cpp)
         target_link_libraries(igui_context_menus_tests PRIVATE igui)
         add_test(NAME igui_context_menus COMMAND igui_context_menus_tests)
@@ -975,6 +989,20 @@ if(IGUI_BUILD_FONT)
         add_executable(igui_font_tests tests/test_font.cpp)
         target_link_libraries(igui_font_tests PRIVATE igui_font)
         add_test(NAME igui_font COMMAND igui_font_tests)
+    endif()
+    # The window onto the atlas needs both the atlas and the immediate Context.
+    if(TARGET igui)
+        add_library(igui_font_inspector src/FontInspector.cpp)
+        add_library(igui::font_inspector ALIAS igui_font_inspector)
+        target_link_libraries(igui_font_inspector PUBLIC igui igui_font)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(igui_font_inspector PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        if(IGUI_BUILD_TESTS)
+            add_executable(igui_font_inspector_tests tests/test_font_inspector.cpp)
+            target_link_libraries(igui_font_inspector_tests PRIVATE igui_font_inspector)
+            add_test(NAME igui_font_inspector COMMAND igui_font_inspector_tests)
+        endif()
     endif()
 endif()
 
