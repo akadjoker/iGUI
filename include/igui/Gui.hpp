@@ -732,6 +732,20 @@ public:
     bool isAnyItemFocused() const { return focusedWidget_ != InvalidWidgetId; }
     /// @brief The next focusable widget submitted this frame takes the keyboard.
     void setKeyboardFocusHere() { focusNextItem_ = true; }
+    /// @brief The next focusable widget submitted this frame takes the keyboard and is used as if it
+    ///        had been clicked (a button, a check box, a selectable; a field only gets the keyboard).
+    void activateNextItem()
+    {
+        focusNextItem_ = true;
+        activateNextItem_ = true;
+    }
+    /// @brief Where Tab stops, for the widgets up to popTabOrder(): lower numbers first, the order
+    ///        they are submitted in between equals (0 for the others); negative ones are skipped.
+    void pushTabOrder(int order);
+    void popTabOrder();
+    /// @brief Give the keyboard to the next window (-1: the one before), in the order they were made.
+    ///        With keyboard navigation on, Ctrl+Tab and Ctrl+Shift+Tab do it.
+    void focusNextWindow(int direction = 1);
     /// @brief Arrow keys move the focus between the widgets of the focused
     ///        window, Enter uses the focused one and Left/Right change a slider or
     ///        a drag. Off by default. For a gamepad, push the d-pad as arrows, the
@@ -936,6 +950,7 @@ public:
     // escolhido (o demo: `if (is_selected) ImGui::SetItemDefaultFocus();`), senão
     // abria sempre no topo e a escolha podia estar fora de vista. Só se aplica
     // quando a lista está aberta e tem o que rolar; rolar à mão desiste dele.
+    // Outside a combo: the item takes the keyboard on the frame its window appears.
     void setItemDefaultFocus();
     // A horizontal menu strip. Call beginMenu()/endMenu() between these calls.
     bool beginMenuBar(const Rect& bounds);
@@ -2799,6 +2814,8 @@ private:
     ct::Vector<WidgetId> idStack_;
     ct::Vector<WidgetId> focusOrder_;
     ct::Vector<WindowHandle> focusWindows_;
+    ct::Vector<int> focusTabs_; // pushTabOrder() of each
+    ct::Vector<int> tabOrderStack_;
     // Same ids as focusOrder_, for an O(1) "is this one already in the Tab
     // order?" - the scan it replaces was quadratic in the number of widgets.
     ct::HashSet<WidgetId> focusSeen_;
@@ -3323,6 +3340,9 @@ private:
     // Where a press began, per button (see capturesPointer).
     bool pressCaptured_[3] = {};
     bool focusNextItem_ = false;
+    bool activateNextItem_ = false;
+    WidgetId activatedItem_ = InvalidWidgetId; // the one activateNextItem() found
+    int windowStep_ = 0; // Ctrl+Tab of this frame
 
     // Keyboard navigation: where each focusable item of this frame is. Only filled
     // while it is on.

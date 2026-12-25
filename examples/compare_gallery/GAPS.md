@@ -113,7 +113,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `Combo` com filtro de pesquisa | `beginCombo` + `inputText` | existe: o filtro é conteúdo do popup, submetido pelo chamador (a galeria faz isso) |
 | `ImGuiComboFlags_*` (NoArrowButton, NoPreview, WidthFitPreview, HeightSmall/Regular/Largest) | — | **não existe**: sem flags |
 | Scroll dentro do popup de um combo (o ImGui mostra 8 linhas e rola) | `beginCombo(...)` | existe: o popup mostra `visibleItems` linhas (8 por omissão, o `HeightRegular`), a roda do rato e a barra à direita rolam a lista, e o que não cabe é cortado. Com um `beginChild` lá dentro quem rola é o child (com a barra dele), como no "Options" do menu de ficheiros do demo |
-| `SetItemDefaultFocus` (a lista abre no item escolhido) | `setItemDefaultFocus` | existe, para o popup de um combo: só vale na abertura, e rolar à mão desiste dele |
+| `SetItemDefaultFocus` (a lista abre no item escolhido) | `setItemDefaultFocus` | existe, para o popup de um combo: só vale na abertura, e rolar à mão desiste dele. Fora de um combo dá o teclado ao item quando a janela aparece |
 | `ListBox` (uma entrada) | `listBox` | existe |
 | `ListBox` com seleção múltipla | — | **não existe** |
 | `BeginMultiSelect`/`EndMultiSelect` (clique, Ctrl, Shift, Ctrl+A, Escape) | `beginMultiSelect`/`endMultiSelect` | existe: a seleção é da aplicação (um `Span<bool>`, um por item) e o bloco só lhe aplica o que o rato e as teclas pediram. Dentro do bloco cada `selectable` é um item, pela ordem em que é submetido (o `MultiSelectFlags` tem `SingleSelect`, `NoSelectAll`, `NoRangeSelect` e `ClearOnEscape`) |
@@ -301,7 +301,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | --- | --- | --- |
 | `IsKeyPressed/IsKeyDown/IsKeyReleased/IsKeyChordPressed`, `GetKeyPressedAmount` | `isKeyPressed`/`isKeyDown`/`isKeyReleased`/`shortcut` | existe para letras, algarismos, F1 a F12, modificadores e a pontuação comum; falta o `GetKeyPressedAmount` |
 | `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `pointerPosition`, `pointerPressedPosition` | parcial |
-| `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Falta navegar nos menus e trocar de janela |
+| `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Ctrl+Tab troca de janela |
 | `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
 | `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | — | **não existe** |
 | `GetIO`/`ImGuiIO` (config global, `ConfigFlags`, `BackendFlags`, `IniFilename`, `FontGlobalScale`, `MouseDrawCursor`, `ConfigWindowsMoveFromTitleBarOnly`, ...) | `Theme` + `FrameInfo` + `setWindowStatePath` | **não existe** objeto de configuração global |
@@ -737,11 +737,10 @@ Continua em falta neste nível:
       `src/Gui.cpp` (`pushFont`/`popFont`), `tests/test_font.cpp`
       (`test_multiple_faces`), `tests/test_item_status.cpp` (`test_push_font`),
       `examples/compare_gallery/GalleryIgui.cpp`.
-- [ ] **Navegação por teclado e foco programático**: expor o `advanceFocus` que
-      já existe (`setKeyboardFocusHere`, `isItemFocused`, `focusNextWindow`,
-      `activateItem`), e uma tab order explícita.
-      *Onde:* `src/Gui.cpp:1255` (`advanceFocus`, `registerFocusable`),
-      `include/igui/Gui.hpp`.
+- [x] **Navegação por teclado e foco programático**: `setItemDefaultFocus`,
+      `activateNextItem`, `pushTabOrder`/`popTabOrder` e `focusNextWindow`; com a
+      navegação ligada, Ctrl+Tab troca de janela e o Tab mostra o item em foco.
+      *Onde:* `src/Gui.cpp`, `tests/test_window_options.cpp`.
 - [x] **Flags de drag & drop**: `Context::DragDropFlags`, preview com widgets
       (`beginDragPreview`), `dragDropPayload`, `cancelDragDrop`; Escape cancela.
       *Onde:* `src/Gui.cpp`, `tests/test_drag_drop.cpp`.

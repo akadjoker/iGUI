@@ -467,6 +467,150 @@ void test_navigation_scrolls()
     check(rows.clicked == 29, "Enter on the last row");
 }
 
+// Four buttons; which one has the keyboard and which one was pressed.
+struct Buttons
+{
+    int focus = 0, pressed = 0;
+    int activate = 0, first = 0;
+    int orders[4] = {0, 0, 0, 0};
+
+    void operator()(ig::Context& c)
+    {
+        focus = pressed = 0;
+        if (c.beginWindow("Buttons", ig::Rect(100.0f, 100.0f, 400.0f, 300.0f)))
+        {
+            const char* names[] = {"one", "two", "three", "four"};
+            for (int i = 0; i < 4; ++i)
+            {
+                c.pushTabOrder(orders[i]);
+                if (activate == i + 1) c.activateNextItem();
+                if (c.button(names[i])) pressed = i + 1;
+                if (first == i + 1) c.setItemDefaultFocus();
+                if (c.isItemFocused()) focus = i + 1;
+                c.popTabOrder();
+            }
+        }
+        c.endWindow();
+        activate = 0;
+    }
+};
+
+void test_default_focus_and_activation()
+{
+    Scene scene;
+    Buttons buttons;
+    buttons.first = 3;
+    const auto build = [&](ig::Context& c) { buttons(c); };
+    scene.harness.frame(build);
+    check(buttons.focus == 3, "the default item has no focus when its window appears");
+    scene.key(ig::KeyCode::Tab);
+    scene.harness.frame(build);
+    scene.harness.frame(build);
+    check(buttons.focus == 4, "the default item takes the focus back");
+    buttons.activate = 2;
+    scene.harness.frame(build);
+    check(buttons.pressed == 2 && buttons.focus == 2, "activateNextItem does not press the button");
+    scene.harness.frame(build);
+    check(buttons.pressed == 0 && buttons.focus == 2, "the button is pressed more than once");
+}
+
+void test_tab_order()
+{
+    Scene scene;
+    Buttons buttons;
+    const auto build = [&](ig::Context& c) { buttons(c); };
+    const auto tab = [&](bool shift)
+    {
+        scene.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Tab, false, shift));
+        scene.harness.frame(build);
+        scene.harness.frame(build);
+        return buttons.focus;
+    };
+    scene.harness.frame(build);
+    buttons.orders[0] = 2;
+    buttons.orders[2] = 1;
+    // two, four, three, one
+    check(tab(false) == 2 && tab(false) == 4 && tab(false) == 3 && tab(false) == 1 && tab(false) == 2,
+            "Tab does not follow the order given");
+    check(tab(true) == 1 && tab(true) == 3, "Shift+Tab does not follow it backwards");
+    buttons.orders[0] = buttons.orders[2] = 0;
+    buttons.orders[1] = -1;
+    buttons.activate = 1;
+    scene.harness.frame(build);
+    check(tab(false) == 3, "Tab stops at a skipped item");
+    buttons.activate = 2;
+    scene.harness.frame(build);
+    check(buttons.focus == 2, "a skipped item cannot be given the focus");
+    check(tab(false) == 3, "Tab does not go on from a skipped item");
+}
+
+void test_tab_scrolls()
+{
+    Scene scene;
+    Rows rows;
+    const auto build = [&](ig::Context& c) { rows(c); };
+    scene.context.setKeyboardNavigation(true);
+    scene.harness.frame(build);
+    scene.harness.frame(build);
+    for (int i = 0; i < 30; ++i)
+    {
+        scene.key(ig::KeyCode::Tab);
+        scene.harness.frame(build);
+    }
+    scene.harness.frame(build);
+    check(near(rows.scroll, rows.maximum), "Tab leaves the focused row out of view");
+}
+
+void test_next_window()
+{
+    Scene scene;
+    bool showB = true;
+    int focus = 0;
+    const auto build = [&](ig::Context& c)
+    {
+        focus = 0;
+        const char* names[] = {"A", "B", "C"};
+        for (int i = 0; i < 3; ++i)
+        {
+            if (i == 1 && !showB) continue;
+            if (c.beginWindow(names[i], ig::Rect(50.0f + 200.0f * static_cast<float>(i), 100.0f, 180.0f, 150.0f)))
+            {
+                c.button("x");
+                if (c.isWindowFocused()) focus = i + 1;
+            }
+            c.endWindow();
+        }
+    };
+    const auto step = [&](int direction)
+    {
+        scene.context.focusNextWindow(direction);
+        scene.harness.frame(build);
+        return focus;
+    };
+    scene.harness.frame(build);
+    scene.context.raiseWindow("A", true);
+    scene.harness.frame(build);
+    check(step(1) == 2 && step(1) == 3 && step(1) == 1, "the windows are not gone through in order");
+    check(step(-1) == 3 && step(-1) == 2, "nor backwards");
+    showB = false;
+    scene.harness.frame(build);
+    scene.harness.frame(build);
+    scene.context.raiseWindow("A", true);
+    scene.harness.frame(build);
+    check(step(1) == 3, "a window no longer shown takes the focus");
+
+    const auto controlTab = [&](bool shift)
+    {
+        scene.context.pushEvent(ig::Event::keyDown(ig::KeyCode::Tab, true, shift));
+        scene.harness.frame(build);
+        return focus;
+    };
+    check(controlTab(false) == 3, "Ctrl+Tab changes window with navigation off");
+    scene.context.setKeyboardNavigation(true);
+    check(controlTab(false) == 1, "Ctrl+Tab does not change window");
+    check(controlTab(true) == 3, "Ctrl+Shift+Tab does not go back");
+}
+
 void test_enter_edits_a_drag()
 {
     Scene scene;
@@ -571,6 +715,10 @@ int main()
     test_focus_by_request();
     test_navigation();
     test_navigation_scrolls();
+    test_default_focus_and_activation();
+    test_tab_order();
+    test_tab_scrolls();
+    test_next_window();
     test_enter_edits_a_drag();
     test_key_state();
     test_background();

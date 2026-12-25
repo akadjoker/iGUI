@@ -1571,7 +1571,11 @@ void Context::beginFrame(const FrameInfo& frame)
     consumeEvents();
     focusOrder_.clear();
     focusWindows_.clear();
+    focusTabs_.clear();
+    tabOrderStack_.clear();
     focusSeen_.clear();
+    if (windowStep_ != 0) focusNextWindow(windowStep_);
+    windowStep_ = 0;
     textInputTakesTab_ = false;
     navItems_.clear();
     navKeysUsed_ = false;
@@ -1729,6 +1733,8 @@ const DrawData& Context::endFrame()
     }
     advanceFocus();
     focusNextItem_ = false;
+    activateNextItem_ = false;
+    activatedItem_ = InvalidWidgetId;
     if (!wantsTextInput_ || focusedWidget_ != textInputWidget_) preEdit_.clear();
 
     clearStyleStacks();
@@ -4948,9 +4954,21 @@ bool Context::beginComboImpl(StringView labelText, StringView preview, const Rec
 
 void Context::setItemDefaultFocus()
 {
+    if (!comboContentOpen_)
+    {
+        const WindowState* window = currentWindow();
+        if (!window || !window->appeared || item_.disabled || item_.id == InvalidWidgetId ||
+                !focusSeen_.contains(item_.id))
+            return;
+        focusedWidget_ = item_.id;
+        textInputWidget_ = InvalidWidgetId;
+        item_.focused = true;
+        navVisible_ = navEnabled_;
+        return;
+    }
     // Só na abertura: a aplicação pede-o no item escolhido a cada frame, e aceitá-lo
     // sempre prendia a lista a esse item (ver comboFocusArmed_).
-    if (!comboContentOpen_ || !comboFocusArmed_) return;
+    if (!comboFocusArmed_) return;
     comboFocusPending_ = true;
     comboFocusBounds_ = item_.bounds;
 }
@@ -13723,8 +13741,12 @@ void Context::consumeEvents()
                     enterPressed_ = true;
                 else if (event.key == KeyCode::Tab)
                 {
-                    tabPressed_ = true;
-                    tabShiftPressed_ = event.shift;
+                    if (navEnabled_ && event.control) windowStep_ = event.shift ? -1 : 1;
+                    else
+                    {
+                        tabPressed_ = true;
+                        tabShiftPressed_ = event.shift;
+                    }
                 }
                 else if (event.key == KeyCode::Home)
                     homePressed_ = true;
@@ -14539,7 +14561,9 @@ bool Context::itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool 
     const bool clicked = releasedHere && activeWidget_ == id;
     if (pointer_.released[left] && activeWidget_ == id) activeWidget_ = InvalidWidgetId;
     // O Enter sobre o item com foco também é um clique, para quem o perguntar.
-    const bool activated = clicked || (focusedWidget_ == id && enterPressed_);
+    const bool asked = activatedItem_ == id;
+    if (asked) activatedItem_ = InvalidWidgetId;
+    const bool activated = clicked || asked || (focusedWidget_ == id && enterPressed_);
     item_.clicked = activated;
     item_.doubleClicked = activated && doubleClicked;
     item_.active = activeWidget_ == id;
@@ -14601,9 +14625,12 @@ void Context::registerFocusable(WidgetId id, const Rect& rect)
     focusSeen_.insert(id);
     focusOrder_.push_back(id);
     focusWindows_.push_back(currentWindow_);
+    focusTabs_.push_back(tabOrderStack_.empty() ? 0 : tabOrderStack_.back());
     if (focusNextItem_ && disabledDepth_ == 0u)
     {
         focusNextItem_ = false;
+        if (activateNextItem_) activatedItem_ = id;
+        activateNextItem_ = false;
         focusedWidget_ = id;
         textInputWidget_ = InvalidWidgetId;
         navVisible_ = navEnabled_;
@@ -14621,6 +14648,46 @@ void Context::registerFocusable(WidgetId id, const Rect& rect)
                                      : (window ? windowContentArea(*window) : Rect());
     item.layer = comboContentOpen_ ? 1000 : popupContentIndex_ + 1;
     navItems_.push_back(item);
+}
+
+void Context::pushTabOrder(int order)
+{
+    tabOrderStack_.push_back(order);
+}
+
+void Context::popTabOrder()
+{
+    if (!tabOrderStack_.empty()) tabOrderStack_.pop_back();
+}
+
+void Context::focusNextWindow(int direction)
+{
+    if (direction == 0 || modalWindowId_ != InvalidWidgetId || activeModal_ != InvalidWidgetId) return;
+    // The first, the last, and the ones around the focused window
+    WindowHandle first, last, before, after;
+    bool passed = false;
+    for (ct::SlotMap<WindowState>::iterator it = windows_.begin(); it != windows_.end(); ++it)
+    {
+        const WindowHandle* handle = windowsById_.find(it->id);
+        if (!handle) continue;
+        if (*handle == focusedWindow_)
+        {
+            passed = true;
+            continue;
+        }
+        if (!it->open || it->minimized || !it->inputs || !windowSubmittedRecently(*it) ||
+                *handle == mainMenuBarWindow_)
+            continue;
+        if (!first) first = *handle;
+        last = *handle;
+        if (!passed) before = *handle;
+        else if (!after) after = *handle;
+    }
+    const WindowHandle target = direction > 0 ? (after ? after : first) : (before ? before : last);
+    if (!target) return;
+    focusWindow(target);
+    focusedWidget_ = InvalidWidgetId;
+    textInputWidget_ = InvalidWidgetId;
 }
 
 void Context::setKeyboardNavigation(bool enabled)
@@ -14729,9 +14796,21 @@ void Context::advanceFocus()
             break;
         }
     ct::Vector<Index> cycle;
+    // The focused one is in it even when Tab skips it: the next is found from there
+    bool ordered = false;
     for (Index i = 0u; i < focusOrder_.size(); ++i)
-        if (focusWindows_[i] == window) cycle.push_back(i);
+    {
+        if (focusWindows_[i] != window || (focusTabs_[i] < 0 && focusOrder_[i] != focusedWidget_)) continue;
+        if (focusTabs_[i] > 0) ordered = true;
+        cycle.push_back(i);
+    }
     if (cycle.empty()) return;
+    if (ordered)
+        ct::sort(cycle.begin(), cycle.end(), [this](Index a, Index b) {
+            const int first = focusTabs_[a] > 0 ? focusTabs_[a] : 0;
+            const int second = focusTabs_[b] > 0 ? focusTabs_[b] : 0;
+            return first != second ? first < second : a < b;
+        });
 
     Index selected = 0u;
     bool found = false;
@@ -14754,6 +14833,14 @@ void Context::advanceFocus()
     }
     focusedWidget_ = focusOrder_[cycle[selected]];
     textInputWidget_ = InvalidWidgetId;
+    if (!navEnabled_) return;
+    navVisible_ = true;
+    for (const NavItem& item: navItems_)
+        if (item.id == focusedWidget_)
+        {
+            navScrollTo(item);
+            break;
+        }
 }
 
 bool Context::sliderValue(const Rect& rect, const Rect& clip, WidgetId id, double& value,
