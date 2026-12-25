@@ -37,6 +37,12 @@ void openAllSections();
 // ter de clicar no menu.
 void setTools(bool styleEditor, bool metrics, bool about);
 
+// A escala global da letra (setFontScale do Context); é o --font-scale.
+void setFontScale(float scale);
+
+// A textura do atlas, para a secção "Images".
+extern ig::TextureId gAtlasTexture;
+
 // Abre uma secção pelo nome, para pôr uma só lado a lado (é o que o --open faz).
 bool openSection(const char* name);
 

@@ -174,7 +174,7 @@ void usage()
            "                       [--screenshot=FILE] [--no-vsync] [--font=FILE] [--dump]\n"
            "                       [--fonts-dir=DIR] [--tools=LISTA] [--open-all | --open=SECCAO]\n"
            "                       [--click=X,Y] [--click2=X,Y] [--hover=X,Y] [--wheel=N]\n"
-           "                       [--help]\n"
+           "                       [--font-scale=N] [--help]\n"
            "  --font=FILE e o tipo de letra dos dois paineis; --fonts-dir=DIR (misc/fonts\n"
            "  do ImGui) tem as faces extra que a seccao 'Fonts' mostra, em ambos os lados.\n"
            "  SECCAO e o nome de uma seccao do demo: 'Combo', 'Basic', 'Tables & Columns'.\n"
@@ -233,6 +233,7 @@ int main(int argc, char** argv)
     // A lista do --tools (janelas do menu Tools a abrir em vez de clicar no menu).
     std::string tools;
     std::string onlySection;
+    float fontScale = 1.0f;
     bool click = false;
     float clickX = 0.0f;
     float clickY = 0.0f;
@@ -281,6 +282,8 @@ int main(int argc, char** argv)
             hover = true;
         else if (strncmp(arg, "--font=", 7) == 0)
             fontPath = arg + 7;
+        else if (strncmp(arg, "--font-scale=", 13) == 0)
+            fontScale = static_cast<float>(atof(arg + 13));
         else if (strncmp(arg, "--fonts-dir=", 12) == 0)
             fontsDir = arg + 12;
         else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0)
@@ -389,6 +392,7 @@ int main(int argc, char** argv)
             IMGUI_VERSION, IMGUI_VERSION_NUM);
     igui_gallery::reset();
     if (openAll) igui_gallery::openAllSections();
+    igui_gallery::setFontScale(fontScale);
     if (!tools.empty())
     {
         const bool all = tools == "all";
@@ -618,6 +622,7 @@ int main(int argc, char** argv)
         // custa o mesmo nas duas bibliotecas.
         gallery::setReadout(iguiReadout);
         const double iguiStart = cpuNowUs();
+        igui_gallery::gAtlasTexture = atlas.texture();
         const gallery::FrameStats iguiStats = igui_gallery::draw(ui, deltaSeconds);
         const double iguiSubmitted = cpuNowUs();
         const ig::DrawData& iguiData = ui.endFrame();

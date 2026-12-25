@@ -169,6 +169,10 @@ struct Panel
         // diferentes e a contagem de vértices comparava o "Help" (onze bullets)
         // com nada. Quem quiser as duas versões com tudo aberto usa o --open-all.
     }
+    bool collapsible = true;
+    bool collapseNext = false;
+    float fontScale = 1.0f;
+    int routed[2] = { 0, 0 };
 };
 
 Panel g_panel;
@@ -221,9 +225,8 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.bulletText("Read the FAQ at ");
     ui.sameLine(0.0f);
-    // O TextLinkOpenURL do ImGui abre o browser; o iGUI não tem links, por isso
-    // fica o texto na cor de link.
-    ui.textColored("https://www.dearimgui.com/faq/", ig::Color(102u, 153u, 255u, 255u));
+    // Quem abre o endereço é a aplicação (setOpenUrlHandler).
+    ui.textLinkOpenUrl("https://www.dearimgui.com/faq/");
     item();
     ui.bulletText("Set 'io.ConfigFlags |= NavEnableKeyboard' for keyboard controls.");
     item();
@@ -231,8 +234,7 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.separatorText("USER GUIDE:");
     item();
-    gap(ui, gallery::Section::Help,
-            "ShowUserGuide() (as tabelas de ajuda do demo) e o TextLinkOpenURL");
+    gap(ui, gallery::Section::Help, "ShowUserGuide() (as tabelas de ajuda do demo)");
 }
 
 // ── Configuration ────────────────────────────────────────────────────────────
@@ -257,8 +259,14 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
 // ── Window options ───────────────────────────────────────────────────────────
 void sectionWindowOptions(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WindowOptions,
-            "as janelas recolhidas (NoCollapse, SetWindowCollapsed) - o iGUI tem minimizadas");
+    // A seta da barra de título recolhe a janela do demo.
+    ui.checkbox("Collapsible", g_panel.collapsible);
+    item();
+    if (ui.button("setNextWindowCollapsed(true)")) g_panel.collapseNext = true;
+    item();
+    float scale = ui.fontScale();
+    if (ui.dragFloat("Font scale", scale, 0.5f, 3.0f, 0.01f)) g_panel.fontScale = scale;
+    item();
     ui.checkbox("Flag da janela 1", s.flag[2]);
     item();
     ui.checkbox("Flag da janela 2", s.flag[3]);
@@ -937,9 +945,20 @@ void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
 void sectionWidgetsImages(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsImages,
-            "a imagem de teste do demo com tabuleiro, border e tint - o iGUI tem image() "
-            "e imageButton(), mas aqui nao ha uma textura para lhe dar");
+    // A textura é a do atlas de fontes, como no demo.
+    if (gAtlasTexture.value != 0u)
+    {
+        const ig::Vec2 zero(0.0f, 0.0f);
+        const ig::Vec2 corner(0.12f, 0.12f);
+        const ig::Color white(255u, 255u, 255u);
+        ui.image(gAtlasTexture, 240.0f, 120.0f, zero, corner);
+        item();
+        ui.image(gAtlasTexture, 240.0f, 120.0f, zero, corner, ig::Color(255u, 200u, 90u),
+                ig::Color(40u, 60u, 90u));
+        item();
+        ui.imageButton("##atlas", gAtlasTexture, 64.0f, 32.0f, zero, corner, white);
+        item();
+    }
     {
         const ig::Vec2 cursor = ui.cursor();
         ui.drawRectFilled(ig::Rect(cursor.x, cursor.y, 100.0f, 100.0f), ig::Color(60u, 64u, 72u));
@@ -1167,13 +1186,12 @@ void sectionWidgetsQueryingStatuses(ig::Context& ui, gallery::State& s)
     // O estado da janela (o demo mostra-os na linha de baixo): as consultas são as
     // do iGUI, e respondem pela janela que está a ser submetida - esta.
     snprintf(report, sizeof(report),
-            "Window focused = %d\nWindow hovered = %d\nWindow appearing = %d",
+            "Window focused = %d\nWindow hovered = %d\nWindow appearing = %d\n"
+            "Window collapsed = %d",
             ui.isWindowFocused() ? 1 : 0, ui.isWindowHovered() ? 1 : 0,
-            ui.isWindowAppearing() ? 1 : 0);
+            ui.isWindowAppearing() ? 1 : 0, ui.isWindowCollapsed() ? 1 : 0);
     ui.bulletText(ig::StringView(report));
     item();
-    gap(ui, gallery::Section::WidgetsQueryingStatuses,
-            "IsWindowCollapsed (o iGUI tem janelas minimizadas) e IsItemHoverable");
 }
 
 // ── Widgets: Selectables ─────────────────────────────────────────────────────
@@ -1445,7 +1463,6 @@ void sectionWidgetsTabs(ig::Context& ui, gallery::State& s)
         g_panel.selectAppearance = false;
     }
     item();
-    gap(ui, gallery::Section::WidgetsTabs, "TabItemFlags_NoTooltip");
 }
 
 // ── Widgets: Text Input ──────────────────────────────────────────────────────
@@ -2004,9 +2021,21 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
 void sectionInputsNavigationAndFocus(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::InputsNavigationAndFocus,
-            "o encaminhamento de atalhos (Shortcut com rotas, SetKeyOwner) e "
-            "SetNextFrameWantCaptureKeyboard/Mouse");
+    if (ui.shortcut(ig::KeyCode::R, ig::ShortcutRoute::Focused)) ++g_panel.routed[0];
+    if (ui.shortcut(ig::KeyCode::R, ig::ShortcutRoute::Global)) ++g_panel.routed[1];
+    char routed[64];
+    snprintf(routed, sizeof(routed), "Ctrl+R: Focused %d, Global %d", g_panel.routed[0],
+            g_panel.routed[1]);
+    ui.label(routed);
+    item();
+    ui.button("Dono das setas (ponteiro em cima)");
+    ui.setItemKeyOwner(ig::KeyCode::Left);
+    ui.setItemKeyOwner(ig::KeyCode::Right);
+    item();
+    if (ui.button("Pedir o teclado por um frame")) ui.setNextFrameWantCaptureKeyboard(true);
+    ui.sameLine();
+    if (ui.button("Pedir o rato por um frame")) ui.setNextFrameWantCaptureMouse(true);
+    item();
     ui.label("Aqui o demo mostra as teclas e o rato em tempo real:");
     item();
     ui.label(ui.isKeyPressed(ig::KeyCode::Enter) ? "Enter: premido" : "Enter: (carrega nele)");
@@ -2118,6 +2147,7 @@ void section(ig::Context& ui, gallery::Section section, gallery::State& s)
 DemoFont gDemoFonts[kMaxDemoFonts];
 int gDemoFontCount = 0;
 ig::FontId gFontDefault;
+ig::TextureId gAtlasTexture;
 
 void setTools(bool styleEditor, bool metrics, bool about)
 {
@@ -2179,6 +2209,11 @@ void readout(ig::Context& ui)
     }
     ui.dummy(width, height + 6.0f);
     ui.endWindow();
+}
+
+void setFontScale(float scale)
+{
+    g_panel.fontScale = scale;
 }
 
 void applyDemoStyle(ig::Context& ui)
@@ -2575,6 +2610,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     gallery::FrameStats stats;
     g_panel.widgets = 0;
     g_panel.deltaSeconds = deltaSeconds;
+    ui.setFontScale(g_panel.fontScale);
 
     // Duas janelas, como no lado do ImGui: a faixa de números em cima, sem barra
     // de título, e a janela do demo por baixo dela. O Context não desenha nada
@@ -2584,7 +2620,11 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     const ig::Vec2 display = ui.displaySize();
     const ig::Rect demo(0.0f, gallery::kReadoutHeight, display.x,
             display.y - gallery::kReadoutHeight);
-    if (!ui.beginWindow("Dear iGUI Demo", demo)) return stats;
+    ig::Context::WindowOptions options;
+    options.collapsible = g_panel.collapsible;
+    if (g_panel.collapseNext) ui.setNextWindowCollapsed(true);
+    g_panel.collapseNext = false;
+    if (!ui.beginWindow("Dear iGUI Demo", demo, options)) return stats;
 
     // A face escolhida no combo da secção "Fonts" (o io.FontDefault do ImGui) vale
     // para o painel todo. O combo escreve a escolha e este push lê-a no início do

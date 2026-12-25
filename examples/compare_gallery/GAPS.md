@@ -20,7 +20,7 @@ lados (os nós de dentro de cada uma ficam fechados no demo do ImGui, e o espelh
 os tem todos, por isso os tempos são uma indicação: a comparação com trabalho igual é
 a do `bench/`). Sem ele só se vê o que estiver aberto, e as lacunas das secções
 fechadas não são registadas. O resumo no fim imprime as lacunas e a geometria dos
-dois lados: na revisão atual são **13 lacunas** contra 305 itens submetidos pelo
+dois lados: na revisão atual são **8 lacunas** contra 309 itens submetidos pelo
 espelho. O número só conta as seccoes desenhadas no frame (com o `--open-all`),
 por isso uma lacuna que se fecha e uma lacuna nova que aparece no mesmo sítio
 trocam entre si; o que interessa é a tabela e a linha impressa no fim.
