@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ct/sort.hpp>
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Font helper — sets up size / batch / colour, returns ascender for baseline
@@ -88,6 +89,8 @@ void NodeEditor::endDrag()
     reduceOnRelease_ = false;
     dragGroup_.clear();
     selBefore_.clear();
+    dragGroupId_ = -1;
+    dragFrames_.clear();
 }
 
 void NodeEditor::clearAll()
@@ -95,6 +98,10 @@ void NodeEditor::clearAll()
     endDrag();
     nodes_.clear();
     links_.clear();
+    groups_.clear();
+    groupTitles_.clear();
+    groupOrderDirty_ = true;
+    updateFocusable();
     markDirty();
 }
 
@@ -181,7 +188,7 @@ bool NodeEditor::canLink(int srcNode, int srcPin, int dstNode, int dstPin) const
 
 void NodeEditor::fitView()
 {
-    if (nodes_.empty())
+    if (nodes_.empty() && groups_.empty())
     {
         panX_ = 0;
         panY_ = 0;
@@ -194,8 +201,13 @@ void NodeEditor::fitView()
         cx += n.x + n.w * 0.5f;
         cy += n.y + nodeHeight(n) * 0.5f;
     }
-    cx /= static_cast<float>(nodes_.size());
-    cy /= static_cast<float>(nodes_.size());
+    for (const auto& g: groups_)
+    {
+        cx += g.x + g.w * 0.5f;
+        cy += g.y + g.h * 0.5f;
+    }
+    cx /= static_cast<float>(nodes_.size() + groups_.size());
+    cy /= static_cast<float>(nodes_.size() + groups_.size());
     Rect b = absoluteRect();
     panX_ = cx - (b.w * 0.5f) / zoom_;
     panY_ = cy - (b.h * 0.5f) / zoom_;
@@ -205,12 +217,17 @@ void NodeEditor::fitView()
 void NodeEditor::selectNode(int nodeId)
 {
     for (auto& n: nodes_) n.selected = false;
-    if (nodeId >= 0 && nodeId < static_cast<int>(nodes_.size())) nodes_[nodeId].selected = true;
+    if (nodeId >= 0 && nodeId < static_cast<int>(nodes_.size()))
+    {
+        nodes_[nodeId].selected = true;
+        deselectGroups();
+    }
     markDirty();
 }
 
 void NodeEditor::clearSelection()
 {
+    deselectGroups();
     selectNode(-1);
 }
 
@@ -229,7 +246,7 @@ void NodeEditor::setMultiSelect(bool on)
 {
     if (on == multiSelect_) return;
     multiSelect_ = on;
-    acceptsFocus_ = editRequests_ || multiSelect_;
+    updateFocusable();
     if (on) return;
     if (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode) endDrag();
     selectNode(selectedNode());
@@ -249,6 +266,7 @@ void NodeEditor::setSelectedNodes(const ct::Vector<int>& ids)
     {
         if (id < 0 || id >= static_cast<int>(nodes_.size())) continue;
         nodes_[id].selected = true;
+        deselectGroups();
         if (!multiSelect_) break;
     }
     markDirty();
@@ -257,6 +275,7 @@ void NodeEditor::setSelectedNodes(const ct::Vector<int>& ids)
 void NodeEditor::selectAll()
 {
     if (!multiSelect_) return;
+    if (!nodes_.empty()) deselectGroups();
     for (auto& n: nodes_) n.selected = true;
     markDirty();
 }
@@ -289,6 +308,7 @@ void NodeEditor::pressNode(int nodeId, MouseEvent& e)
     ct::Vector<uint8_t> before;
     readSelection(before);
     endDrag();
+    deselectGroups();
     const bool plain = !e.ctrl && !e.shift;
     Node& n = nodes_[nodeId];
     if (e.ctrl) n.selected = !n.selected;
@@ -388,6 +408,21 @@ void NodeEditor::cancelDrag()
             nodes_[s.node].x = s.x;
             nodes_[s.node].y = s.y;
         }
+        for (const DragStart& s: dragFrames_)
+        {
+            if (s.node >= groupCount()) continue;
+            groups_[s.node].x = s.x;
+            groups_[s.node].y = s.y;
+        }
+        if (dragGroupId_ >= 0 && dragGroupId_ < groupCount())
+        {
+            NodeGroup& g = groups_[dragGroupId_];
+            g.x = groupStartX_;
+            g.y = groupStartY_;
+            g.w = groupStartW_;
+            g.h = groupStartH_;
+            groupOrderDirty_ = true;
+        }
     }
     endDrag();
     markDirty();
@@ -461,6 +496,333 @@ void NodeEditor::keyMulti(KeyEvent& e)
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  Groups
+// ─────────────────────────────────────────────────────────────────────────────
+
+int NodeEditor::addGroup(const String& title, float x, float y, float w, float h)
+{
+    NodeGroup g;
+    g.title = title;
+    groups_.push_back(std::move(g));
+    groupTitles_.resize(groups_.size());
+    const int id = groupCount() - 1;
+    setGroupRect(id, x, y, w, h);
+    updateFocusable();
+    return id;
+}
+
+int NodeEditor::groupAround(const ct::Vector<int>& nodes, const String& title)
+{
+    float minX = 0, minY = 0, maxX = 0, maxY = 0;
+    bool any = false;
+    for (int i: nodes)
+    {
+        if (i < 0 || i >= nodeCount()) continue;
+        const Node& n = nodes_[i];
+        const float r = n.x + n.w, b = n.y + nodeHeight(n);
+        minX = any ? fminf(minX, n.x) : n.x;
+        minY = any ? fminf(minY, n.y) : n.y;
+        maxX = any ? fmaxf(maxX, r) : r;
+        maxY = any ? fmaxf(maxY, b) : b;
+        any = true;
+    }
+    if (!any) return -1;
+    const float top = minY - kGroupMargin - kNodeHeaderH;
+    return addGroup(title, minX - kGroupMargin, top, maxX - minX + 2.0f * kGroupMargin, maxY + kGroupMargin - top);
+}
+
+void NodeEditor::removeGroup(int id)
+{
+    if (id < 0 || id >= groupCount()) return;
+    groups_.erase(groups_.begin() + id);
+    groupTitles_.erase(groupTitles_.begin() + id);
+    groupOrderDirty_ = true;
+    // The drag goes on with its frame, or ends with it
+    if (dragGroupId_ == id) endDrag();
+    else if (dragGroupId_ > id)
+        --dragGroupId_;
+    for (size_t i = 0; i < dragFrames_.size();)
+    {
+        if (dragFrames_[i].node == id)
+        {
+            dragFrames_.erase(dragFrames_.begin() + i);
+            continue;
+        }
+        if (dragFrames_[i].node > id) --dragFrames_[i].node;
+        ++i;
+    }
+    updateFocusable();
+    markDirty();
+}
+
+void NodeEditor::setGroupTitle(int id, const String& title)
+{
+    if (id < 0 || id >= groupCount() || groups_[id].title == title) return;
+    groups_[id].title = title;
+    markDirty();
+}
+
+void NodeEditor::setGroupColor(int id, const Color& c)
+{
+    if (id < 0 || id >= groupCount()) return;
+    groups_[id].color = c;
+    markDirty();
+}
+
+void NodeEditor::setGroupRect(int id, float x, float y, float w, float h)
+{
+    if (id < 0 || id >= groupCount()) return;
+    NodeGroup& g = groups_[id];
+    g.x = Math::sane(x, g.x, -1e7f, 1e7f);
+    g.y = Math::sane(y, g.y, -1e7f, 1e7f);
+    g.w = Math::sane(w, g.w, kGroupMinW, 1e7f);
+    g.h = Math::sane(h, g.h, kGroupMinH, 1e7f);
+    groupOrderDirty_ = true;
+    markDirty();
+}
+
+void NodeEditor::groupNodes(int id, ct::Vector<int>& out) const
+{
+    out.clear();
+    if (id < 0 || id >= groupCount()) return;
+    const NodeGroup& g = groups_[id];
+    for (int i = 0; i < nodeCount(); ++i)
+    {
+        const Node& n = nodes_[i];
+        if (n.x >= g.x && n.y >= g.y && n.x + n.w <= g.x + g.w && n.y + nodeHeight(n) <= g.y + g.h) out.push_back(i);
+    }
+}
+
+int NodeEditor::selectedGroup() const
+{
+    for (int i = 0; i < groupCount(); ++i)
+        if (groups_[i].selected) return i;
+    return -1;
+}
+
+void NodeEditor::deselectGroups()
+{
+    for (auto& g: groups_)
+    {
+        if (!g.selected) continue;
+        g.selected = false;
+        markDirty();
+    }
+}
+
+void NodeEditor::selectGroup(int id)
+{
+    deselectGroups();
+    if (id < 0 || id >= groupCount()) return;
+    for (auto& n: nodes_) n.selected = false;
+    groups_[id].selected = true;
+    markDirty();
+}
+
+void NodeEditor::orderGroups()
+{
+    if (!groupOrderDirty_ && groupOrder_.size() == groups_.size()) return;
+    groupOrderDirty_ = false;
+    groupOrder_.resize(groups_.size());
+    for (int i = 0; i < groupCount(); ++i) groupOrder_[i] = i;
+    ct::sort(groupOrder_.begin(), groupOrder_.end(), [this](int a, int b)
+            {
+                const float aa = groups_[a].w * groups_[a].h, ab = groups_[b].w * groups_[b].h;
+                return aa != ab ? aa > ab : a < b;
+            });
+}
+
+// The frame whose title bar or resize corner is at the point, the one painted on top first
+int NodeEditor::groupAt(float mx, float my, bool& corner)
+{
+    orderGroups();
+    const float grip = fmaxf(10.0f, kGroupCorner * zoom_);
+    for (size_t k = groupOrder_.size(); k-- > 0;)
+    {
+        const NodeGroup& g = groups_[groupOrder_[k]];
+        const float x = gx(g.x), y = gy(g.y), r = x + g.w * zoom_, b = y + g.h * zoom_;
+        if (mx < x || mx > r || my < y || my > b) continue;
+        corner = mx >= r - grip && my >= b - grip;
+        if (corner || my < y + kNodeHeaderH * zoom_) return groupOrder_[k];
+    }
+    return -1;
+}
+
+void NodeEditor::pressGroup(int id, bool corner, MouseEvent& e)
+{
+    ct::Vector<uint8_t> before;
+    if (multiSelect_) readSelection(before);
+    endDrag();
+    selectGroup(id);
+
+    const NodeGroup& g = groups_[id];
+    dragMode_ = corner ? DragMode::ResizeGroup : DragMode::MoveGroup;
+    dragGroupId_ = id;
+    dragStartX_ = e.x;
+    dragStartY_ = e.y;
+    groupStartX_ = g.x;
+    groupStartY_ = g.y;
+    groupStartW_ = g.w;
+    groupStartH_ = g.h;
+    // What is inside at the press goes with the frame; Alt takes the frame alone
+    if (!corner && !e.alt)
+    {
+        ct::Vector<int> inside;
+        groupNodes(id, inside);
+        for (int i: inside) dragGroup_.push_back({ i, nodes_[i].x, nodes_[i].y });
+        for (int i = 0; i < groupCount(); ++i)
+        {
+            const NodeGroup& o = groups_[i];
+            if (i != id && o.x >= g.x && o.y >= g.y && o.x + o.w <= g.x + g.w && o.y + o.h <= g.y + g.h)
+                dragFrames_.push_back({ i, o.x, o.y });
+        }
+    }
+    e.consumed = true;
+    const bool twice = e.clickCount >= 2 && !corner;
+    if (multiSelect_ && selectionDiffers(before) && WidgetApp::instance().emitGone(this, selectionSetChanged)) return;
+    // (a handler may have removed frames: dragGroupId_ follows the pressed one, or is -1)
+    if (dragGroupId_ < 0) return;
+    if (twice) onGroupActivated.emit(dragGroupId_);
+    else
+        onGroupSelected.emit(dragGroupId_);
+}
+
+void NodeEditor::moveGroupDrag(float x, float y)
+{
+    if (dragGroupId_ < 0 || dragGroupId_ >= groupCount()) return;
+    if (!dragStarted_ && fabsf(x - dragStartX_) < kDragThreshold && fabsf(y - dragStartY_) < kDragThreshold) return;
+    dragStarted_ = true;
+    const float dx = (x - dragStartX_) / zoom_, dy = (y - dragStartY_) / zoom_;
+    auto snap = [this](float v) { return gridSnap_ > 0 ? roundf(v / gridSnap_) * gridSnap_ : v; };
+    NodeGroup& g = groups_[dragGroupId_];
+    if (dragMode_ == DragMode::ResizeGroup)
+    {
+        const float r = snap(groupStartX_ + groupStartW_ + dx), b = snap(groupStartY_ + groupStartH_ + dy);
+        setGroupRect(dragGroupId_, g.x, g.y, r - g.x, b - g.y);
+        return;
+    }
+    g.x = snap(groupStartX_ + dx);
+    g.y = snap(groupStartY_ + dy);
+    const float mx = g.x - groupStartX_, my = g.y - groupStartY_;
+    for (const DragStart& s: dragFrames_)
+    {
+        if (s.node >= groupCount()) continue;
+        groups_[s.node].x = s.x + mx;
+        groups_[s.node].y = s.y + my;
+    }
+    for (const DragStart& s: dragGroup_)
+    {
+        if (s.node >= nodeCount()) continue;
+        nodes_[s.node].x = s.x + mx;
+        nodes_[s.node].y = s.y + my;
+    }
+    markDirty();
+}
+
+void NodeEditor::releaseGroup()
+{
+    ct::Vector<int> moved, frames;
+    for (const DragStart& s: dragGroup_)
+        if (s.node < nodeCount() && (nodes_[s.node].x != s.x || nodes_[s.node].y != s.y)) moved.push_back(s.node);
+    if (dragGroupId_ >= 0 && dragGroupId_ < groupCount())
+    {
+        const NodeGroup& g = groups_[dragGroupId_];
+        const bool changed = g.x != groupStartX_ || g.y != groupStartY_ || g.w != groupStartW_ || g.h != groupStartH_;
+        // highest first
+        for (size_t k = dragFrames_.size(); k-- > 0;)
+        {
+            const DragStart& s = dragFrames_[k];
+            if (changed && s.node > dragGroupId_ && s.node < groupCount()) frames.push_back(s.node);
+        }
+        if (changed) frames.push_back(dragGroupId_);
+        for (size_t k = dragFrames_.size(); k-- > 0;)
+        {
+            const DragStart& s = dragFrames_[k];
+            if (changed && s.node < dragGroupId_) frames.push_back(s.node);
+        }
+    }
+    endDrag();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t k = moved.size(); k-- > 0;)
+    {
+        const int i = moved[k];
+        if (i >= nodeCount()) continue;
+        if (app.emitGone(this, onNodeMoved, i, nodes_[i].x, nodes_[i].y)) return;
+    }
+    for (int i: frames)
+    {
+        if (i >= groupCount()) continue;
+        if (app.emitGone(this, onGroupMoved, i)) return;
+    }
+}
+
+bool NodeEditor::keyGroup(KeyEvent& e)
+{
+    const bool dragging = dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup;
+    if (dragging)
+    {
+        e.consumed = true;
+        if (e.key == Key::Escape) cancelDrag();
+        return true;
+    }
+    const int id = selectedGroup();
+    if (id < 0 || dragMode_ != DragMode::None) return false;
+    if (e.key == Key::Escape)
+    {
+        e.consumed = true;
+        deselectGroups();
+        return true;
+    }
+    if (e.key != Key::Delete) return false;
+    e.consumed = true;
+    if (editRequests_) onGroupDeleteRequested.emit(id);
+    else
+        removeGroup(id);
+    return true;
+}
+
+void NodeEditor::paintGroups(PaintContext& ctx, const Rect& view)
+{
+    if (groups_.empty()) return;
+    orderGroups();
+    setupFont(ctx, Color(230, 232, 240, 255));
+    ctx.font.scale = zoom_;
+    const float asc = ctx.font.GetAscender();
+    const float textH = ctx.font.GetFontSize();
+    const uint32_t fontId = ctx.fontStamp().id;
+    for (int id: groupOrder_)
+    {
+        const NodeGroup& g = groups_[id];
+        const float x = gx(g.x), y = gy(g.y), w = g.w * zoom_, h = g.h * zoom_;
+        if (x > view.x + view.w || y > view.y + view.h || x + w < view.x || y + h < view.y) continue;
+        const Color c = g.color;
+        const float bar = kNodeHeaderH * zoom_;
+        ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a * 45 / 255));
+        ctx.fillRect(x, y, w, h);
+        ctx.fill.SetColor(c.r, c.g, c.b, static_cast<uint8_t>(c.a * 150 / 255));
+        ctx.fillRect(x, y, w, bar);
+        const Color edge = g.selected ? Color(255, 200, 60, 255) : Color(c.r, c.g, c.b, c.a);
+        const float t = g.selected ? 2.0f : 1.0f;
+        ctx.fill.SetColor(edge.r, edge.g, edge.b, edge.a);
+        ctx.fillRect(x, y, w, t);
+        ctx.fillRect(x, y + h - t, w, t);
+        ctx.fillRect(x, y, t, h);
+        ctx.fillRect(x + w - t, y, t, h);
+        // the resize grip
+        const float grip = kGroupCorner * zoom_;
+        for (int i = 1; i <= 3; ++i)
+        {
+            const float len = grip * i / 3.0f;
+            ctx.fillRect(x + w - len, y + h - 4.0f * zoom_ * (4 - i), len, 1.0f);
+        }
+        ctx.font.SetColor(Color(230, 232, 240, 255));
+        ctx.printElided(Rect(x + 8 * zoom_, y, w - 16 * zoom_, bar), g.title, y + (bar - textH) * 0.5f + asc, asc,
+                groupTitles_[id], fontId);
+    }
+    ctx.font.scale = 1.0f;
+}
+
 void NodeEditor::paintBox(PaintContext& ctx)
 {
     const float ax = gx(boxAnchorX_), ay = gy(boxAnchorY_);
@@ -494,10 +856,20 @@ void NodeEditor::startFit()
     float zoom = 1.0f;
     float cx = 0.0f;
     float cy = 0.0f;
-    if (!nodes_.empty())
+    const bool any = !nodes_.empty() || !groups_.empty();
+    float right = 0.0f;
+    if (any)
     {
-        float minX = nodes_[0].x, maxX = nodes_[0].x + nodes_[0].w;
-        float minY = nodes_[0].y, maxY = nodes_[0].y + nodeHeight(nodes_[0]);
+        float minX = nodes_.empty() ? groups_[0].x : nodes_[0].x;
+        float minY = nodes_.empty() ? groups_[0].y : nodes_[0].y;
+        float maxX = minX, maxY = minY;
+        for (const auto& g: groups_)
+        {
+            minX = std::min(minX, g.x);
+            maxX = std::max(maxX, g.x + g.w);
+            minY = std::min(minY, g.y);
+            maxY = std::max(maxY, g.y + g.h);
+        }
         for (const auto& n: nodes_)
         {
             minX = std::min(minX, n.x);
@@ -505,23 +877,19 @@ void NodeEditor::startFit()
             minY = std::min(minY, n.y);
             maxY = std::max(maxY, n.y + nodeHeight(n));
         }
+        right = maxX;
         cx = (minX + maxX) * 0.5f;
         cy = (minY + maxY) * 0.5f;
         const float w = (maxX - minX) + 80.0f;
         const float h = (maxY - minY) + 80.0f;
         zoom = std::min(1.0f, std::min(b.w / w, b.h / h));
     }
-    const bool cropped = fitMinZoom_ > zoom && !nodes_.empty();
+    const bool cropped = fitMinZoom_ > zoom && any;
     if (cropped) zoom = fitMinZoom_;
     zoom_ = std::clamp(zoom, 0.2f, 4.0f);
     panX_ = cx - b.w * 0.5f / zoom_;
     panY_ = cy - b.h * 0.5f / zoom_;
-    if (cropped)
-    {
-        float maxX = nodes_[0].x + nodes_[0].w;
-        for (const auto& n: nodes_) maxX = std::max(maxX, n.x + n.w);
-        panX_ = maxX + 20.0f - b.w / zoom_;
-    }
+    if (cropped) panX_ = right + 20.0f - b.w / zoom_;
     fitPending_ = false;
     autoFit_ = true;
     fitW_ = b.w;
@@ -770,7 +1138,8 @@ NodeEditor::NodeHit NodeEditor::hitTest(float mx, float my) const
 void NodeEditor::onMousePress(MouseEvent& e)
 {
     // Another button does not break into a box or a group move
-    if (multiSelect_ && e.button != 0 && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))
+    if (e.button != 0 && (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup ||
+                                 (multiSelect_ && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))))
     {
         e.consumed = true;
         return;
@@ -817,6 +1186,21 @@ void NodeEditor::onMousePress(MouseEvent& e)
                     del = li;
                 }
             }
+        }
+        // The title bar of a frame, where no link or node is in front of it
+        bool corner = false;
+        const int frame = del < 0 && hitTest(e.x, e.y).node < 0 ? groupAt(e.x, e.y, corner) : -1;
+        if (frame >= 0 && !corner)
+        {
+            ct::Vector<uint8_t> before;
+            if (multiSelect_) readSelection(before);
+            selectGroup(frame);
+            if (multiSelect_ && selectionDiffers(before))
+            {
+                if (WidgetApp::instance().emitGone(this, selectionSetChanged) || frame >= groupCount()) return;
+            }
+            onGroupContextRequested.emit(frame, e.x, e.y);
+            return;
         }
         if (editRequests_)
         {
@@ -905,6 +1289,18 @@ void NodeEditor::onMousePress(MouseEvent& e)
         return;
     }
 
+    if (hit.node < 0 && !groups_.empty())
+    {
+        bool corner = false;
+        const int frame = groupAt(e.x, e.y, corner);
+        if (frame >= 0)
+        {
+            pressGroup(frame, corner, e);
+            return;
+        }
+    }
+    deselectGroups();
+
     // Node body hit → select + start move
     if (hit.node >= 0 && multiSelect_)
     {
@@ -960,6 +1356,14 @@ void NodeEditor::onMousePress(MouseEvent& e)
 
 void NodeEditor::onMouseRelease(MouseEvent& e)
 {
+    if (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup)
+    {
+        e.consumed = true;
+        if (e.button != 0) return;
+        markDirty();
+        releaseGroup();
+        return;
+    }
     if (multiSelect_ && (dragMode_ == DragMode::Box || dragMode_ == DragMode::MoveNode))
     {
         e.consumed = true;
@@ -1023,6 +1427,11 @@ void NodeEditor::onMouseMove(MouseEvent& e)
         panX_ = panStartX_ - dx;
         panY_ = panStartY_ - dy;
         markDirty();
+        e.consumed = true;
+    }
+    else if (dragMode_ == DragMode::MoveGroup || dragMode_ == DragMode::ResizeGroup)
+    {
+        moveGroupDrag(e.x, e.y);
         e.consumed = true;
     }
     else if ((dragMode_ == DragMode::Box || (dragMode_ == DragMode::MoveNode && multiSelect_)) && !dragStarted_ &&
@@ -1096,6 +1505,7 @@ void NodeEditor::onMouseScroll(MouseEvent& e)
 
 void NodeEditor::onKeyPress(KeyEvent& e)
 {
+    if (!groups_.empty() && keyGroup(e)) return;
     if (multiSelect_)
     {
         keyMulti(e);
@@ -1128,6 +1538,7 @@ void NodeEditor::paint(PaintContext& ctx)
     ctx.fillRect(b.x, b.y, b.w, b.h);
 
     paintGrid(ctx, b);
+    paintGroups(ctx, b);
     paintLinks(ctx, b);
     paintNodes(ctx, b);
     if (dragMode_ == DragMode::ConnectPin) paintDragLink(ctx);

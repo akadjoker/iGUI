@@ -18,6 +18,7 @@ namespace retained
 //  - Pan (middle-drag or left-drag on background) + zoom (scroll wheel)
 //  - Selection with highlight
 //  - Node drag with optional snap-to-grid
+//  - Titled frames around nodes, which move what is inside them
 //  - Smooth cubic-Bezier connection lines
 //
 //  Usage:
@@ -77,6 +78,15 @@ struct Link
     int dstNode = -1, dstPin = -1;
 };
 
+/// @brief A titled frame behind the nodes (a comment frame), in graph space.
+struct NodeGroup
+{
+    String title;
+    float x = 0, y = 0, w = 200, h = 120;
+    Color color = Color(90, 110, 160, 255);
+    bool selected = false;
+};
+
 /// @brief The cubic Bezier a link follows between two pins, in screen space, as a polyline.
 /// Starts exactly at (x0, y0) and ends exactly at (x1, y1) with a horizontal tangent at both;
 /// the number of points follows the length on screen and the reach of the handles follows @p zoom.
@@ -96,7 +106,7 @@ public:
     int addNode(const String& title, float x, float y);
     /// @brief Remove a node by ID.
     void removeNode(int nodeId);
-    /// @brief Remove all nodes and links.
+    /// @brief Remove all nodes, links and groups.
     void clearAll();
 
     /// @brief Get the number of nodes.
@@ -114,6 +124,37 @@ public:
     {
         return nodes_[id];
     }
+
+    // ── Groups ───────────────────────────────────────────────────────────
+    // A frame is selected by a click on its title bar. Only one kind is selected at a time: selecting
+    // a frame clears the node selection, and selecting nodes clears the frame.
+
+    /// @brief Add a frame; returns its id (an index, as for nodes).
+    int addGroup(const String& title, float x, float y, float w, float h);
+    /// @brief A frame around these nodes, with a margin and room for the title; -1 when no id is good.
+    int groupAround(const ct::Vector<int>& nodes, const String& title);
+    /// @brief Remove a frame; its nodes stay.
+    void removeGroup(int id);
+    /// @brief Get the number of frames.
+    int groupCount() const
+    {
+        return static_cast<int>(groups_.size());
+    }
+    /// @brief Get a frame; @p id must be a good one.
+    const NodeGroup& group(int id) const
+    {
+        return groups_[id];
+    }
+    void setGroupTitle(int id, const String& title);
+    void setGroupColor(int id, const Color& c);
+    /// @brief Move and size a frame (its nodes stay). A value that is not a number keeps the current one.
+    void setGroupRect(int id, float x, float y, float w, float h);
+    /// @brief The nodes whose whole rectangle is inside the frame; @p out is cleared first.
+    void groupNodes(int id, ct::Vector<int>& out) const;
+    /// @brief The selected frame, -1 when there is none.
+    int selectedGroup() const;
+    /// @brief Select one frame (a bad id: none); no signal.
+    void selectGroup(int id);
 
     /// @brief Set a node's header color.
     void setNodeHeader(int nodeId, const Color& c);
@@ -152,7 +193,7 @@ public:
     void setEditRequests(bool on)
     {
         editRequests_ = on;
-        acceptsFocus_ = on || multiSelect_;
+        updateFocusable();
     }
     bool editRequests() const
     {
@@ -221,6 +262,18 @@ public:
         markDirty();
     }
 
+    /// @brief Emitted by a click on the title bar of a frame.
+    Signal<int> onGroupSelected;
+    /// @brief Emitted at the release for each frame a drag moved or resized (the carried nodes emit
+    ///        onNodeMoved).
+    Signal<int> onGroupMoved;
+    /// @brief Edit requests: Delete on the selected frame.
+    Signal<int> onGroupDeleteRequested;
+    /// @brief Emitted by a double click on the title bar of a frame.
+    Signal<int> onGroupActivated;
+    /// @brief Right click on the title bar of a frame (frame, screen x and y).
+    Signal<int, float, float> onGroupContextRequested;
+
     /// @brief Emitted when a node is selected.
     Signal<int> onNodeSelected;
     /// @brief Multi selection: emitted once per user gesture that changed the set of selected nodes.
@@ -288,7 +341,9 @@ private:
         Pan,
         MoveNode,
         ConnectPin,
-        Box
+        Box,
+        MoveGroup,
+        ResizeGroup
     };
     DragMode dragMode_ = DragMode::None;
     void endDrag();
@@ -325,6 +380,32 @@ private:
     void cancelDrag();
     void keyMulti(KeyEvent& e);
     void paintBox(PaintContext& ctx);
+
+    // Groups
+    ct::Vector<NodeGroup> groups_;
+    ct::Vector<ElideMemo> groupTitles_;
+    ct::Vector<int> groupOrder_; // paint order: the larger first, so that a nested frame is above
+    bool groupOrderDirty_ = false;
+    int dragGroupId_ = -1;
+    float groupStartX_ = 0, groupStartY_ = 0, groupStartW_ = 0, groupStartH_ = 0;
+    ct::Vector<DragStart> dragFrames_; // the frames carried by the one dragged
+    static constexpr float kGroupMinW = 80;
+    static constexpr float kGroupMinH = 48;
+    static constexpr float kGroupMargin = 20;
+    static constexpr float kGroupCorner = 14;
+
+    void updateFocusable()
+    {
+        acceptsFocus_ = editRequests_ || multiSelect_ || !groups_.empty();
+    }
+    void deselectGroups();
+    void orderGroups();
+    int groupAt(float mx, float my, bool& corner);
+    void pressGroup(int id, bool corner, MouseEvent& e);
+    void moveGroupDrag(float x, float y);
+    void releaseGroup();
+    bool keyGroup(KeyEvent& e);
+    void paintGroups(PaintContext& ctx, const Rect& view);
 
     // Layout constants
     static constexpr float kNodeHeaderH = 24;
