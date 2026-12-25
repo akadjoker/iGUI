@@ -45,6 +45,8 @@ public:
     }
 
     // ── Floating position (absolute screen coords) ───────────────────────
+    /// @brief Where a window is that nobody placed; see WidgetApp::centerFloats.
+    static constexpr float kUnplaced = 50.0f;
     /// @brief Set absolute screen position. The rectangle of the window is there at once (moving a
     ///        window does not change how its content is laid out, so only the rectangle moves).
     void setFloatPos(float x, float y)
@@ -161,7 +163,7 @@ public:
 private:
     String title_;
     Widget* content_ = nullptr;
-    float floatX_ = 50, floatY_ = 50;
+    float floatX_ = kUnplaced, floatY_ = kUnplaced;
     float floatW_ = 300, floatH_ = 200;
     float titleBarH_ = 28.0f;
     bool closable_ = true;

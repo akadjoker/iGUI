@@ -16,6 +16,7 @@ namespace
 {
 // Space between a text and the edge of its room, at the right
 const float kTextPad = 4.0f;
+const float kActionWidth = 22.0f;
 // The memos of a row (PropertyGrid::memos_): the name, then the texts of the value (up to four, the
 // components of a vector)
 const size_t kName = 0;
@@ -1591,6 +1592,41 @@ int PropertyGrid::addButton(const String& name, ct::Function<void()> onClick, co
     return static_cast<int>(rows_.size()) - 1;
 }
 
+void PropertyGrid::setButtonIcon(int row, IconId icon)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].type != PropType::Button) return;
+    std::get<PropButton>(rows_[row].data).icon = icon;
+    markDirty();
+}
+
+void PropertyGrid::addRowAction(int row, IconId icon, const String& tooltip, ct::Function<void()> onClick)
+{
+    if (row < 0 || row >= (int) rows_.size()) return;
+    rows_[row].actions.push_back(RowAction{ icon, tooltip, std::move(onClick) });
+    markDirty();
+}
+
+float PropertyGrid::actionsWidth(const PropRow& row) const
+{
+    return row.actions.empty() ? 0.f : static_cast<float>(row.actions.size()) * kActionWidth + 2.f;
+}
+
+int PropertyGrid::actionAt(int row, float x) const
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].actions.empty()) return -1;
+    const Rect abs = absoluteRect();
+    const float from = x - (abs.x + abs.w - actionsWidth(rows_[row]));
+    const int at = static_cast<int>(from / kActionWidth);
+    return from >= 0.f && at < (int) rows_[row].actions.size() ? at : -1;
+}
+
+bool PropertyGrid::overLabelLine(int row, float x) const
+{
+    if (!labelDraggable_ || row < 0 || rows_[row].type == PropType::Section || rows_[row].type == PropType::Separator) return false;
+    const Rect abs = absoluteRect();
+    return std::abs(x - (abs.x + abs.w * labelRatio_)) <= 3.f;
+}
+
 int PropertyGrid::addSeparator()
 {
     PropRow r{ PropType::Separator, "", "", PropSeparator{} };
@@ -1778,6 +1814,50 @@ void PropertyGrid::setRowMarked(int row, bool marked)
     markDirty();
 }
 
+void PropertyGrid::setRowChanged(int row, bool changed)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].changed == changed) return;
+    rows_[row].changed = changed;
+    markDirty();
+}
+
+void PropertyGrid::setVectorLabels(int row, const char* first, const char* second, const char* third, const char* fourth)
+{
+    if (row < 0 || row >= (int) rows_.size()) return;
+    PropVec* d = std::get_if<PropVec>(&rows_[row].data);
+    if (!d) return;
+    const char* const labels[4] = { first, second, third, fourth };
+    for (int i = 0; i < 4; ++i) d->labels[i] = labels[i];
+    markDirty();
+}
+
+void PropertyGrid::setSectionIcon(int row, IconId icon, const Color& tint)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].type != PropType::Section) return;
+    PropSection& d = std::get<PropSection>(rows_[row].data);
+    d.icon = icon;
+    d.tint = tint;
+    markDirty();
+}
+
+void PropertyGrid::setSectionOpen(int row, bool open)
+{
+    if (row < 0 || row >= (int) rows_.size() || rows_[row].type != PropType::Section) return;
+    PropSection& d = std::get<PropSection>(rows_[row].data);
+    if (d.expanded == open) return;
+    d.expanded = open;
+    visDirty_ = true;
+    invalidateLayout();
+    markDirty();
+}
+
+void PropertyGrid::toggleSection(int row)
+{
+    const bool open = !std::get<PropSection>(rows_[row].data).expanded;
+    setSectionOpen(row, open);
+    sectionToggled.emit(row, open); // (last)
+}
+
 int PropertyGrid::rowAt(float y) const
 {
     const Rect abs = absoluteRect();
@@ -1870,7 +1950,7 @@ void PropertyGrid::commitEdit()
     // The number as a person typed it ('.' or ',' for the decimal point, see numtext::parseDecimal); text that is not one keeps the editor open. It is
     // brought into the row's own [min, max] below, so a value that is too big or too small for the row (or for an int) shows the limit.
     double typed = 0.0;
-    if (r.type != PropType::String && !numtext::parseDecimal(editBuf_, typed)) return;
+    if (r.type != PropType::String && !numtext::parseExpression(editBuf_, typed)) return;
     switch (r.type)
     {
         case PropType::String:
@@ -1937,7 +2017,7 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
     const auto& row = rows_[idx];
     float labelW = abs.w * labelRatio_;
     float valueX = abs.x + labelW;
-    float valueW = abs.w - labelW;
+    float valueW = abs.w - labelW - actionsWidth(row);
 
     ctx.font.SetFontSize(t.fontSize);
     ctx.font.SetBatch(&ctx.text);
@@ -1948,6 +2028,21 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
     const uint32_t fontId = ctx.fontStamp().id;
     if (memos_.size() < rows_.size() * kMemosPerRow) memos_.resize(rows_.size() * kMemosPerRow);
     ElideMemo* const memo = &memos_[static_cast<size_t>(idx) * kMemosPerRow];
+
+    const auto paintActions = [&]()
+    {
+        float x = abs.x + abs.w - actionsWidth(row);
+        for (size_t i = 0; i < row.actions.size(); ++i, x += kActionWidth)
+        {
+            if (hoveredRow_ == idx && hoveredAction_ == static_cast<int>(i))
+            {
+                ctx.fill.SetColor(t.buttonHover.r, t.buttonHover.g, t.buttonHover.b, t.buttonHover.a);
+                ctx.fillRoundedRect(x, y + 1.f, kActionWidth, rowHeight_ - 2.f, 3.f);
+            }
+            ctx.drawIcon(row.actions[i].icon, x + (kActionWidth - 16.f) * 0.5f, y + (rowHeight_ - 16.f) * 0.5f, 16.f, t.iconColor);
+        }
+        if (!row.actions.empty()) ctx.font.SetBatch(&ctx.text);
+    };
 
     // ── Section header ───────────────────────────────────────────────────
     if (row.type == PropType::Section)
@@ -1970,8 +2065,16 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         else
             ctx.fillTriangle(tx + 1, tcy - ts * 0.5f, tx + 1, tcy + ts * 0.5f, tx + ts, tcy);
         ctx.font.SetColor(t.textColor);
-        const float nameX = tx + ts + 4.f;
-        ctx.printElided({ nameX, y, abs.x + abs.w - kTextPad - nameX, rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
+        float nameX = tx + ts + 4.f;
+        if (ds.icon != IconId::None)
+        {
+            const float size = rowHeight_ - 8.f;
+            ctx.drawIcon(ds.icon, nameX + 1.f, y + 4.f, size, ds.tint);
+            nameX += size + 7.f;
+        }
+        paintActions();
+        ctx.font.SetColor(t.textColor);
+        ctx.printElided({ nameX, y, abs.x + abs.w - actionsWidth(row) - kTextPad - nameX, rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
         return;
     }
 
@@ -1999,9 +2102,26 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         ctx.fillRect(abs.x, y + 1.0f, 3.0f, rowHeight_ - 2.0f);
     }
 
+    if (row.changed)
+    {
+        const float middle = labelInset_ * 0.5f + 1.f;
+        const bool arrow = idx == hoveredRow_ && resetIcon_ != IconId::None;
+        const float size = std::min(labelInset_ - 2.f, 14.f);
+        if (arrow && size > 6.f)
+            ctx.drawIcon(resetIcon_, abs.x + middle - size * 0.5f, y + (rowHeight_ - size) * 0.5f, size, t.iconColor);
+        else
+        {
+            ctx.fill.SetColor(t.focusColor.r, t.focusColor.g, t.focusColor.b, 255);
+            ctx.fill.Circle(abs.x + middle, y + rowHeight_ * 0.5f, 2.5f, true);
+        }
+        ctx.font.SetBatch(&ctx.text);
+    }
+
+    paintActions();
+
     // Label
     ctx.font.SetColor(idx == selectedRow_ ? t.selectionText : t.textColor);
-    ctx.printElided({ abs.x + 8.f, y, labelW - 8.f - kTextPad, rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
+    ctx.printElided({ abs.x + labelInset_, y, labelW - labelInset_ - kTextPad, rowHeight_ }, row.name, textY, asc, memo[kName], fontId);
 
     // Column separator
     ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, 50);
@@ -2122,16 +2242,21 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
             int nc = d.components;
             static const Color ccs[] = { { 180, 60, 60, 200 }, { 60, 140, 60, 200 },
                 { 60, 80, 180, 200 }, { 140, 120, 60, 200 } };
-            static const char* cls[] = { "X", "Y", "Z", "W" };
             float gap = 2.f, compW = (valW - gap * (nc - 1)) / nc;
             for (int c = 0; c < nc; ++c)
             {
                 float cx2 = valTextX + c * (compW + gap);
+                if (row.dragStep > 0.0f)
+                {
+                    // A drag that is by the pixel has no range to show: the number has the whole box.
+                    paintNumber(ctx, { cx2, y + 2, compW, rowHeight_ - 4 }, d, c, textY);
+                    continue;
+                }
                 char buf[32];
                 if (d.integer)
-                    numtext::cformat(buf, 32, "%s %d", cls[c], static_cast<int>(std::lround(d.value[c])));
+                    numtext::cformat(buf, 32, "%s %d", d.labels[c], static_cast<int>(std::lround(d.value[c])));
                 else
-                    numtext::cformat(buf, 32, "%s %.1f", cls[c], d.value[c]);
+                    numtext::cformat(buf, 32, "%s %.1f", d.labels[c], d.value[c]);
                 Color bc = ccs[c];
                 if (draggingSlider_ && activeRow_ == idx && dragComponent_ == c)
                     bc = Color(std::min(255, bc.r + 30), std::min(255, bc.g + 30),
@@ -2147,11 +2272,17 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
             ctx.fillRoundedRect(valTextX, y + 2, valW, rowHeight_ - 4, 3.f);
             ctx.line.SetColor(t.borderColor.r, t.borderColor.g, t.borderColor.b, t.borderColor.a);
             ctx.lineRoundedRect(valTextX, y + 2, valW, rowHeight_ - 4, 3.f);
+            const IconId icon = std::get<PropButton>(row.data).icon;
+            const float iconW = icon != IconId::None ? 22.f : 0.f;
             float tw = ctx.font.GetTextWidth(row.name.c_str());
+            const float textX = valTextX + std::max(3.f, (valW - tw - iconW) * 0.5f);
+            if (icon != IconId::None)
+            {
+                ctx.drawIcon(icon, textX, y + (rowHeight_ - 16.f) * 0.5f, 16.f, t.iconColor);
+                ctx.font.SetBatch(&ctx.text);
+            }
             ctx.font.SetColor(t.textColor);
-            if (tw <= valW - 6.f) ctx.font.Print(row.name.c_str(), valTextX + (valW - tw) * 0.5f, textY);
-            else
-                ctx.printElided({ valTextX + 3, y, valW - 6, rowHeight_ }, row.name, textY, asc, memo[kValue], fontId);
+            ctx.printElided({ textX + iconW, y, valTextX + valW - textX - iconW, rowHeight_ }, row.name, textY, asc, memo[kValue], fontId);
             break;
         }
         case PropType::Separator:
@@ -2193,6 +2324,52 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         default:
             break;
     }
+}
+
+// The number of a component at the right of its box, with the decimals there is room for and the letter while there is
+// room for it too: it is never cut.
+void PropertyGrid::paintNumber(PaintContext& ctx, const Rect& box, const PropVec& data, int component, float textY)
+{
+    static const Color kEdges[] = { { 214, 84, 84, 255 }, { 92, 176, 92, 255 }, { 92, 124, 230, 255 }, { 190, 160, 80, 255 } };
+    const auto& t = Theme::instance();
+    ctx.fill.SetColor(t.inputBg.r, t.inputBg.g, t.inputBg.b, t.inputBg.a);
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.line.SetColor(t.inputBorder.r, t.inputBorder.g, t.inputBorder.b, t.inputBorder.a);
+    ctx.lineRect(box.x, box.y, box.w, box.h);
+    const Color& edge = kEdges[component];
+    ctx.fill.SetColor(edge.r, edge.g, edge.b, edge.a);
+    ctx.fillRect(box.x, box.y, 3.f, box.h);
+
+    const float left = box.x + 6.f, right = box.x + box.w - 4.f;
+    char text[48];
+    float width = 0.f;
+    for (int decimals = data.integer ? 0 : 3; decimals >= 0; --decimals)
+    {
+        int length = numtext::fixedInto(text, sizeof(text), data.value[component], decimals);
+        if (length >= static_cast<int>(sizeof(text))) length = numtext::generalInto(text, sizeof(text), data.value[component], 4);
+        else if (decimals > 0)
+        {
+            while (text[length - 1] == '0') --length;
+            if (text[length - 1] == '.') --length;
+            text[length] = '\0';
+        }
+        if (strcmp(text, "-0") == 0) strcpy(text, "0");
+        width = ctx.font.GetTextWidth(text);
+        if (width <= right - left) break;
+    }
+    if (width > right - left)
+    {
+        numtext::generalInto(text, sizeof(text), data.value[component], 2);
+        width = ctx.font.GetTextWidth(text);
+    }
+    const char* label = data.labels[component];
+    if (ctx.font.GetTextWidth(label) + 4.f + width <= right - left)
+    {
+        ctx.font.SetColor(t.textSecondary);
+        ctx.font.Print(label, left, textY);
+    }
+    ctx.font.SetColor(t.inputText);
+    ctx.font.Print(text, right - width, textY);
 }
 
 void PropertyGrid::paintDescPanel(PaintContext& ctx, const Rect& abs)
@@ -2257,7 +2434,7 @@ void PropertyGrid::placeSpins(float gridY, float gh)
         spin->setVisible(shown);
         if (!shown) continue;
         spin->setRect({ labelW + pad, vi * rowHeight_ - scrollOffset_ + 1.f,
-            rect_.w - labelW - pad * 2, rowHeight_ - 2.f });
+            rect_.w - labelW - actionsWidth(row) - pad * 2, rowHeight_ - 2.f });
         if (!spin->isGrabbing() && spin->value() != value) spin->setValueNoSignal(value);
     }
 }
@@ -2318,14 +2495,31 @@ void PropertyGrid::onMousePress(MouseEvent& e)
     if (idx < 0) return;
     auto& row = rows_[idx];
 
+    const int action = actionAt(idx, e.x);
+    if (action >= 0)
+    {
+        // A copy: the command may make the rows again, or take the grid out of the tree.
+        const ct::Function<void()> run = row.actions[static_cast<size_t>(action)].onClick;
+        if (run) run();
+        return;
+    }
+    if (overLabelLine(idx, e.x))
+    {
+        if (editing_) commitEdit();
+        draggingLabel_ = true;
+        return;
+    }
     if (row.type == PropType::Section)
     {
-        std::get<PropSection>(row.data).expanded = !std::get<PropSection>(row.data).expanded;
-        visDirty_ = true;
-        markDirty();
+        toggleSection(idx);
         return;
     }
     if (row.type == PropType::Separator) return;
+    if (row.changed && e.x < abs.x + labelInset_)
+    {
+        resetRequested.emit(idx); // (last)
+        return;
+    }
 
     if (selectedRow_ != idx)
     {
@@ -2336,7 +2530,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
 
     float labelW = abs.w * labelRatio_, valueX = abs.x + labelW;
     if (e.x < valueX) return;
-    float valueW = abs.w - labelW, pad = 4.f, valTextX = valueX + pad, valW = valueW - pad * 2;
+    float valueW = abs.w - labelW - actionsWidth(row), pad = 4.f, valTextX = valueX + pad, valW = valueW - pad * 2;
 
     switch (row.type)
     {
@@ -2478,6 +2672,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
 
 void PropertyGrid::onMouseRelease(MouseEvent& e)
 {
+    draggingLabel_ = false;
     if (draggingSlider_)
     {
         draggingSlider_ = false;
@@ -2505,11 +2700,21 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
     if (!visible_ || !isEnabledInTree()) return;
     Rect abs = absoluteRect();
 
+    if (draggingLabel_)
+    {
+        e.consumed = true;
+        const float ratio = abs.w > 1.f ? clamp((e.x - abs.x) / abs.w, 0.2f, 0.7f) : labelRatio_;
+        if (ratio == labelRatio_) return;
+        setLabelRatio(ratio);
+        labelRatioChanged.emit(ratio); // (last)
+        return;
+    }
+
     if (draggingSlider_ && activeRow_ >= 0 && activeRow_ < (int) rows_.size())
     {
         e.consumed = true;
         auto& row = rows_[activeRow_];
-        float labelW = abs.w * labelRatio_, valueX = abs.x + labelW, valueW = abs.w - labelW;
+        float labelW = abs.w * labelRatio_, valueX = abs.x + labelW, valueW = abs.w - labelW - actionsWidth(row);
         float pad = 4.f, valTextX = valueX + pad, valW = valueW - pad * 2;
         float mn = 0, mx2 = 1, sliderX = valTextX, sliderW = valW;
         if (row.type == PropType::Float)
@@ -2593,17 +2798,23 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
     if (abs.contains(e.x, e.y) && e.y < abs.y + gridHeight())
     {
         int idx = hitRow(e.y - abs.y);
-        if (idx != hoveredRow_)
+        const int action = actionAt(idx, e.x);
+        if (idx != hoveredRow_ || action != hoveredAction_)
         {
+            if (action >= 0) setTooltip(rows_[idx].actions[static_cast<size_t>(action)].tooltip);
+            else if (hoveredAction_ >= 0)
+                setTooltip("");
             hoveredRow_ = idx;
+            hoveredAction_ = action;
             markDirty();
         }
+        if (labelDraggable_) setCursor(overLabelLine(idx, e.x) ? CursorType::SizeH : CursorType::Arrow);
     }
     else
     {
         if (hoveredRow_ != -1)
         {
-            hoveredRow_ = -1;
+            hoveredRow_ = hoveredAction_ = -1;
             markDirty();
         }
     }
@@ -2712,9 +2923,8 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 auto& row = rows_[selectedRow_];
                 if (row.type == PropType::Section)
                 {
-                    auto& ds = std::get<PropSection>(row.data);
-                    ds.expanded = !ds.expanded;
-                    visDirty_ = true;
+                    toggleSection(selectedRow_);
+                    return;
                 }
                 else if (row.type == PropType::String || row.type == PropType::Float ||
                          row.type == PropType::Int)

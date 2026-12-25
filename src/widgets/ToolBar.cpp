@@ -358,9 +358,10 @@ bool ToolBar::isItemDraggable(int id) const
 Widget::Vec2f ToolBar::sizeHint() const
 {
     float w = 0;
-    for (const auto& it: items_)
+    for (size_t i = 0; i < items_.size(); ++i)
     {
-        if (!it.visible) continue;
+        const Item& it = items_[i];
+        if (!takesRoom(i)) continue;
         switch (it.type)
         {
             case ItemType::Button:
@@ -378,6 +379,28 @@ Widget::Vec2f ToolBar::sizeHint() const
     return { w, btnSize_ + 4.f };
 }
 
+// Not for a separator whose neighbours are all hidden: the group before it, or everything after it.
+bool ToolBar::takesRoom(size_t index) const
+{
+    if (!items_[index].visible) return false;
+    if (items_[index].type != ItemType::Separator) return true;
+    bool any = false, shown = false;
+    for (size_t i = index; i-- > 0 && items_[i].type != ItemType::Separator;)
+    {
+        any = true;
+        shown = shown || items_[i].visible;
+    }
+    if (any && !shown) return false;
+    any = shown = false;
+    for (size_t i = index + 1; i < items_.size() && !shown; ++i)
+    {
+        if (items_[i].type == ItemType::Separator) continue;
+        any = true;
+        shown = items_[i].visible;
+    }
+    return !any || shown;
+}
+
 void ToolBar::layout()
 {
     // Compute rects for all items (local coordinates)
@@ -389,9 +412,10 @@ void ToolBar::layout()
     // Count spacers for flex distribution
     int spacerCount = 0;
     float fixedW = 0;
-    for (const auto& it: items_)
+    for (size_t i = 0; i < items_.size(); ++i)
     {
-        if (!it.visible) continue;
+        const Item& it = items_[i];
+        if (!takesRoom(i)) continue;
         switch (it.type)
         {
             case ItemType::Button:
@@ -410,9 +434,10 @@ void ToolBar::layout()
     float totalSpace = rect_.w - 4.f;
     float spacerW = (spacerCount > 0) ? std::max(4.f, (totalSpace - fixedW) / spacerCount) : 0.f;
 
-    for (auto& it: items_)
+    for (size_t i = 0; i < items_.size(); ++i)
     {
-        if (!it.visible)
+        Item& it = items_[i];
+        if (!takesRoom(i))
         {
             it.rect = { 0, 0, 0, 0 };
             continue;
@@ -606,7 +631,7 @@ void ToolBar::paint(PaintContext& ctx)
                 float iy = ir.y + (ir.h - iconSz) * 0.5f;
 
                 Color iconTint = it.enabled ? t.toolbarIcon : t.toolbarIconDisabled;
-                if (coloredIcons_)
+                if (coloredIcons_ || (it.iconIndex < 0 && ig::retained::imageIconColored(it.iconId)))
                 {
                     // their own colours; how faint they are says the state
                     const bool idleToggle = it.type == ItemType::Toggle && !it.checked && !it.hovered;
@@ -641,6 +666,7 @@ void ToolBar::paint(PaintContext& ctx)
             }
             case ItemType::Separator:
             {
+                if (it.rect.w <= 0.f) break;
                 float sx = ir.x + ir.w * 0.5f;
                 float sy1 = ir.y + 3.f;
                 float sy2 = ir.y + ir.h - 3.f;

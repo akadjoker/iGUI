@@ -691,6 +691,7 @@ struct ImageIcon
     TextureHandle texture;
     Rect uv;
     ct::Vector<ImageIconSize> sizes;
+    bool colored = false;
 };
 
 ct::Vector<ImageIcon>& imageIcons()
@@ -702,7 +703,7 @@ ct::Vector<ImageIcon>& imageIcons()
 
 IconId registerImageIcon(TextureHandle texture, const Rect& uv)
 {
-    imageIcons().push_back(ImageIcon{ texture, uv, {} });
+    imageIcons().push_back(ImageIcon{ texture, uv, {}, false });
     return static_cast<IconId>(
             static_cast<int>(IconId::COUNT) + static_cast<int>(imageIcons().size()));
 }
@@ -742,6 +743,20 @@ bool imageIcon(IconId id, float pixels, TextureHandle& texture, Rect& uv, float&
     uv = best->uv;
     pictured = best->pixels;
     return true;
+}
+
+void setImageIconColored(IconId id, bool colored)
+{
+    const int index = static_cast<int>(id) - static_cast<int>(IconId::COUNT) - 1;
+    if (index >= 0 && index < static_cast<int>(imageIcons().size()))
+        imageIcons()[static_cast<size_t>(index)].colored = colored;
+}
+
+bool imageIconColored(IconId id)
+{
+    const int index = static_cast<int>(id) - static_cast<int>(IconId::COUNT) - 1;
+    return index >= 0 && index < static_cast<int>(imageIcons().size()) &&
+           imageIcons()[static_cast<size_t>(index)].colored;
 }
 
 int listKeyTarget(int key, int current, int count, int page)
@@ -794,7 +809,8 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
             bb.x = std::floor(x * pixelScale + 0.5f) / pixelScale;
             bb.y = std::floor(y * pixelScale + 0.5f) / pixelScale;
         }
-        drawImage(imageTexture, bb, imageUv, tint);
+        const bool colored = ig::retained::imageIconColored(id);
+        drawImage(imageTexture, bb, imageUv, colored ? Color(255, 255, 255, tint.a) : tint);
         return;
     }
 

@@ -536,6 +536,14 @@ void FileDialog::buildUI()
     okButton_ = bottomBar_->createChild<Button>("Open");
     okButton_->setSize(70, 0);
     okButton_->clicked.connect([this] { onOk(); });
+    if (dialogIcons().accept != IconId::None)
+    {
+        cancelButton_->setIconId(dialogIcons().cancel);
+        okButton_->setIconId(dialogIcons().accept);
+        okButton_->setLook(Button::Look::Primary);
+        cancelButton_->setSize(96, 0);
+        okButton_->setSize(96, 0);
+    }
 
     // Status
     statusLabel_ = mainLayout_->createChild<Label>("");

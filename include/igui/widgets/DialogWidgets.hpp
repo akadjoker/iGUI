@@ -29,6 +29,14 @@ namespace retained
 //                        []() { /* confirmed */ });
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// The icons of the buttons that end the ready-made dialogs (a message, a question, a file): the words stay. None for no icon.
+struct DialogIcons
+{
+    IconId accept = IconId::None;
+    IconId cancel = IconId::None;
+};
+DialogIcons& dialogIcons();
+
 class Dialog : public Widget
 {
 public:

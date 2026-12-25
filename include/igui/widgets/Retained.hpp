@@ -415,6 +415,11 @@ bool imageIcon(IconId id, TextureHandle& texture, Rect& uv);
 void addImageIconSize(IconId id, float pixels, TextureHandle texture, const Rect& uv);
 // The picture for that many pixels, and its own size (0: the icon has no sizes).
 bool imageIcon(IconId id, float pixels, TextureHandle& texture, Rect& uv, float& pictured);
+// An icon with colours of its own is never tinted by the theme or by a widget: of a tint it takes how
+// opaque it is. Where a disabled one stands, widgets draw it with that share of its opacity.
+void setImageIconColored(IconId id, bool colored);
+bool imageIconColored(IconId id);
+constexpr float kDisabledIconAlpha = 0.35f;
 
 struct FontGlyph
 {

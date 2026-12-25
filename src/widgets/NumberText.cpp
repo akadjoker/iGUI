@@ -78,6 +78,90 @@ bool parseDecimal(const char* text, size_t length, double& out)
     return true;
 }
 
+namespace
+{
+
+struct Expression
+{
+    const char* at;
+    const char* end;
+    int depth = 0;
+    bool good = true;
+
+    char next()
+    {
+        while (at < end && isBlank(*at)) ++at;
+        return at < end ? *at : '\0';
+    }
+    double wrong()
+    {
+        good = false;
+        return 0.0;
+    }
+    double factor()
+    {
+        const char c = next();
+        if (c == '-' || c == '+' || c == '(')
+        {
+            if (++depth > 64) return wrong();
+            ++at;
+            double value = c == '(' ? sum() : factor();
+            --depth;
+            if (c == '-') value = -value;
+            if (c != '(') return value;
+            if (next() != ')') return wrong();
+            ++at;
+            return value;
+        }
+        const char* start = at;
+        while (at < end && (isDigit(*at) || *at == '.' || *at == ',')) ++at;
+        if (at < end && (*at == 'e' || *at == 'E'))
+        {
+            ++at;
+            if (at < end && (*at == '-' || *at == '+')) ++at;
+            while (at < end && isDigit(*at)) ++at;
+        }
+        double value = 0.0;
+        return parseDecimal(start, static_cast<size_t>(at - start), value) ? value : wrong();
+    }
+    double product()
+    {
+        double value = factor();
+        for (char c = next(); good && (c == '*' || c == '/'); c = next())
+        {
+            ++at;
+            const double other = factor();
+            value = c == '*' ? value * other : value / other;
+        }
+        return value;
+    }
+    double sum()
+    {
+        double value = product();
+        for (char c = next(); good && (c == '+' || c == '-'); c = next())
+        {
+            ++at;
+            const double other = product();
+            value = c == '+' ? value + other : value - other;
+        }
+        return value;
+    }
+};
+
+} // namespace
+
+bool parseExpression(const String& text, double& out)
+{
+    if (parseDecimal(text, out)) return true;
+    if (text.size() > 200) return false;
+    Expression expression{ text.c_str(), text.c_str() + text.size() };
+    const double value = expression.sum();
+    if (!expression.good || expression.next() != '\0' || expression.at != expression.end) return false;
+    if (!(value - value == 0.0)) return false; // a division by zero
+    out = value;
+    return true;
+}
+
 bool parseClamped(const String& text, double lo, double hi, double& out, bool* clamped)
 {
     double v = 0.0;
