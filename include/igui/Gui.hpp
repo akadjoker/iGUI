@@ -152,12 +152,24 @@ struct TreeStyle
     // The row's hover and click cover the whole width it is given, not just the
     // label (the SpanAvailWidth flag): what a tree row in a list wants.
     bool spanAvailWidth;
+    // A treeNode with the background of a header (the Framed flag); a
+    // collapsingHeader always has it.
+    bool framed;
+    // The row's background, hover and click cover the content width from its left
+    // edge, whatever the indentation (the SpanFullWidth flag).
+    bool spanFullWidth;
+    // treeNode with keyboard navigation: Left closes an open node and from a closed
+    // one goes to its parent, the nearest node above indented less; Right opens.
+    bool navLeftJumpsToParent;
 
     TreeStyle()
             : bullet(false),
               selected(false),
               openOnArrow(false),
-              spanAvailWidth(false)
+              spanAvailWidth(false),
+              framed(false),
+              spanFullWidth(false),
+              navLeftJumpsToParent(false)
     {
     }
 };
@@ -1058,8 +1070,24 @@ public:
     ///        Shift, Control+A, and the arrows with Shift or Control. True when it changed.
     bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
             const Rect& bounds);
+    /// @brief Looks of a combo header and its popup (beginCombo and comboBox).
+    struct ComboFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// The header has no arrow.
+            NoArrowButton = 1u << 0,
+            /// The header is only a square arrow button; the width given is the popup's.
+            NoPreview = 1u << 1,
+            /// The header is as wide as its preview text; the width given is ignored.
+            WidthFitPreview = 1u << 2,
+            /// A popup wider than the header ends where the header ends and grows leftwards.
+            PopupAlignLeft = 1u << 3
+        };
+    };
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
-            const Rect& bounds);
+            const Rect& bounds, unsigned flags = ComboFlags::None);
     // ── Escolha múltipla ─────────────────────────────────────────────────────
     // O BeginMultiSelect do ImGui sem o modelo de seleção dele: quem sabe o que
     // está escolhido é a aplicação (um bool por item, o span), e o bloco só lhe
@@ -1123,7 +1151,8 @@ public:
     // sítio (selectable, button, slider). O popup tem a largura do cabeçalho e no
     // máximo visibleItems linhas, como o HeightRegular do ImGui (8); o que não
     // couber é cortado (não há scroll).
-    bool beginCombo(StringView label, StringView preview, const Rect& bounds, int visibleItems = 8);
+    bool beginCombo(StringView label, StringView preview, const Rect& bounds, int visibleItems = 8,
+            unsigned flags = ComboFlags::None);
     void endCombo();
     // O SetItemDefaultFocus do ImGui: o último item submetido é o que deve ficar à
     // vista quando a lista de um combo abre. É o que um combo faz com o item
@@ -1465,7 +1494,8 @@ public:
             const char* format = nullptr,
             unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
-    bool colorEdit(StringView label, Color& value, const Rect& bounds);
+    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar and PickerHueWheel.
+    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u);
     // A colour swatch with the label next to it, for a widget that opens the
     // picker (colorEdit) somewhere else. Returns true when the swatch is clicked.
     bool colorButton(StringView label, const Color& value, const Rect& bounds);
@@ -1814,13 +1844,26 @@ public:
     // vem dos dados (amostras NaN sao ignoradas). A serie e reduzida a uma
     // coluna por pixel quando tem mais amostras do que isso. Devolve o indice
     // logico da amostra sob o ponteiro (0 = a primeira desenhada), ou -1.
+    /// @brief A scale bound taken from the data (FLT_MAX, as in ImGui).
+    static constexpr float PlotAutoScale = 3.402823466e+38f;
     int plotLines(StringView label, const float* values, int count, const Rect& bounds,
             int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
-            float scaleMax = 0.0f);
+            float scaleMax = 0.0f, int stride = static_cast<int>(sizeof(float)));
     // As barras nascem na linha do zero (no fundo quando a escala nao e negativa).
+    // Either scale bound may be PlotAutoScale: only that side comes from the data.
+    // stride is the distance in bytes between samples (0 repeats the first one).
     int plotHistogram(StringView label, const float* values, int count, const Rect& bounds,
             int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
+            float scaleMax = 0.0f, int stride = static_cast<int>(sizeof(float)));
+    /// @brief The sample at `index` (0 .. count - 1) of a plot that reads through a function.
+    typedef float (*PlotGetter)(void* user, int index);
+    /// @brief The same plots over a getter, without an array of floats.
+    int plotLines(StringView label, PlotGetter getter, void* user, int count, const Rect& bounds,
+            int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
             float scaleMax = 0.0f);
+    int plotHistogram(StringView label, PlotGetter getter, void* user, int count,
+            const Rect& bounds, int offset = 0, StringView overlay = StringView(),
+            float scaleMin = 0.0f, float scaleMax = 0.0f);
     // Draws an application-modal OK or OK/Cancel message box above all windows.
     MessageBoxResult messageBox(StringView title, StringView message, bool& open,
             bool showCancel = false);
@@ -1938,10 +1981,11 @@ public:
     bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
             float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
-            float width = 0.0f);
+            float width = 0.0f, unsigned flags = ComboFlags::None);
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
-    bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8);
+    bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,
+            unsigned flags = ComboFlags::None);
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
             float width = 0.0f, unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt(StringView label, int& value, int minimum, int maximum, float width = 0.0f,
@@ -2036,7 +2080,8 @@ public:
     bool inputFloat(StringView label, float& value, float width = 0.0f, int precision = 6,
             const char* format = nullptr,
             unsigned flags = 0u);
-    bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f);
+    bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f,
+            unsigned flags = 0u);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
     struct ColorEditFlags
     {
@@ -2050,11 +2095,30 @@ public:
             /// Only the swatch and the label.
             NoInputs = 1u << 2,
             /// The swatch opens no picker.
-            NoPicker = 1u << 3
+            NoPicker = 1u << 3,
+            /// The label names the widget but is not drawn.
+            NoLabel = 1u << 4,
+            /// A translucent swatch shows a checkerboard behind the colour.
+            AlphaPreview = 1u << 5,
+            /// As AlphaPreview, with the left half of the swatch opaque.
+            AlphaPreviewHalf = 1u << 6,
+            /// What the fields show; RGB when none is set.
+            DisplayRgb = 1u << 7,
+            DisplayHsv = 1u << 8,
+            /// One field, #RRGGBB or #RRGGBBAA; it applies once the digits are complete.
+            DisplayHex = 1u << 9,
+            /// Fields 0..255, to override a default of Float.
+            Uint8 = 1u << 10,
+            /// The picker's hue: a bar beside the square (default) or a wheel around a triangle.
+            PickerHueBar = 1u << 11,
+            PickerHueWheel = 1u << 12
         };
     };
     // A property row: one draggable field per channel, a swatch that opens the
     // picker in a popup, and the label.
+    /// @brief Default display, type, picker and preview flags of colorEdit3/4 and the
+    /// picker. A flag given in a call wins over the default of its group.
+    void setColorEditOptions(unsigned flags);
     bool colorEdit3(StringView label, float* rgb, float width = 0.0f,
             unsigned flags = ColorEditFlags::None);
     bool colorEdit4(StringView label, float* rgba, float width = 0.0f,
@@ -2248,10 +2312,18 @@ public:
             StringView overlay = StringView());
     int plotLines(StringView label, const float* values, int count, float width = 0.0f,
             float height = 0.0f, int offset = 0, StringView overlay = StringView(),
-            float scaleMin = 0.0f, float scaleMax = 0.0f);
+            float scaleMin = 0.0f, float scaleMax = 0.0f,
+            int stride = static_cast<int>(sizeof(float)));
     int plotHistogram(StringView label, const float* values, int count, float width = 0.0f,
             float height = 0.0f, int offset = 0, StringView overlay = StringView(),
+            float scaleMin = 0.0f, float scaleMax = 0.0f,
+            int stride = static_cast<int>(sizeof(float)));
+    int plotLines(StringView label, PlotGetter getter, void* user, int count, float width = 0.0f,
+            float height = 0.0f, int offset = 0, StringView overlay = StringView(),
             float scaleMin = 0.0f, float scaleMax = 0.0f);
+    int plotHistogram(StringView label, PlotGetter getter, void* user, int count,
+            float width = 0.0f, float height = 0.0f, int offset = 0,
+            StringView overlay = StringView(), float scaleMin = 0.0f, float scaleMax = 0.0f);
     void label(StringView text);
     // Text items: each draws at the layout cursor and advances it, so the widget
     // after it lands below. textDisabled() uses the theme's disabled colour, and
@@ -2466,6 +2538,7 @@ private:
         float brightness;
         Color lastColor;
         bool initialized;
+        float last[3] = { 0.0f, 0.0f, 0.0f }; // channels the HSV fields were read from
 
         ColorPickerState()
                 : hue(0.0f),
@@ -3638,6 +3711,10 @@ private:
     bool comboContentOpen_;
     LayoutState comboLayout_;
     Rect comboHeaderRect_;
+    float comboMinWidth_ = 0.0f; // narrowest the open popup may be
+    float comboPopupX_ = 0.0f; // left edge and width of the popup as beginCombo placed it
+    float comboPopupWidth_ = 0.0f;
+    bool comboAlignLeft_ = false;
     Rect comboContentClip_;
     float comboContentWidth_;
     WidgetId comboContentId_;
@@ -3705,6 +3782,16 @@ private:
     float dragDistanceSquared_[3] = {};
     // False while colorEdit3 draws the picker: no opacity bar.
     bool pickerAlpha_ = true;
+    unsigned colorEditOptions_ = 0u;
+    // The hex field being typed in: its text and the colour that text was read from.
+    String colorHexText_;
+    String colorHexScratch_;
+    WidgetId colorHexId_ = InvalidWidgetId;
+    uint32_t colorHexColor_ = 0u;
+    unsigned resolveColorEditFlags(unsigned flags) const;
+    bool colorHsvFields(float* channels, int count, bool real, bool hdr, bool bytes,
+            WidgetId stateId, float cell);
+    bool colorHexField(float* channels, int count, float strength, float width);
     float textScrollX_ = 0.0f;
     bool textWordPress_ = false;
     uint64_t frameNumber_;
@@ -3869,6 +3956,18 @@ private:
         int layer; // popups are above the window they belong to
     };
     ct::Vector<NavItem> navItems_;
+    // The treeNode rows above the one being submitted, for the jump to the parent.
+    struct TreeRow
+    {
+        WidgetId id;
+        WindowHandle window;
+        WidgetId child;
+        float x;
+    };
+    ct::Vector<TreeRow> treeRows_;
+    void spanTreeRow(Rect& rect);
+    void treeRowKeys(WidgetId id, WidgetId arrowId, float x, bool& expanded,
+            const TreeStyle& style);
     bool navEnabled_ = false;
     bool navVisible_ = false; // the focus came from the keyboard: draw the ring
     bool navKeysUsed_ = false; // the focused widget took the arrows itself
@@ -3924,7 +4023,8 @@ private:
     bool radioButtonImpl(StringView label, bool selected, const Rect& bounds,
             const TextMetrics& metrics, const Rect& hitBounds = Rect());
     bool colorButtonImpl(StringView label, const Color& value, const Rect& bounds,
-            const TextMetrics& metrics);
+            const TextMetrics& metrics,
+            unsigned flags = 0u);
     WindowState* getOrCreateWindow(WidgetId id, StringView title, const Rect& bounds);
     // Move a window onto a stored geometry, and remember it the way
     // restoreWindow would put it back.
@@ -4117,7 +4217,8 @@ private:
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,
             unsigned flags = 0u, String::size_type* anchor = nullptr);
     // Offset of the caret position nearest to x (from the start of the line).
-    bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags);
+    bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags,
+            bool bytes);
     bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
     String::size_type textOffsetAt(const String& value, String::size_type begin,
             String::size_type end, float x, bool password) const;
@@ -4126,7 +4227,20 @@ private:
             String::size_type atPointer);
     // Corpo comum de plotLines/plotHistogram: histogram escolhe barras em vez de
     // segmentos de linha. Recebe um rect local, como os outros widgets de bounds.
-    int plotImpl(bool histogram, StringView label, const float* values, int count,
+    struct PlotSource
+    {
+        const float* values = nullptr;
+        int stride = 0;
+        PlotGetter getter = nullptr;
+        void* user = nullptr;
+        float at(int index) const
+        {
+            if (getter) return getter(user, index);
+            return *reinterpret_cast<const float*>(reinterpret_cast<const char*>(values) +
+                    static_cast<long long>(index) * stride);
+        }
+    };
+    int plotImpl(bool histogram, StringView label, const PlotSource& values, int count,
             const Rect& bounds, int offset, StringView overlay, float scaleMin, float scaleMax);
     Rect dockSlotBounds(const DockSpaceState& dockSpace, DockSlot slot) const;
     // Widths of the tabs of a region that is too narrow for them, and their scroll.
@@ -4181,7 +4295,8 @@ private:
     bool menuItemInternal(StringView label, bool enabled, bool* checked,
             StringView shortcut = StringView());
     bool beginComboImpl(StringView label, StringView preview, const Rect& bounds, int visibleItems,
-            bool advanceHeader);
+            bool advanceHeader, unsigned flags);
+    float comboHeaderWidth(StringView preview, float width, float height, unsigned flags);
     static StringView mainMenuBarTitle();
     // O conteúdo de um menu aberto é um contentor de layout, como a janela de um
     // popup do ImGui: um widget de layout submetido lá dentro (slider, child,
@@ -4210,7 +4325,7 @@ private:
     bool listBoxImpl(StringView label, int& currentItem, Span<bool> selected, bool multiple,
             Span<const StringView> items, const Rect& bounds);
     void drawComboHeader(DrawList& drawList, const Rect& rect, StringView preview, bool highlighted,
-            const Rect& clip);
+            const Rect& clip, unsigned flags);
     // Um triângulo virado para onde o direction pede, centrado em `area` e com o
     // lado menor de um quarto dela (é o que o arrowButton e as setas desenhadas
     // à mão partilham).
