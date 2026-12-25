@@ -74,6 +74,7 @@ struct WindowState
     float scrollbarWidth = 0.0f;
     // The same sideways: whether it scrolls, how far, and the height of the bar.
     bool scrollsX = false;
+    bool hideScrollbar = false;
     Vec2 scrollSize = Vec2(); // the measured content alone, no frame and no bars
     float scrollX = 0.0f;
     float scrollRequestX = -1.0f;
@@ -186,6 +187,14 @@ struct TableColumnFlags
     static const unsigned DefaultSort = 1u << 8u;
 };
 
+// A header over the model columns first .. first + count - 1 (see tableGroupHeadersRow).
+struct TableColumnGroup
+{
+    StringView label;
+    int first = 0;
+    int count = 0;
+};
+
 // Looks of an immediate table. Every option is off by default, which draws no
 // background and no lines.
 struct TableStyle
@@ -238,6 +247,13 @@ struct TableStyle
     // tableHoveredColumn() also answers over the body, so a header context menu opens from there.
     // Ask after the last cell, before endTable().
     bool contextMenuInBody;
+    // No bars: the wheel, the keyboard navigation and the clipping work as with them.
+    bool hideScrollbar = false;
+    // One entry per model column, copied by beginTable: above 0 the column is that many
+    // pixels wide, otherwise it stretches, sharing what is left by the column weights
+    // (1 each without weights). Columns past the end stretch. What does not fit is cut
+    // off, or scrolled with scrollX.
+    Span<const float> columnWidths;
 
     TableStyle()
             : alternateRows(false),
@@ -680,6 +696,8 @@ public:
         bool navigation = true;
         // false: appearing does not give it the focus; a click still does.
         bool focusOnAppearing = true;
+        // No bars with scroll / scrollX: the wheel still scrolls.
+        bool hideScrollbar = false;
     };
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
@@ -2071,9 +2089,16 @@ public:
         // As tall as what the last frame put in it, between the two limits below;
         // height is not used.
         bool autoHeight = false;
-        // Limits for resizeX/Y and autoHeight; 0 is no limit.
+        // Limits for resizeX/Y, autoWidth and autoHeight; 0 is no limit.
         Vec2 minimumSize = Vec2(0.0f, 0.0f);
         Vec2 maximumSize = Vec2(0.0f, 0.0f);
+        // As wide as what the last frame put in it; width and resizeX are not used. Items
+        // that take the remaining width do not count, so they cannot keep it wide.
+        bool autoWidth = false;
+        // The dragged size is written by saveWindowState() and read back from the file.
+        bool saveSize = false;
+        // No bars: the wheel still scrolls.
+        bool hideScrollbar = false;
     };
     /// @brief beginChild() with a size that can be left out, dragged or taken from the content.
     bool beginChild(StringView id, const ChildOptions& options);
@@ -2098,6 +2123,20 @@ public:
     bool beginVirtualList(StringView id, int itemCount, float itemHeight, float height,
             int& firstVisible, int& lastVisible, bool border = true, float width = 0.0f);
     Rect virtualListItemRect(int itemIndex) const;
+    // Height of one item of a list whose items differ; below 0 and NaN count as 0.
+    using ItemHeightFn = float (*)(int index, void* user);
+    /// @brief beginVirtualList() for items of different heights. Cost: one call per item and
+    ///        O(n) the first time (and after invalidateVirtualList), 12 bytes an item kept;
+    ///        then each frame only the items in view are asked again, O(visible log n),
+    ///        and appended items O(log n) each. An item that changes while out of view keeps
+    ///        its old height until it is seen, so the total does not move under a scroll.
+    ///        The first item in view stays put when one of them changes height.
+    bool beginVirtualList(StringView id, int itemCount, ItemHeightFn itemHeight, void* user,
+            float height, int& firstVisible, int& lastVisible, bool border = true,
+            float width = 0.0f);
+    /// @brief Ask every height again: after a reorder, an insert that is not at the end, or a
+    ///        change out of view that must count now. Call it where the list is submitted.
+    void invalidateVirtualList(StringView id);
     void endVirtualList();
     // Virtualized table rows. Render only [firstVisibleRow, lastVisibleRow) and
     // use virtualTableCellRect() for bounds-based widgets in each cell.
@@ -2177,6 +2216,14 @@ public:
     ///        deeper beginTable returns false.
     static const int kMaxTableDepth = 4;
     bool tableNextColumn();
+    /// @brief A whole row of headers that span columns; call it before the header row and
+    ///        count it in TableStyle::freezeRows. Reordering or freezing that splits a group
+    ///        repeats its label; hidden columns are left out; columns in no group stay blank.
+    void tableGroupHeadersRow(Span<const TableColumnGroup> groups);
+    /// @brief A whole row of slanted headers, one label per model column (empty leaves it
+    ///        blank). angle is in degrees from the vertical, -50 to 50. Without a text
+    ///        provider that turns glyphs (FontAtlas does) the letters stay upright.
+    void tableAngledHeadersRow(Span<const StringView> labels, float angle = 35.0f);
     // Header cell without sorting: the label on the panel color with a border.
     // It resizes with the grip like the sortable one when the table owns
     // mutable weights. Call tableNextColumn() before each header.
@@ -2443,6 +2490,9 @@ private:
         // Dragged size, 0 while untouched, and where in the edge it was grabbed
         Vec2 size = Vec2(0.0f, 0.0f);
         Vec2 grab = Vec2(0.0f, 0.0f);
+        // ChildOptions::saveSize: written to the state file, and read from it once.
+        bool save = false;
+        bool loaded = false;
 
         ChildScrollState()
                 : offset(0.0f),
@@ -2495,6 +2545,18 @@ private:
         }
     };
 
+    struct PropertyRowState
+    {
+        LayoutState parentLayout;
+        Rect bounds;
+
+        PropertyRowState()
+                : parentLayout(),
+                  bounds()
+        {
+        }
+    };
+
     struct ChildState
     {
         LayoutState parentLayout;
@@ -2509,6 +2571,19 @@ private:
         // How far the content is moved to the left (ChildOptions::scrollX).
         float scrollX = 0.0f;
         bool scrollsX = false;
+        bool autoWidth = false;
+        bool hideScrollbar = false;
+        // Begun in a table cell (or inside such a child): clip is what cuts it.
+        bool inTable = false;
+        Rect clip;
+        // What was open around it, put back by endChild.
+        bool hadTable = false;
+        bool hadPropertyRow = false;
+        bool inCell = false;
+        bool fillsCell = false;
+        int tableDepth = 0;
+        int tableBase = 0;
+        PropertyRowState propertyRow;
 
         ChildState()
                 : parentLayout(),
@@ -2796,6 +2871,21 @@ private:
         }
     };
 
+    // Heights of a list of differing items and their sums as a Fenwick tree.
+    struct VirtualHeights
+    {
+        ct::Vector<float> heights;
+        ct::Vector<double> tree;
+        bool stale = true;
+
+        double sum(int count) const;
+        void set(int index, float height);
+        void append(float height);
+        void rebuild();
+        // The item that covers offset, the count when it is past them all.
+        int find(double offset) const;
+    };
+
     struct VirtualListState
     {
         WidgetId childId;
@@ -2804,6 +2894,7 @@ private:
         float itemHeight;
         float scrollOffset;
         int first = 0;
+        bool variable = false;
 
         VirtualListState()
                 : childId(InvalidWidgetId),
@@ -2963,6 +3054,14 @@ private:
         bool scrollX;
         TableStyle style;
         int row;
+        // TableStyle::columnWidths, what the fixed visible columns take, the weight the
+        // others share and how many they are.
+        ct::Vector<float> fixedWidths;
+        float fixedSum = 0.0f;
+        float stretchWeight = 0.0f;
+        int stretchCount = 0;
+        // The fixed widths are wider than the table, which then cuts its cells.
+        bool overflows = false;
 
         TableState()
                 : parentLayout(),
@@ -3021,18 +3120,6 @@ private:
                 : tableId(InvalidWidgetId),
                   column(-1),
                   lastPointerX(0.0f)
-        {
-        }
-    };
-
-    struct PropertyRowState
-    {
-        LayoutState parentLayout;
-        Rect bounds;
-
-        PropertyRowState()
-                : parentLayout(),
-                  bounds()
         {
         }
     };
@@ -3148,6 +3235,7 @@ private:
     ct::HashMap<WidgetId, NumericEditState> numericEdits_;
     ct::HashMap<WidgetId, ColorPickerState> colorPickers_;
     ct::HashMap<WidgetId, ChildScrollState> childScrolls_;
+    ct::HashMap<WidgetId, VirtualHeights> virtualHeights_;
     // As barras de tabs por id (a escolhida, a ordem e as vistas neste frame).
     ct::HashMap<WidgetId, TabBarState> tabBars_;
     // O botão da lista de tabs (ver TabBarFlags::TabListPopupButton): o combo sem
@@ -3663,6 +3751,8 @@ private:
     bool tableActive_;
     bool enabled_;
     bool propertyRowActive_;
+    // Table slots held by tables that a child inside one of their cells has set aside.
+    int tableBase_ = 0;
     // O valor do início do arrasto é um double: o drag de um tipo de 64 bits (ou
     // de um double) não cabe num float, e é este o valor de que o arrasto parte.
     double dragStartValue_;
@@ -3854,12 +3944,21 @@ private:
     void dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentSize,
             float& offset, bool horizontal = false);
     void drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentSize,
-            float offset, bool horizontal = false);
+            float offset, bool horizontal = false, WidgetId id = InvalidWidgetId);
+    // Track and thumb with the theme's colours, rounding and padding; id is the drag's.
+    void paintScrollbar(DrawList& drawList, const Rect& track, const Rect& thumb,
+            const Color& trackColor, const Rect& clip, WidgetId id);
     Rect scrollbarThumb(const Rect& bar, float contentSize, float offset, bool horizontal = false) const;
     // The wheel sideways: wheelX, or wheelY with Shift. nullptr when there is none.
     float* sidewaysWheel();
     void dragChildEdges(ChildScrollState& scroll, WidgetId id, const ChildOptions& options, Rect& outer,
             const Rect& clip);
+    void measureFixedColumns();
+    float tableDeclaredWidth(int model) const;
+    bool tableRowStart();
+    void tableRowEnd(float height);
+    WidgetId childWidgetId(StringView idText) const;
+    void loadChildSize(WidgetId id, ChildScrollState& scroll);
     // Whether the wheel over a scroll area belongs to this area (the innermost
     // one under the pointer last frame); an area that cannot scroll leaves it to
     // the one around it.
@@ -3995,6 +4094,10 @@ private:
     // inputText for a numeric field: keeps the typed text across frames while
     // the field is focused (see numericEditId_). Returns whether the text was
     // edited this frame; text holds what to parse.
+    // The text field once its hover and click are known.
+    bool inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, bool hovered,
+            StringView hint, String& value, unsigned flags, InputTextCharFilter filter);
+    void keepNumericEdit(WidgetId id, const String& text, bool edited);
     bool editNumericText(StringView label, String& text, double value, const Rect& bounds,
             unsigned flags = 0u);
     // O campo de texto de um número: o texto sai do formato (formatNumericValue) e

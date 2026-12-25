@@ -435,6 +435,9 @@ int main(int argc, char** argv)
         }
     }
     imgui_gallery::reset();
+    if (openAll) imgui_gallery::openAllSections();
+    if (!openSection.empty()) imgui_gallery::openSection(openSection.c_str());
+    if (!onlySection.empty()) imgui_gallery::openSection(onlySection.c_str());
     std::printf("ImGui  %s (demo window a serio, via os backends de SDL2 e OpenGL3), %d face(s)\n",
             IMGUI_VERSION, io.Fonts->Fonts.Size);
 

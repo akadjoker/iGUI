@@ -102,6 +102,9 @@ public:
     const FontGlyph* glyph(FontId font, uint32_t codepoint) const;
     bool appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip) const override;
+    bool appendTextRotated(DrawList& drawList, FontId font, StringView text, const Vec2& origin,
+            const Vec2& direction, float logicalSize, const Color& color,
+            const Rect& clip) const override;
 
 private:
     // Fixed-size, per-face lookup cache. Indices remain valid when copied.

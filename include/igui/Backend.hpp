@@ -70,6 +70,25 @@ public:
     virtual bool appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip) const = 0;
 
+    // One line of text on a slanted baseline: origin is the top left corner of the
+    // line in the text's own frame and direction the unit vector it runs along.
+    // false (the default) means the provider cannot turn glyphs and the caller
+    // places upright ones instead; an empty text asks only that.
+    virtual bool appendTextRotated(DrawList& drawList, FontId font, StringView text,
+            const Vec2& origin, const Vec2& direction, float logicalSize, const Color& color,
+            const Rect& clip) const
+    {
+        (void) drawList;
+        (void) font;
+        (void) text;
+        (void) origin;
+        (void) direction;
+        (void) logicalSize;
+        (void) color;
+        (void) clip;
+        return false;
+    }
+
     // The size a font is meant to be drawn at (its baked size), or zero when the
     // provider has no such notion. pushFont() uses it to pick the logical size
     // that goes with the face, so a face drawn at its own size is not rescaled;

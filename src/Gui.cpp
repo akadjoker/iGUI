@@ -27,6 +27,14 @@ float larger(float a, float b)
     return a > b ? a : b;
 }
 
+static String childStateSection(WidgetId id)
+{
+    static const char digits[] = "0123456789abcdef";
+    String section = "child:";
+    for (int shift = 60; shift >= 0; shift -= 4) section.push_back(digits[(id >> shift) & 15u]);
+    return section;
+}
+
 
 const float GizmoPi = 3.14159265358979323846f;
 
@@ -260,6 +268,40 @@ unsigned long long twosComplementBits(double value, int bits)
     return bits >= 64 ? raw : raw & ((1ull << bits) - 1ull);
 }
 
+// "%.0f" and "%.3f" without the zeros at the end or a "-0", for the values where the plain
+// arithmetic cannot round another way than snprintf; 0 for the others.
+int formatPlainNumber(char* out, int outSize, double value, bool integer)
+{
+    const double magnitude = value < 0.0 ? -value : value;
+    if (outSize < 24 || !(magnitude < 1.0e9)) return 0;
+    const double scaled = integer ? magnitude : magnitude * 1000.0;
+    const double whole = floor(scaled);
+    const double rest = scaled - whole;
+    if (rest > 0.499 && rest < 0.501) return 0;
+    unsigned long long digits = static_cast<unsigned long long>(whole) + (rest > 0.5 ? 1u : 0u);
+    const bool negative = value < 0.0 && digits != 0u;
+    int decimals = integer ? 0 : 3;
+    while (decimals > 0 && digits % 10u == 0u)
+    {
+        digits /= 10u;
+        --decimals;
+    }
+    char reversed[24];
+    int count = 0;
+    for (; decimals > 0; --decimals, digits /= 10u)
+        reversed[count++] = static_cast<char>('0' + digits % 10u);
+    if (count > 0) reversed[count++] = '.';
+    do
+    {
+        reversed[count++] = static_cast<char>('0' + digits % 10u);
+        digits /= 10u;
+    } while (digits != 0u);
+    if (negative) reversed[count++] = '-';
+    for (int i = 0; i < count; ++i) out[i] = reversed[count - 1 - i];
+    out[count] = 0;
+    return count;
+}
+
 // bits e isSigned dizem o tipo de um inteiro (0 bits: sem tipo conhecido).
 int formatNumericValue(char* out, int outSize, double value, bool integer, const char* format,
         int bits = 0, bool isSigned = true)
@@ -270,10 +312,14 @@ int formatNumericValue(char* out, int outSize, double value, bool integer, const
         if (integer)
         {
             const double rounded = value < 0.0 ? -floor(-value + 0.5) : floor(value + 0.5);
+            const int plain = formatPlainNumber(out, outSize, rounded, true);
+            if (plain > 0) return plain;
             return snprintf(out, static_cast<size_t>(outSize), "%.0f", rounded);
         }
         // Até três casas, sem os zeros do fim: "0.75", "2", "1234.5". É o que
         // deixa escrever à mão por cima do que lá está (um "0.000" não deixava).
+        const int plain = formatPlainNumber(out, outSize, value, false);
+        if (plain > 0) return plain;
         int length = snprintf(out, static_cast<size_t>(outSize), "%.3f", value);
         if (length > 0 && length < outSize && strchr(out, '.'))
         {
@@ -1615,6 +1661,7 @@ void Context::beginFrame(const FrameInfo& frame)
     tableActive_ = false;
     tableOrder_ = nullptr;
     tableDepth_ = 0;
+    tableBase_ = 0;
     table_ = tables_;
     propertyRowActive_ = false;
     textFieldHadKeyboard_ = wantsTextInput_;
@@ -1976,6 +2023,7 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     window->saveSettings = options.saveSettings;
     window->scroll = options.scroll;
     window->scrollsX = options.scrollX;
+    window->hideScrollbar = options.hideScrollbar;
     window->autoResize = options.autoResize;
     window->inputs = options.inputs;
     window->raiseOnFocus = options.raiseOnFocus;
@@ -2283,11 +2331,40 @@ void Context::dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, floa
 }
 
 void Context::drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentSize,
-        float offset, bool horizontal)
+        float offset, bool horizontal, WidgetId id)
 {
-    drawList.addRectFilled(bar, theme_.inputBg, clip);
-    drawList.addRectFilled(scrollbarThumb(bar, contentSize, offset, horizontal),
-            theme_.scrollbarThumb, clip);
+    paintScrollbar(drawList, bar, scrollbarThumb(bar, contentSize, offset, horizontal),
+            theme_.inputBg, clip, id);
+}
+
+void Context::paintScrollbar(DrawList& drawList, const Rect& track, const Rect& thumb,
+        const Color& trackColor, const Rect& clip, WidgetId id)
+{
+    const float rounding = theme_.scrollbarRounding > 0.0f && theme_.scrollbarRounding < 1.0e4f
+                                   ? theme_.scrollbarRounding
+                                   : 0.0f;
+    Rect inner = thumb;
+    const float side = thumb.width < thumb.height ? thumb.width : thumb.height;
+    float padding = theme_.scrollbarPadding > 0.0f ? theme_.scrollbarPadding : 0.0f;
+    // At least a pixel of thumb stays.
+    if (padding > (side - 1.0f) * 0.5f) padding = larger((side - 1.0f) * 0.5f, 0.0f);
+    if (padding > 0.0f)
+        inner = Rect(thumb.x + padding, thumb.y + padding, thumb.width - padding * 2.0f,
+                thumb.height - padding * 2.0f);
+    Color color = theme_.scrollbarThumb;
+    if (id != InvalidWidgetId && activeWidget_ == id && theme_.scrollbarThumbActive.a != 0u)
+        color = theme_.scrollbarThumbActive;
+    else if (theme_.scrollbarThumbHovered.a != 0u && pointerOver(intersect(thumb, clip)))
+        color = theme_.scrollbarThumbHovered;
+    const Color& back = theme_.scrollbarTrack.a != 0u ? theme_.scrollbarTrack : trackColor;
+    if (rounding > 0.0f)
+    {
+        drawList.addRectFilledRounded(track, rounding, back, clip);
+        drawList.addRectFilledRounded(inner, rounding, color, clip);
+        return;
+    }
+    drawList.addRectFilled(track, back, clip);
+    drawList.addRectFilled(inner, color, clip);
 }
 
 float* Context::sidewaysWheel()
@@ -2304,8 +2381,9 @@ void Context::beginWindowScroll(WindowState& window)
     const bool usable = window.measured && area.width > 0.0f && area.height > 0.0f;
     const float contentHeight = usable ? window.scrollSize.y : 0.0f;
     const float contentWidth = usable ? window.scrollSize.x : 0.0f;
-    const float barWidth = theme_.scrollbarWidth * 0.65f;
-    const float strip = barWidth + theme_.padding * 0.5f;
+    const bool hidden = window.hideScrollbar;
+    const float barWidth = hidden ? 0.0f : theme_.scrollbarWidth * 0.65f;
+    const float strip = hidden ? 0.0f : barWidth + theme_.padding * 0.5f;
     bool vertical = window.scroll && contentHeight - area.height > 0.5f;
     const bool horizontal =
             window.scrollsX && contentWidth - area.width + (vertical ? strip : 0.0f) > 0.5f;
@@ -2328,14 +2406,17 @@ void Context::beginWindowScroll(WindowState& window)
         const Rect bar(area.x, area.y + area.height - barWidth, viewWidth, barWidth);
         const float maximum = contentWidth - viewWidth;
         window.scrollX = clamp(window.scrollX, 0.0f, maximum);
-        dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4c58ull), contentWidth,
-                window.scrollX, true);
+        if (!hidden)
+            dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4c58ull), contentWidth,
+                    window.scrollX, true);
         if (wheel && sideways)
         {
             window.scrollX = clamp(window.scrollX - *sideways * theme_.widgetHeight, 0.0f, maximum);
             *sideways = 0.0f;
         }
-        drawScrollbar(window.drawList, bar, viewport, contentWidth, window.scrollX, true);
+        if (!hidden)
+            drawScrollbar(window.drawList, bar, viewport, contentWidth, window.scrollX, true,
+                    combineIds(window.id, 0x5343524f4c4c58ull));
         window.scrollbarHeight = strip;
         layout_.origin.x -= window.scrollX;
         layout_.baseOriginX -= window.scrollX;
@@ -2346,15 +2427,18 @@ void Context::beginWindowScroll(WindowState& window)
     const Rect bar(area.x + area.width - barWidth, area.y, barWidth, viewHeight);
     const float maximum = contentHeight - viewHeight;
     window.scrollY = clamp(window.scrollY, 0.0f, maximum);
-    dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4cull), contentHeight,
-            window.scrollY);
+    if (!hidden)
+        dragScrollbar(bar, viewport, combineIds(window.id, 0x5343524f4c4cull), contentHeight,
+                window.scrollY);
     if (wheel && pointer_.wheelY != 0.0f)
     {
         window.scrollY = clamp(window.scrollY - pointer_.wheelY * theme_.widgetHeight, 0.0f,
                 maximum);
         pointer_.wheelY = 0.0f;
     }
-    drawScrollbar(window.drawList, bar, viewport, contentHeight, window.scrollY);
+    if (!hidden)
+        drawScrollbar(window.drawList, bar, viewport, contentHeight, window.scrollY, false,
+                combineIds(window.id, 0x5343524f4c4cull));
     window.scrollbarWidth = strip;
     layout_.cursor.y -= window.scrollY;
     layout_.lineTop = layout_.cursor.y;
@@ -4349,8 +4433,7 @@ bool Context::listBoxImpl(StringView labelText, int& currentItem, Span<bool> sel
 
     if (maximumScroll > 0)
     {
-        drawList->addRectFilled(scrollbar, theme_.inputBg, visible);
-        drawList->addRectFilled(thumb, theme_.scrollbarThumb, visible);
+        paintScrollbar(*drawList, scrollbar, thumb, theme_.inputBg, visible, scrollbarId);
     }
     if (multiple && currentItem != cursorBefore) listScrolls_.put(cursorId, currentItem);
     if (multiple && anchor != anchorBefore) listScrolls_.put(anchorId, anchor);
@@ -4516,8 +4599,7 @@ bool Context::comboBox(StringView labelText, int& currentItem, Span<const String
         }
         thumb.y =
                 popup.y + travel * static_cast<float>(*scroll) / static_cast<float>(maximumScroll);
-        popupDrawList.addRectFilled(bar, theme_.inputBg, popupClip);
-        popupDrawList.addRectFilled(thumb, theme_.scrollbarThumb, popupClip);
+        paintScrollbar(popupDrawList, bar, thumb, theme_.inputBg, popupClip, scrollbarId);
     }
     for (int row = 0; row < visibleRows; ++row)
     {
@@ -5561,10 +5643,10 @@ void Context::endCombo()
         {
             const Rect bar(comboHeaderRect_.x + popupWidth - padding - comboScrollbar_.width,
                     popup.y + padding, comboScrollbar_.width, popup.height - padding * 2.0f);
-            overlay.addRectFilled(bar, theme_.inputBg, popupClipRect());
-            overlay.addRectFilled(
+            paintScrollbar(overlay, bar,
                     Rect(bar.x, comboScrollThumb_.y, bar.width, comboScrollThumb_.height),
-                    theme_.scrollbarThumb, popupClipRect());
+                    theme_.inputBg, popupClipRect(),
+                    combineIds(comboContentId_, 0x5343524f4c4cull));
         }
         comboPopupBounds_ = popup;
         comboBounds_ = comboHeaderRect_;
@@ -8266,6 +8348,14 @@ bool Context::inputTextWithHint(StringView labelText, StringView hint, String& v
     releaseTextFocusOutside(id, textClip);
     const bool hovered = itemHovered(rect, clip, id);
     itemClicked(rect, clip, id);
+    return inputTextBody(id, rect, clip, hovered, hint, value, flags, filter);
+}
+
+bool Context::inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, bool hovered,
+        StringView hint, String& value, unsigned flags, InputTextCharFilter filter)
+{
+    DrawList* drawList = currentDrawList();
+    const Rect textClip = intersect(rect, clip);
     const bool focused = hasKeyboardFocus(id);
     const bool password = (flags & InputTextFlags::Password) != 0u;
     const float leftPadding = theme_.windowPadding * 0.5f;
@@ -8666,8 +8756,7 @@ bool Context::inputTextMultiline(StringView labelText, String& value, const Rect
             textPosition, theme_.fontSize, theme_.buttonText, textClip);
     if (hasScrollbar)
     {
-        drawList->addRectFilled(scrollbar, theme_.sliderBackground, clip);
-        drawList->addRectFilled(thumb, theme_.scrollbarThumb, clip);
+        paintScrollbar(*drawList, scrollbar, thumb, theme_.sliderBackground, clip, scrollbarId);
     }
     if (focused)
     {
@@ -8756,16 +8845,8 @@ bool parseDoubleText(const String& text, double& result)
 
 } // namespace
 
-bool Context::editNumericText(StringView labelText, String& text, double value, const Rect& bounds,
-        unsigned flags)
+void Context::keepNumericEdit(WidgetId id, const String& text, bool edited)
 {
-    const WidgetId id = makeWidgetId(labelText);
-    // Resume the user's text unless the application changed the value since;
-    // then the field shows the new value, with the caret at its end.
-    if (numericEditId_ == id && numericEditValue_ == value) text = numericEditText_;
-    else if (numericEditId_ == id && textInputWidget_ == id)
-        textCursor_ = textAnchor_ = text.size();
-    const bool edited = inputText(labelText, text, bounds, flags);
     if (focusedWidget_ == id)
     {
         numericEditId_ = id;
@@ -8776,6 +8857,19 @@ bool Context::editNumericText(StringView labelText, String& text, double value, 
         numericEditId_ = InvalidWidgetId;
     }
     if (edited) item_.edited = true;
+}
+
+bool Context::editNumericText(StringView labelText, String& text, double value, const Rect& bounds,
+        unsigned flags)
+{
+    const WidgetId id = makeWidgetId(labelText);
+    // Resume the user's text unless the application changed the value since;
+    // then the field shows the new value, with the caret at its end.
+    if (numericEditId_ == id && numericEditValue_ == value) text = numericEditText_;
+    else if (numericEditId_ == id && textInputWidget_ == id)
+        textCursor_ = textAnchor_ = text.size();
+    const bool edited = inputText(labelText, text, bounds, flags);
+    keepNumericEdit(id, text, edited);
     return edited;
 }
 
@@ -8785,11 +8879,14 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     const bool integer = kind.integer;
     const bool singlePrecision = kind.singlePrecision;
     const WidgetId id = makeWidgetId(labelText);
-    if (currentWindow() && focusedWidget_ != id && numericEditId_ != id)
+    const bool idle = currentWindow() && focusedWidget_ != id && numericEditId_ != id;
+    Rect rect;
+    Rect clip;
+    if (idle)
     {
         // Out of view there is no text to format; it still takes its turn at Tab.
-        const Rect rect = contentRect(bounds);
-        const Rect clip = contentClip();
+        rect = contentRect(bounds);
+        clip = contentClip();
         if (outOfView(rect, clip))
         {
             itemHovered(rect, clip, id);
@@ -8800,12 +8897,47 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     char buffer[64];
     formatNumericValue(buffer, static_cast<int>(sizeof(buffer)), value, integer, format, kind.bits,
             kind.isSigned);
+    if ((flags & InputTextFlags::DisplayEmptyRefVal) != 0u && value == 0.0) buffer[0] = 0;
+    bool hovered = false;
+    InputTextCharFilter filter = nullptr;
+    const bool direct = idle && (flags & InputTextFlags::Password) == 0u;
+    if (direct)
+    {
+        DrawList* drawList = currentDrawList();
+        filter = nextCharFilter_;
+        nextCharFilter_ = nullptr;
+        if (!drawList) return false;
+        hovered = itemHovered(rect, clip, id);
+        itemClicked(rect, clip, id);
+        if (focusedWidget_ != id)
+        {
+            // Nobody is writing in it: the box and the number, as inputTextBody draws them.
+            drawFrame(*drawList, rect, hovered ? theme_.buttonHovered : theme_.buttonBackground,
+                    hovered ? theme_.inputBorderHover : theme_.inputBorder, theme_.borderRadius,
+                    clip);
+            const StringView shown(buffer);
+            const TextMetrics metrics = measureText(theme_.font, shown, theme_.fontSize);
+            const float available = rect.width - theme_.windowPadding;
+            const float offset = metrics.width > available ? available - metrics.width : 0.0f;
+            drawText(*drawList, theme_.font, shown,
+                    Vec2(rect.x + theme_.windowPadding * 0.5f + offset,
+                            rect.y + (rect.height - metrics.height) * 0.5f),
+                    theme_.fontSize, theme_.buttonText, intersect(rect, clip));
+            return false;
+        }
+    }
     String text(buffer);
-    if ((flags & InputTextFlags::DisplayEmptyRefVal) != 0u && value == 0.0) text.clear();
     // O valor é o que o campo tinha quando o texto foi escrito: é o que faz o
     // campo mostrar o que o utilizador escreveu enquanto o escreve, e o valor novo
     // quando a aplicação o muda por fora (ver editNumericText).
-    const bool edited = editNumericText(labelText, text, value, bounds, flags);
+    bool edited = false;
+    if (direct)
+    {
+        edited = inputTextBody(id, rect, clip, hovered, StringView(), text, flags, filter);
+        keepNumericEdit(id, text, edited);
+    }
+    else
+        edited = editNumericText(labelText, text, value, bounds, flags);
     double parsed = value;
     bool valid = edited && parseNumericValue(text, parsed, integer, singlePrecision, format,
                                    kind.bits, kind.isSigned);
@@ -8824,7 +8956,7 @@ bool Context::numericField(StringView labelText, double& value, const NumericKin
     // A referência é o valor que o chamador vai guardar: um float guarda o double
     // arredondado, e sem isto o frame seguinte já não batia com ela e o texto
     // escrito era trocado pelo valor reformatado a meio da escrita.
-    if (numericEditId_ == makeWidgetId(labelText))
+    if (numericEditId_ == id)
         numericEditValue_ = singlePrecision ? roundedToFloat(value) : value;
     if (changed) item_.edited = true;
     return changed;
@@ -12158,15 +12290,55 @@ void Context::dragChildEdges(ChildScrollState& scroll, WidgetId id, const ChildO
                                         : PointerCursor::ResizeVertical;
 }
 
+WidgetId Context::childWidgetId(StringView idText) const
+{
+    WidgetId own = makeWidgetId(idText);
+    // Children of the same name in two cells are two children.
+    if (tableActive_ && table_->container == tableContainer() && table_->column >= 0)
+        own = combineIds(own, (static_cast<uint64_t>(table_->row + 1) << 16u) |
+                                      static_cast<uint64_t>(tableModelColumn(table_->column) + 1));
+    return combineIds(own, 0x4348494c44ull);
+}
+
+void Context::loadChildSize(WidgetId id, ChildScrollState& scroll)
+{
+    scroll.loaded = true;
+    const String section = childStateSection(id);
+    // NaN fails both comparisons, so it is rejected with the rest.
+    const double width = windowState_.getNumber(section, "size_w", 0.0);
+    const double height = windowState_.getNumber(section, "size_h", 0.0);
+    if (width > 0.0 && width <= 1.0e6) scroll.size.x = static_cast<float>(width);
+    if (height > 0.0 && height <= 1.0e6) scroll.size.y = static_cast<float>(height);
+}
+
 bool Context::beginChild(StringView idText, const ChildOptions& options)
 {
     WindowState* window = currentWindow();
     DrawList* drawList = currentDrawList();
-    if (!window || !drawList || tableActive_ || propertyRowActive_) return false;
-    const WidgetId id = combineIds(makeWidgetId(idText), 0x4348494c44ull);
+    if (!window || !drawList) return false;
+    // A table of this window or popup: the child goes in one of its cells.
+    const bool inCell = tableActive_ && table_->container == tableContainer();
+    if (inCell && !table_->cellShown) return false;
+    const WidgetId id = childWidgetId(idText);
     ChildScrollState* scroll = childScrolls_.find(id);
     const float padding = theme_.padding;
-    const bool resizable = options.resizeX || (options.resizeY && !options.autoHeight);
+    const float strip = options.hideScrollbar ? 0.0f : theme_.scrollbarWidth * 0.65f;
+    const bool resizeX = options.resizeX && !options.autoWidth;
+    const bool resizeY = options.resizeY && !options.autoHeight;
+    const bool saved = options.saveSize && (resizeX || resizeY);
+    if (saved)
+    {
+        if (!scroll)
+        {
+            childScrolls_.put(id, ChildScrollState());
+            scroll = childScrolls_.find(id);
+        }
+        if (scroll)
+        {
+            scroll->save = true;
+            if (!scroll->loaded) loadChildSize(id, *scroll);
+        }
+    }
 
     float resolvedWidth = options.width > 0.0f ? options.width : calcItemWidth();
     layout_.nextItemWidth = 0.0f;
@@ -12180,22 +12352,61 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
         if (options.maximumSize.y > 0.0f && height > options.maximumSize.y)
             height = options.maximumSize.y;
     }
-    if (scroll && options.resizeX && scroll->size.x > 0.0f) resolvedWidth = scroll->size.x;
-    if (scroll && options.resizeY && !options.autoHeight && scroll->size.y > 0.0f)
-        height = scroll->size.y;
-    if (resolvedWidth <= 0.0f || height <= 0.0f) return false;
+    if (scroll && resizeX && scroll->size.x > 0.0f) resolvedWidth = scroll->size.x;
+    if (scroll && resizeY && scroll->size.y > 0.0f) height = scroll->size.y;
+    const float least = theme_.widgetHeight + padding * 2.0f;
+    if (saved && scroll)
+    {
+        // The limits may have changed since the size was written.
+        if (resizeX && scroll->size.x > 0.0f)
+        {
+            resolvedWidth = larger(resolvedWidth, least);
+            if (options.minimumSize.x > resolvedWidth) resolvedWidth = options.minimumSize.x;
+            if (options.maximumSize.x > 0.0f && resolvedWidth > options.maximumSize.x)
+                resolvedWidth = options.maximumSize.x;
+        }
+        if (resizeY && scroll->size.y > 0.0f)
+        {
+            height = larger(height, least);
+            if (options.minimumSize.y > height) height = options.minimumSize.y;
+            if (options.maximumSize.y > 0.0f && height > options.maximumSize.y)
+                height = options.maximumSize.y;
+        }
+    }
+    if (options.autoWidth)
+    {
+        if (scroll && scroll->measured)
+            resolvedWidth = ceilf(scroll->contentWidth) + padding * 2.0f +
+                            (scroll->contentHeight > height - padding * 2.0f ? strip : 0.0f);
+        resolvedWidth = larger(resolvedWidth, least);
+        if (options.minimumSize.x > resolvedWidth) resolvedWidth = options.minimumSize.x;
+        if (options.maximumSize.x > 0.0f && resolvedWidth > options.maximumSize.x)
+            resolvedWidth = options.maximumSize.x;
+    }
+    if (!(resolvedWidth > 0.0f) || !(height > 0.0f)) return false;
 
     Rect outer(layout_.cursor.x, layout_.cursor.y, resolvedWidth, height);
-    const Rect parentClip = contentClip();
-    if (scroll && resizable)
+    const bool otherContainer = tableActive_ && !inCell;
+    const Rect parentClip = otherContainer ? tableFrameClip() : contentClip();
+    if (scroll && (resizeX || resizeY))
     {
         ChildOptions edges = options;
-        edges.resizeY = options.resizeY && !options.autoHeight;
+        edges.resizeX = resizeX;
+        edges.resizeY = resizeY;
         dragChildEdges(*scroll, id, edges, outer, parentClip);
     }
+    const bool fillsCell =
+            inCell && outer.right() >= tableColumnX(table_->column) +
+                                               tableColumnWidth(table_->column) - 0.5f;
     const Rect shown = intersect(outer, parentClip);
     if (shown.width <= 0.0f || shown.height <= 0.0f)
     {
+        if (inCell)
+        {
+            table_->rowHasTable = true;
+            fillEdgeSet_ = fillsCell;
+            fillEdge_ = outer.right();
+        }
         advanceLayout(outer);
         return false;
     }
@@ -12206,7 +12417,6 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     }
     if (!scroll) return false;
 
-    const float strip = theme_.scrollbarWidth * 0.65f;
     const float fullWidth = outer.width - padding * 2.0f;
     const float fullHeight = outer.height - padding * 2.0f;
     bool vertical = scroll->contentHeight > fullHeight;
@@ -12221,14 +12431,24 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     const float maximumX = horizontal ? larger(scroll->contentWidth - content.width, 0.0f) : 0.0f;
     scroll->offset = clamp(scroll->offset, 0.0f, maximumY);
     scroll->offsetX = clamp(scroll->offsetX, 0.0f, maximumX);
-    if (vertical)
+    if (vertical && !options.hideScrollbar)
         dragScrollbar(Rect(content.right(), content.y, strip, content.height), parentClip,
                 combineIds(id, 0x5343524f4c4cull), scroll->contentHeight, scroll->offset);
-    if (horizontal)
+    if (horizontal && !options.hideScrollbar)
         dragScrollbar(Rect(content.x, content.bottom(), content.width, strip), parentClip,
                 combineIds(id, 0x5343524f4c4c58ull), scroll->contentWidth, scroll->offsetX, true);
+    const bool inTable = inCell || tableBase_ > 0;
+    // The tables around it take wheelX before this runs, so they are told for the next frame.
+    if (inTable && maximumX > 0.0f && pointerOver(shown))
+    {
+        const int around = tableActive_ ? tableDepth_ + 1 : tableBase_;
+        for (int i = 0; i < around; ++i)
+            if (TableScrollState* table = tableScrolls_.find(tables_[i].id))
+                table->innerWheelFrame = frameNumber_;
+    }
     float* sideways = maximumX > 0.0f ? sidewaysWheel() : nullptr;
-    const bool wheel = ownWheelArea(id, outer, static_cast<uint32_t>(childStack_.size()),
+    const bool wheel = ownWheelArea(id, inTable ? shown : outer,
+                               static_cast<uint32_t>(childStack_.size()),
                                maximumY > 0.0f || sideways) &&
                        pointerOver(shown);
     if (wheel && sideways)
@@ -12254,6 +12474,25 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
     state.dockDepth = static_cast<uint32_t>(dockPanelStack_.size());
     state.scrollX = scroll->offsetX;
     state.scrollsX = options.scrollX;
+    state.autoWidth = options.autoWidth;
+    state.hideScrollbar = options.hideScrollbar;
+    state.inTable = inTable;
+    state.clip = intersect(content, parentClip);
+    state.inCell = inCell;
+    state.fillsCell = fillsCell;
+    // The child is a fresh container: what is open around it waits for endChild.
+    state.hadTable = tableActive_;
+    state.hadPropertyRow = propertyRowActive_;
+    state.tableDepth = tableDepth_;
+    state.tableBase = tableBase_;
+    if (propertyRowActive_) state.propertyRow = propertyRow_;
+    if (tableActive_)
+    {
+        tableBase_ = tableDepth_ + 1;
+        tableActive_ = false;
+        tableOrder_ = nullptr;
+    }
+    propertyRowActive_ = false;
     childStack_.push_back(state);
     const WidgetId parentId = idStack_.empty() ? InvalidWidgetId : idStack_.back();
     idStack_.push_back(combineIds(parentId, id));
@@ -12271,6 +12510,12 @@ bool Context::beginChild(StringView idText, const ChildOptions& options)
 void Context::endChild()
 {
     if (childStack_.empty()) return;
+    // What was left open inside a child that set something aside ends with it.
+    if (childStack_.back().hadTable || childStack_.back().hadPropertyRow)
+    {
+        while (tableActive_) endTable();
+        if (propertyRowActive_) endPropertyRow();
+    }
     const ChildState state = childStack_.back();
     ChildScrollState* scroll = childScrolls_.find(state.id);
     const float offset = scroll ? scroll->offset : 0.0f;
@@ -12292,15 +12537,19 @@ void Context::endChild()
         if (scroll->request >= 0.0f) scroll->offset = scroll->request;
         scroll->request = -1.0f;
         scroll->offset = clamp(scroll->offset, 0.0f, maximumY);
-        if (maximumY > 0.0f && drawList)
+        if (maximumY > 0.0f && !state.hideScrollbar && drawList)
             drawScrollbar(*drawList,
                     Rect(state.outer.right() - theme_.padding - strip, state.content.y, strip,
                             state.content.height),
-                    state.parentClip, contentHeight, scroll->offset);
+                    state.parentClip, contentHeight, scroll->offset, false,
+                    combineIds(state.id, 0x5343524f4c4cull));
+        if (state.scrollsX || state.autoWidth)
+        {
+            const float width = larger(layout_.fitRight + state.scrollX - state.content.x, 0.0f);
+            scroll->contentWidth = width;
+        }
         if (state.scrollsX)
         {
-            scroll->contentWidth =
-                    larger(layout_.fitRight + state.scrollX - state.content.x, 0.0f);
             const float maximumX = larger(scroll->contentWidth - state.content.width, 0.0f);
             if (scroll->requestX >= 0.0f) scroll->offsetX = scroll->requestX;
             scroll->requestX = -1.0f;
@@ -12308,12 +12557,34 @@ void Context::endChild()
             if (scroll->barHeight > 0.0f && maximumX > 0.0f && drawList)
                 drawScrollbar(*drawList,
                         Rect(state.content.x, state.content.bottom(), state.content.width, strip),
-                        state.parentClip, scroll->contentWidth, scroll->offsetX, true);
+                        state.parentClip, scroll->contentWidth, scroll->offsetX, true,
+                        combineIds(state.id, 0x5343524f4c4c58ull));
         }
     }
     childStack_.pop_back();
     if (!idStack_.empty()) idStack_.pop_back();
     layout_ = state.parentLayout;
+    if (state.hadPropertyRow)
+    {
+        propertyRow_ = state.propertyRow;
+        propertyRowActive_ = true;
+    }
+    if (state.hadTable)
+    {
+        tableActive_ = true;
+        tableDepth_ = state.tableDepth;
+        tableBase_ = state.tableBase;
+        table_ = &tables_[tableDepth_];
+        tableOrder_ = table_->style.reorderable && table_->columns <= TableOrderState::kMaxColumns
+                              ? tableOrders_.find(table_->id)
+                              : nullptr;
+        if (state.inCell)
+        {
+            table_->rowHasTable = true;
+            fillEdgeSet_ = state.fillsCell;
+            fillEdge_ = state.outer.right();
+        }
+    }
     advanceLayout(state.outer);
 }
 
@@ -13148,10 +13419,19 @@ Rect Context::virtualListItemRect(int itemIndex) const
     if (virtualListStack_.empty()) return Rect();
     const VirtualListState& state = virtualListStack_.back();
     if (itemIndex < 0 || itemIndex >= state.itemCount) return Rect();
+    float top = static_cast<float>(itemIndex) * state.itemHeight;
+    float height = state.itemHeight;
+    if (state.variable)
+    {
+        const VirtualHeights* list = virtualHeights_.find(state.childId);
+        if (!list || static_cast<ct::Vector<float>::size_type>(itemIndex) >= list->heights.size())
+            return Rect();
+        top = static_cast<float>(list->sum(itemIndex));
+        height = list->heights[static_cast<ct::Vector<float>::size_type>(itemIndex)];
+    }
     return Rect(state.content.x - layout_.origin.x,
-            state.content.y - layout_.origin.y + static_cast<float>(itemIndex) * state.itemHeight -
-                    state.scrollOffset,
-            state.content.width, state.itemHeight);
+            state.content.y - layout_.origin.y + top - state.scrollOffset, state.content.width,
+            height);
 }
 
 void Context::endVirtualList()
@@ -13161,12 +13441,173 @@ void Context::endVirtualList()
     virtualListStack_.pop_back();
     if (childStack_.empty() || childStack_.back().id != state.childId) return;
 
-    layout_.lastItem = Rect(state.content.x,
-            state.content.y - state.scrollOffset +
-                    static_cast<float>(state.itemCount) * state.itemHeight,
+    float total = static_cast<float>(state.itemCount) * state.itemHeight;
+    if (state.variable)
+    {
+        const VirtualHeights* list = virtualHeights_.find(state.childId);
+        total = list ? static_cast<float>(list->sum(static_cast<int>(list->heights.size()))) : 0.0f;
+    }
+    layout_.lastItem = Rect(state.content.x, state.content.y - state.scrollOffset + total,
             state.content.width, 0.0f);
     layout_.hasLastItem = true;
     endChild();
+}
+
+double Context::VirtualHeights::sum(int count) const
+{
+    double total = 0.0;
+    for (int i = count; i > 0; i &= i - 1)
+        total += tree[static_cast<ct::Vector<double>::size_type>(i - 1)];
+    return total;
+}
+
+void Context::VirtualHeights::set(int index, float height)
+{
+    const ct::Vector<float>::size_type at = static_cast<ct::Vector<float>::size_type>(index);
+    const double delta = static_cast<double>(height) - static_cast<double>(heights[at]);
+    if (delta == 0.0) return;
+    heights[at] = height;
+    const int count = static_cast<int>(heights.size());
+    for (int i = index + 1; i <= count; i += i & -i)
+        tree[static_cast<ct::Vector<double>::size_type>(i - 1)] += delta;
+}
+
+void Context::VirtualHeights::append(float height)
+{
+    const int i = static_cast<int>(heights.size()) + 1;
+    const double node = static_cast<double>(height) + sum(i - 1) - sum(i - (i & -i));
+    heights.push_back(height);
+    tree.push_back(node);
+}
+
+void Context::VirtualHeights::rebuild()
+{
+    const int count = static_cast<int>(heights.size());
+    tree.assign(heights.size(), 0.0);
+    for (int i = 1; i <= count; ++i)
+    {
+        tree[static_cast<ct::Vector<double>::size_type>(i - 1)] +=
+                heights[static_cast<ct::Vector<float>::size_type>(i - 1)];
+        const int up = i + (i & -i);
+        if (up <= count)
+            tree[static_cast<ct::Vector<double>::size_type>(up - 1)] +=
+                    tree[static_cast<ct::Vector<double>::size_type>(i - 1)];
+    }
+}
+
+int Context::VirtualHeights::find(double offset) const
+{
+    const int count = static_cast<int>(heights.size());
+    int index = 0;
+    int bit = 1;
+    while (bit <= count / 2) bit *= 2;
+    for (; bit > 0; bit /= 2)
+    {
+        if (index + bit > count) continue;
+        const double node = tree[static_cast<ct::Vector<double>::size_type>(index + bit - 1)];
+        if (node <= offset)
+        {
+            index += bit;
+            offset -= node;
+        }
+    }
+    return index;
+}
+
+static float itemHeightOf(Context::ItemHeightFn height, int index, void* user)
+{
+    const float value = height(index, user);
+    if (!(value > 0.0f)) return 0.0f;
+    return value < 1.0e6f ? value : 1.0e6f;
+}
+
+bool Context::beginVirtualList(StringView idText, int itemCount, ItemHeightFn itemHeight,
+        void* user, float height, int& firstVisible, int& lastVisible, bool border, float width)
+{
+    firstVisible = 0;
+    lastVisible = 0;
+    if (itemCount < 0 || !itemHeight) return false;
+    const WidgetId childId = childWidgetId(idText);
+    if (!beginChild(idText, height, border, width)) return false;
+    ChildScrollState* scroll = childScrolls_.find(childId);
+    VirtualHeights* list = virtualHeights_.find(childId);
+    if (scroll && !list)
+    {
+        virtualHeights_.put(childId, VirtualHeights());
+        list = virtualHeights_.find(childId);
+    }
+    if (!scroll || !list)
+    {
+        endChild();
+        return false;
+    }
+
+    const ct::Vector<float>::size_type count = static_cast<ct::Vector<float>::size_type>(itemCount);
+    if (list->stale)
+    {
+        list->heights.clear();
+        list->heights.reserve(count);
+        for (int i = 0; i < itemCount; ++i)
+            list->heights.push_back(itemHeightOf(itemHeight, i, user));
+        list->rebuild();
+        list->stale = false;
+    }
+    // The tree of the first items does not change when the tail is cut.
+    if (list->heights.size() > count)
+    {
+        list->heights.resize(count);
+        list->tree.resize(count);
+    }
+    while (list->heights.size() < count)
+        list->append(itemHeightOf(itemHeight, static_cast<int>(list->heights.size()), user));
+
+    const Rect content = childStack_.back().content;
+    const float view = content.height;
+    float offset = scroll->offset;
+    const int anchor = list->find(offset);
+    const double into = static_cast<double>(offset) - list->sum(anchor);
+    // The one before as well: the arrows may step onto it.
+    if (anchor > 0 && anchor <= itemCount)
+        list->set(anchor - 1, itemHeightOf(itemHeight, anchor - 1, user));
+    double bottom = list->sum(anchor);
+    for (int i = anchor; i < itemCount && bottom <= list->sum(anchor) + into + view; ++i)
+    {
+        list->set(i, itemHeightOf(itemHeight, i, user));
+        bottom += list->heights[static_cast<ct::Vector<float>::size_type>(i)];
+    }
+    if (anchor < itemCount)
+    {
+        const double own = list->heights[static_cast<ct::Vector<float>::size_type>(anchor)];
+        offset = static_cast<float>(list->sum(anchor) + (into < own ? into : own));
+    }
+    const float total = static_cast<float>(list->sum(itemCount));
+    offset = clamp(offset, 0.0f, larger(total - view, 0.0f));
+    scroll->offset = offset;
+    layout_.cursor.y = content.y - offset;
+
+    int first = list->find(offset);
+    int last = list->find(static_cast<double>(offset) + view);
+    if (last < itemCount) ++last;
+    if (navEnabled_ && first > 0 && list->sum(first) >= offset) --first;
+    firstVisible = first < itemCount ? first : itemCount;
+    lastVisible = last < itemCount ? last : itemCount;
+
+    VirtualListState state;
+    state.childId = childId;
+    state.content = content;
+    state.itemCount = itemCount;
+    state.itemHeight = 0.0f;
+    state.scrollOffset = offset;
+    state.first = firstVisible;
+    state.variable = true;
+    virtualListStack_.push_back(state);
+    return true;
+}
+
+void Context::invalidateVirtualList(StringView idText)
+{
+    if (!currentWindow()) return;
+    if (VirtualHeights* list = virtualHeights_.find(childWidgetId(idText))) list->stale = true;
 }
 
 bool Context::beginVirtualTable(StringView idText, int rowCount, int columns, float rowHeight,
@@ -13331,6 +13772,11 @@ void Context::TableState::reset()
     scrollX = false;
     style = TableStyle();
     row = 0;
+    fixedWidths.clear();
+    fixedSum = 0.0f;
+    stretchWeight = 0.0f;
+    stretchCount = 0;
+    overflows = false;
 }
 
 uint32_t Context::tableContainer() const
@@ -13346,6 +13792,8 @@ bool Context::beginTable(StringView idText, int columns, float width)
     // Inside a table only a submitted cell can hold another one.
     TableState* outer = tableActive_ ? table_ : nullptr;
     if (outer && (tableDepth_ + 1 >= kMaxTableDepth || !outer->cellShown)) return false;
+    // Tables set aside by a child keep their slots.
+    if (!outer && tableBase_ >= kMaxTableDepth) return false;
     const uint32_t container = tableContainer();
     const bool inCell = outer && outer->container == container;
     float cellRight = 0.0f;
@@ -13382,6 +13830,12 @@ bool Context::beginTable(StringView idText, int columns, float width)
                                          : outer->outerBottom;
         }
         table_ = &tables_[++tableDepth_];
+        tableOrder_ = nullptr;
+    }
+    else
+    {
+        tableDepth_ = tableBase_;
+        table_ = &tables_[tableDepth_];
         tableOrder_ = nullptr;
     }
     table_->reset();
@@ -13493,6 +13947,17 @@ bool Context::tableColumnVisibility(Span<bool> visible)
         table_->columnWeights.assign(static_cast<ct::Vector<float>::size_type>(table_->columns), 1.0f);
     applyColumnVisibility(Span<const bool>(visible.data(), visible.size()),
             Span<const unsigned>(table_->columnFlags.data(), table_->columnFlags.size()));
+    if (!table_->fixedWidths.empty())
+    {
+        measureFixedColumns();
+        const float needed = table_->fixedSum +
+                             static_cast<float>(table_->stretchCount) * theme_.widgetHeight;
+        if (table_->scrollX)
+            table_->contentWidth =
+                    larger(larger(needed, table_->style.innerWidth), table_->bounds.width);
+        else
+            table_->overflows = needed > table_->bounds.width + 0.5f;
+    }
     if (table_->scrollX)
     {
         table_->pinWidth = 0.0f;
@@ -13593,6 +14058,19 @@ void Context::configureTable(const TableStyle& style)
         table_->columnFlags.push_back(style.columnFlags[i]);
     // The span belongs to the caller; only the copy is read from here on.
     table_->style.columnFlags = Span<const unsigned>();
+    table_->fixedWidths.clear();
+    for (Span<const float>::size_type i = 0u;
+            i < style.columnWidths.size() && i < static_cast<Span<const float>::size_type>(table_->columns);
+            ++i)
+    {
+        const float width = style.columnWidths[i];
+        table_->fixedWidths.push_back(width > 0.0f && width < 1.0e6f ? width : 0.0f);
+    }
+    table_->style.columnWidths = Span<const float>();
+    const bool fixed = !table_->fixedWidths.empty();
+    if (fixed)
+        while (table_->fixedWidths.size() < static_cast<ct::Vector<float>::size_type>(table_->columns))
+            table_->fixedWidths.push_back(0.0f);
     // As larguras deste frame são as que as células pediram no anterior.
     if (style.sizingFixedFit)
     {
@@ -13605,6 +14083,9 @@ void Context::configureTable(const TableStyle& style)
                     i < stored->size() && i < table_->contentWidths.size(); ++i)
                 table_->contentWidths[i] = (*stored)[i];
         }
+    }
+    if (style.sizingFixedFit || fixed)
+    {
         const ct::Vector<float>* user = tableUserWidths_.find(table_->id);
         table_->userWidths.assign(static_cast<ct::Vector<float>::size_type>(table_->columns), 0.0f);
         if (user)
@@ -13617,6 +14098,7 @@ void Context::configureTable(const TableStyle& style)
     else
         table_->userWidths.clear();
     loadTableOrder(style);
+    measureFixedColumns();
     beginTableScroll(style);
 }
 
@@ -13635,7 +14117,15 @@ void Context::beginTableScroll(const TableStyle& style)
     table_->freezeCols = 0;
     table_->contentWidth = table_->bounds.width;
     const bool wantsY = style.scrollY && style.height > 0.0f;
-    const bool wantsX = style.scrollX && style.innerWidth > table_->bounds.width;
+    // What the columns need at the least, 0 without fixed widths.
+    const float needed =
+            table_->fixedWidths.empty()
+                    ? 0.0f
+                    : table_->fixedSum +
+                              static_cast<float>(table_->stretchCount) * theme_.widgetHeight;
+    const float inner = larger(needed, style.innerWidth);
+    const bool wantsX = style.scrollX && inner > table_->bounds.width;
+    table_->overflows = !style.scrollX && needed > table_->bounds.width + 0.5f;
     if (!wantsY && !wantsX) return;
     TableScrollState* scroll = tableScrolls_.find(table_->id);
     if (!scroll)
@@ -13648,7 +14138,7 @@ void Context::beginTableScroll(const TableStyle& style)
     if (wantsX)
     {
         table_->scrollX = true;
-        table_->contentWidth = style.innerWidth;
+        table_->contentWidth = inner;
         table_->freezeCols = style.freezeCols > 0 ? style.freezeCols : 0;
         if (table_->freezeCols > table_->columns) table_->freezeCols = table_->columns;
         for (int i = 0; i < table_->freezeCols; ++i) table_->pinWidth += tableColumnWidth(i);
@@ -13661,19 +14151,25 @@ void Context::beginTableScroll(const TableStyle& style)
         table_->freezeRows = style.freezeRows >= 0 ? style.freezeRows : 1;
         table_->viewHeight = style.height;
         table_->bounds.height = style.height;
-        const float bottomBar = table_->scrollX ? theme_.scrollbarWidth * 0.65f : 0.0f;
+        const bool hidden = style.hideScrollbar;
+        const float bottomBar =
+                table_->scrollX && !hidden ? theme_.scrollbarWidth * 0.65f : 0.0f;
         const float scrolledHeight = style.height - scroll->frozenHeight - bottomBar;
         maximumScroll = scroll->contentHeight > scrolledHeight
                                 ? scroll->contentHeight - scrolledHeight
                                 : 0.0f;
         scroll->offsetY = clamp(scroll->offsetY, 0.0f, maximumScroll);
         const float barWidth = theme_.scrollbarWidth * 0.65f;
-        const bool hasBar = maximumScroll > 0.0f;
+        const bool hasBar = maximumScroll > 0.0f && !hidden;
         if (hasBar)
         {
             table_->barStrip = barWidth + theme_.padding * 0.5f;
             table_->bounds.width -= table_->barStrip;
-            if (!table_->scrollX) table_->contentWidth = table_->bounds.width;
+            if (!table_->scrollX)
+            {
+                table_->contentWidth = table_->bounds.width;
+                table_->overflows = needed > table_->bounds.width + 0.5f;
+            }
         }
         if (hasBar)
         {
@@ -13708,8 +14204,7 @@ void Context::beginTableScroll(const TableStyle& style)
             DrawList* drawList = currentDrawList();
             if (drawList)
             {
-                drawList->addRectFilled(bar, theme_.inputBg, barClip);
-                drawList->addRectFilled(thumb, theme_.scrollbarThumb, barClip);
+                paintScrollbar(*drawList, bar, thumb, theme_.inputBg, barClip, scrollbarId);
             }
         }
         const Rect region(table_->bounds.x, table_->bounds.y,
@@ -13733,7 +14228,8 @@ void Context::beginTableScroll(const TableStyle& style)
     scroll->offsetX = clamp(scroll->offsetX, 0.0f, tableMaximumOffsetX());
     if (table_->scrollX && tableMaximumOffsetX() > 0.0f)
     {
-        const float barHeight = theme_.scrollbarWidth * 0.65f;
+        const bool hidden = style.hideScrollbar;
+        const float barHeight = hidden ? 0.0f : theme_.scrollbarWidth * 0.65f;
         const float barY = table_->viewHeight > 0.0f
                                    ? table_->bounds.y + table_->viewHeight - barHeight
                                    : table_->bounds.y + scroll->rowsHeight;
@@ -13752,7 +14248,7 @@ void Context::beginTableScroll(const TableStyle& style)
         const WidgetId scrollbarId = combineIds(table_->id, 0x545343524f4c4c58ull);
         const uint32_t left = buttonIndex(PointerButton::Left);
         const Rect barClip = intersect(bar, tableFrameClip());
-        if (pointerPressedIn(barClip, left) && activeWidget_ == InvalidWidgetId)
+        if (!hidden && pointerPressedIn(barClip, left) && activeWidget_ == InvalidWidgetId)
             activeWidget_ = scrollbarId;
         if (activeWidget_ == scrollbarId)
         {
@@ -13767,11 +14263,8 @@ void Context::beginTableScroll(const TableStyle& style)
             if (pointer_.released[left]) activeWidget_ = InvalidWidgetId;
         }
         DrawList* drawList = currentDrawList();
-        if (drawList)
-        {
-            drawList->addRectFilled(bar, theme_.inputBg, barClip);
-            drawList->addRectFilled(thumb, theme_.scrollbarThumb, barClip);
-        }
+        if (drawList && !hidden)
+            paintScrollbar(*drawList, bar, thumb, theme_.inputBg, barClip, scrollbarId);
         const Rect xRegion(table_->bounds.x, table_->bounds.y, table_->bounds.width,
                 table_->viewHeight > 0.0f ? table_->viewHeight : scroll->rowsHeight);
         const Rect xVisible =
@@ -13894,14 +14387,32 @@ float Context::tableColumnWidth(int display) const
             static_cast<ct::Vector<uint8_t>::size_type>(column) < table_->columnVisible.size() &&
             table_->columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(column)] == 0u)
         return 0.0f;
-    if (table_->style.sizingFixedFit &&
+    const float declared = tableDeclaredWidth(column);
+    if ((table_->style.sizingFixedFit || declared > 0.0f) &&
             static_cast<ct::Vector<float>::size_type>(column) < table_->userWidths.size() &&
             table_->userWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
         return table_->userWidths[static_cast<ct::Vector<float>::size_type>(column)];
+    if (declared > 0.0f) return declared;
     if (table_->style.sizingFixedFit &&
             static_cast<ct::Vector<float>::size_type>(column) < table_->contentWidths.size() &&
             table_->contentWidths[static_cast<ct::Vector<float>::size_type>(column)] > 0.0f)
         return table_->contentWidths[static_cast<ct::Vector<float>::size_type>(column)];
+    if (!table_->fixedWidths.empty())
+    {
+        float width = 0.0f;
+        if (display + 1 == table_->columns)
+            width = table_->bounds.x + table_->contentWidth - tableNaturalColumnX(display);
+        else if (table_->stretchWeight > 0.0f)
+        {
+            const float weight =
+                    table_->columnWeights.empty()
+                            ? 1.0f
+                            : table_->columnWeights[static_cast<ct::Vector<float>::size_type>(column)];
+            width = larger(table_->contentWidth - table_->fixedSum, 0.0f) * weight /
+                    table_->stretchWeight;
+        }
+        return larger(width, theme_.widgetHeight);
+    }
     if (table_->columnWeights.empty() || table_->totalColumnWeight <= 0.0f)
         return table_->contentWidth / static_cast<float>(table_->columns);
     if (display + 1 == table_->columns)
@@ -13909,6 +14420,37 @@ float Context::tableColumnWidth(int display) const
     return table_->contentWidth *
            table_->columnWeights[static_cast<ct::Vector<float>::size_type>(column)] /
            table_->totalColumnWeight;
+}
+
+float Context::tableDeclaredWidth(int model) const
+{
+    if (model < 0 || static_cast<ct::Vector<float>::size_type>(model) >= table_->fixedWidths.size())
+        return 0.0f;
+    return table_->fixedWidths[static_cast<ct::Vector<float>::size_type>(model)];
+}
+
+void Context::measureFixedColumns()
+{
+    table_->fixedSum = 0.0f;
+    table_->stretchWeight = 0.0f;
+    table_->stretchCount = 0;
+    if (table_->fixedWidths.empty()) return;
+    for (int column = 0; column < table_->columns; ++column)
+    {
+        const ct::Vector<float>::size_type at = static_cast<ct::Vector<float>::size_type>(column);
+        if (static_cast<ct::Vector<uint8_t>::size_type>(column) < table_->columnVisible.size() &&
+                table_->columnVisible[static_cast<ct::Vector<uint8_t>::size_type>(column)] == 0u)
+            continue;
+        const float declared = tableDeclaredWidth(column);
+        if (declared > 0.0f)
+        {
+            const bool dragged = at < table_->userWidths.size() && table_->userWidths[at] > 0.0f;
+            table_->fixedSum += dragged ? table_->userWidths[at] : declared;
+            continue;
+        }
+        table_->stretchWeight += at < table_->columnWeights.size() ? table_->columnWeights[at] : 1.0f;
+        ++table_->stretchCount;
+    }
 }
 
 bool Context::tableNextColumn()
@@ -13997,7 +14539,7 @@ float Context::tableRowSpacing() const
 Rect Context::tableRowStyleClip() const
 {
     Rect clip = tableFrameClip();
-    if (table_->scrollY || table_->scrollX)
+    if (table_->scrollY || table_->scrollX || table_->overflows)
     {
         const Rect rows = tableRowClip();
         clip = intersect(clip,
@@ -14094,8 +14636,9 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     const uint32_t left = buttonIndex(PointerButton::Left);
     const unsigned flags = tableColumnFlags(tableModelColumn(table_->column));
     // The grip also takes width from the neighbour, unless the columns are sized on their own.
+    const bool leftFixed = tableDeclaredWidth(tableModelColumn(table_->column)) > 0.0f;
     const unsigned gripFlags =
-            table_->style.sizingFixedFit
+            table_->style.sizingFixedFit || leftFixed
                     ? flags
                     : flags | tableColumnFlags(tableModelColumn(table_->column + 1));
     const bool canResize = table_->resizableColumnWeights != nullptr &&
@@ -14126,7 +14669,8 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
         const float rightWidth = tableColumnWidth(table_->column + 1);
         const float pairWidth = leftWidth + rightWidth;
         const float minimumWidth = 32.0f;
-        if (table_->style.sizingFixedFit)
+        const bool rightFixed = tableDeclaredWidth(rightModel) > 0.0f;
+        if (table_->style.sizingFixedFit || leftFixed)
         {
             const ct::Vector<float>::size_type model =
                     static_cast<ct::Vector<float>::size_type>(leftModel);
@@ -14135,6 +14679,21 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
                 table_->userWidths[model] =
                         leftWidth + deltaX > minimumWidth ? leftWidth + deltaX : minimumWidth;
                 tableUserWidths_.put(table_->id, table_->userWidths);
+                measureFixedColumns();
+            }
+        }
+        else if (rightFixed)
+        {
+            // The stretch column on the left takes what the fixed one gives up.
+            const ct::Vector<float>::size_type model =
+                    static_cast<ct::Vector<float>::size_type>(rightModel);
+            if (deltaX != 0.0f && pairWidth > minimumWidth * 2.0f &&
+                    model < table_->userWidths.size())
+            {
+                table_->userWidths[model] =
+                        clamp(rightWidth - deltaX, minimumWidth, pairWidth - minimumWidth);
+                tableUserWidths_.put(table_->id, table_->userWidths);
+                measureFixedColumns();
             }
         }
         else if (pairWidth > minimumWidth * 2.0f && deltaX != 0.0f)
@@ -14142,7 +14701,13 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
             const float nextLeftWidth =
                     clamp(leftWidth + deltaX, minimumWidth, pairWidth - minimumWidth);
             const float nextRightWidth = pairWidth - nextLeftWidth;
-            const float scale = table_->totalColumnWeight / table_->contentWidth;
+            // Among fixed columns only the stretch ones share a width.
+            const float scale =
+                    table_->fixedWidths.empty()
+                            ? table_->totalColumnWeight / table_->contentWidth
+                            : (table_->columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)] +
+                                      table_->columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)]) /
+                                      pairWidth;
             table_->columnWeights[static_cast<ct::Vector<float>::size_type>(leftModel)] =
                     nextLeftWidth * scale;
             table_->columnWeights[static_cast<ct::Vector<float>::size_type>(rightModel)] =
@@ -14294,6 +14859,196 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
     advanceLayout(bounds);
     if (changed) item_.edited = true;
     return changed;
+}
+
+// Moves to the first cell of a new row, for the calls that draw a whole row themselves.
+bool Context::tableRowStart()
+{
+    if (!tableActive_ || table_->columns <= 0) return false;
+    while (table_->column >= 0 && table_->column + 1 < table_->columns) tableNextColumn();
+    tableNextColumn();
+    return currentDrawList() != nullptr;
+}
+
+void Context::tableRowEnd(float height)
+{
+    table_->column = table_->columns - 1;
+    table_->cellShown = false;
+    table_->rowHeight = height;
+    layout_.lastItem = Rect();
+    layout_.hasLastItem = false;
+    layout_.hasExtent = false;
+}
+
+void Context::tableGroupHeadersRow(Span<const TableColumnGroup> groups)
+{
+    if (!tableRowStart()) return;
+    DrawList* drawList = currentDrawList();
+    const float height = tableMinimumRowHeight();
+    const float rowY = table_->rowY;
+    const bool pinned = table_->scrollX && table_->freezeCols > 0;
+    const float padding = tablePadding(theme_.windowPadding * 0.5f);
+    const auto groupOf = [&](int display) -> int {
+        const int model = tableModelColumn(display);
+        for (Span<const TableColumnGroup>::size_type g = 0u; g < groups.size(); ++g)
+            if (model >= groups[g].first && model - groups[g].first < groups[g].count)
+                return static_cast<int>(g);
+        return -1;
+    };
+    int display = 0;
+    while (display < table_->columns)
+    {
+        const float width = tableColumnWidth(display);
+        if (width <= 0.0f)
+        {
+            ++display;
+            continue;
+        }
+        const int group = groupOf(display);
+        const float left = tableColumnX(display);
+        float right = left + width;
+        int next = display + 1;
+        for (; group >= 0 && next < table_->columns; ++next)
+        {
+            const float nextWidth = tableColumnWidth(next);
+            if (nextWidth <= 0.0f) continue;
+            if (groupOf(next) != group ||
+                    (pinned && (next < table_->freezeCols) != (display < table_->freezeCols)))
+                break;
+            right = tableColumnX(next) + nextWidth;
+        }
+        // The clip of the run is that of its first column: frozen or scrolled.
+        table_->column = display;
+        const Rect cell(left, rowY, right - left, height);
+        const Rect clip = contentClip();
+        const Rect visible = intersect(cell, clip);
+        if (visible.width > 0.0f && visible.height > 0.0f)
+        {
+            const WidgetId id = combineIds(table_->id,
+                    0x5441424c47525000ull + static_cast<uint64_t>(display));
+            if (itemHovered(cell, clip, id))
+                table_->headerHoveredColumn = tableColumnAtX(pointer_.position.x);
+            drawList->addRectFilled(cell, theme_.panelColor, clip);
+            drawList->addRect(cell, theme_.borderColor, clip);
+            if (group >= 0)
+            {
+                const StringView text =
+                        visibleLabel(groups[static_cast<Span<const TableColumnGroup>::size_type>(group)].label);
+                const TextMetrics metrics = measureText(theme_.font, text, theme_.fontSize);
+                // It stays in sight while the start of a scrolled run is outside.
+                drawText(*drawList, theme_.font, text,
+                        Vec2(visible.x + padding, cell.y + (height - metrics.height) * 0.5f),
+                        theme_.fontSize, theme_.labelText, visible);
+            }
+        }
+        display = next;
+    }
+    tableRowEnd(height);
+}
+
+void Context::tableAngledHeadersRow(Span<const StringView> labels, float angle)
+{
+    if (!tableRowStart()) return;
+    DrawList* drawList = currentDrawList();
+    if (!(angle >= -50.0f && angle <= 50.0f))
+        angle = angle > 50.0f ? 50.0f : (angle < -50.0f ? -50.0f : 35.0f);
+    const float radians = angle * 3.14159265358979323846f / 180.0f;
+    const float sine = sinf(radians), cosine = cosf(radians), slope = sine / cosine;
+    const float padding = theme_.windowPadding * 0.5f;
+    const bool turned = textProvider_ &&
+                        textProvider_->appendTextRotated(*drawList, theme_.font, StringView(),
+                                Vec2(), Vec2(1.0f, 0.0f), theme_.fontSize, theme_.labelText, Rect());
+    const float line = measureText(theme_.font, StringView("Ag"), theme_.fontSize).height;
+    float tallest = 0.0f;
+    for (Span<const StringView>::size_type i = 0u; i < labels.size(); ++i)
+    {
+        const StringView text = visibleLabel(labels[i]);
+        float tall = 0.0f;
+        if (turned)
+            tall = measureText(theme_.font, text, theme_.fontSize).width * cosine +
+                   line * fabsf(sine);
+        // Without rotation the upright letters stand one below the other, along the slant.
+        else
+            for (StringView::size_type at = 0u; at < text.size(); ++at)
+                if ((static_cast<uint8_t>(text[at]) & 0xC0u) != 0x80u) tall += line;
+        tallest = larger(tallest, tall);
+    }
+    const float height = larger(ceilf(tallest + padding * 2.0f), tableMinimumRowHeight());
+    const float rowY = table_->rowY;
+    const float bottom = rowY + height;
+    const float lean = height * slope;
+    const bool pinned = table_->scrollX && table_->freezeCols > 0;
+    const float tableRight = table_->bounds.x + table_->bounds.width;
+    const float pinRight = table_->bounds.x + table_->pinWidth;
+    // The frozen columns go last, over what leans towards them.
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (int display = 0; display < table_->columns; ++display)
+        {
+            const bool frozen = pinned && display < table_->freezeCols;
+            if (frozen != (pass == 1)) continue;
+            const float width = tableColumnWidth(display);
+            if (width <= 0.0f) continue;
+            table_->column = display;
+            const float x = tableColumnX(display);
+            Rect clip = tableFrameClip();
+            if (table_->scrollY || table_->scrollX || table_->overflows)
+            {
+                const Rect rows = tableRowClip();
+                // The last columns may lean past the table when nothing scrolls sideways.
+                float from = table_->bounds.x + (lean < 0.0f ? lean : 0.0f);
+                float to = tableRight + table_->barStrip + (lean > 0.0f && !table_->scrollX ? lean : 0.0f);
+                if (pinned && frozen) to = pinRight + (lean > 0.0f ? lean : 0.0f);
+                else if (pinned) from = pinRight;
+                clip = intersect(clip, Rect(from, rows.y, to > from ? to - from : 0.0f, rows.height));
+            }
+            const Vec2 corners[] = { Vec2(x, bottom), Vec2(x + lean, rowY),
+                Vec2(x + width + lean, rowY), Vec2(x + width, bottom) };
+            drawList->addPolygonFilled(Span<const Vec2>(corners), theme_.panelColor, clip);
+            drawList->addLine(corners[0], corners[1], theme_.borderColor, clip, 1.0f);
+            drawList->addLine(corners[2], corners[3], theme_.borderColor, clip, 1.0f);
+            drawList->addLine(corners[0], corners[3], theme_.borderColor, clip, 1.0f);
+            // The pointer is over a header when it is inside the slanted cell.
+            const Vec2 at = pointer_.position;
+            const float upright = at.x - (bottom - at.y) * slope;
+            if (at.y >= rowY && at.y < bottom && upright >= x && upright < x + width &&
+                    pointerOver(clip))
+                table_->headerHoveredColumn = display;
+            const int model = tableModelColumn(display);
+            if (model < 0 || static_cast<Span<const StringView>::size_type>(model) >= labels.size())
+                continue;
+            const StringView text =
+                    visibleLabel(labels[static_cast<Span<const StringView>::size_type>(model)]);
+            if (text.empty()) continue;
+            if (turned)
+            {
+                const float middle = bottom - padding - line * 0.5f * fabsf(sine);
+                const Vec2 centre(x + width * 0.5f + (bottom - middle) * slope, middle);
+                textProvider_->appendTextRotated(*drawList, theme_.font, text,
+                        Vec2(centre.x - cosine * line * 0.5f, centre.y - sine * line * 0.5f),
+                        Vec2(sine, -cosine), theme_.fontSize, theme_.labelText, clip);
+                continue;
+            }
+            // First letter at the top, as it is read.
+            int letters = 0;
+            for (StringView::size_type c = 0u; c < text.size(); ++c)
+                if ((static_cast<uint8_t>(text[c]) & 0xC0u) != 0x80u) ++letters;
+            StringView::size_type begin = 0u;
+            for (int letter = 0; letter < letters; ++letter)
+            {
+                StringView::size_type end = begin + 1u;
+                while (end < text.size() && (static_cast<uint8_t>(text[end]) & 0xC0u) == 0x80u) ++end;
+                const StringView one(text.data() + begin, end - begin);
+                const float y = bottom - padding - static_cast<float>(letters - letter) * line;
+                const float centre = x + width * 0.5f + (bottom - y - line * 0.5f) * slope;
+                const float wide = measureText(theme_.font, one, theme_.fontSize).width;
+                drawText(*drawList, theme_.font, one, Vec2(centre - wide * 0.5f, y),
+                        theme_.fontSize, theme_.labelText, clip);
+                begin = end;
+            }
+        }
+    }
+    tableRowEnd(height);
 }
 
 bool Context::tableTreeCell(StringView labelText, int depth, bool hasChildren, bool& expanded)
@@ -14449,7 +15204,7 @@ void Context::endTable()
     const bool fillsCell = table_->fillsCell;
     table_->reset();
     tableOrder_ = nullptr;
-    tableActive_ = tableDepth_ > 0;
+    tableActive_ = tableDepth_ > tableBase_;
     if (tableActive_)
     {
         table_ = &tables_[--tableDepth_];
@@ -15828,6 +16583,8 @@ bool Context::loadWindowState()
         if (windowState_.getWindow(window.key, geometry) || windowState_.getWindow(window.title, geometry))
             applyWindowGeometry(window, geometry);
     }
+    // Read again by the next beginChild that asks for it.
+    for (auto& entry: childScrolls_) entry.value.loaded = false;
     return loaded;
 }
 
@@ -15850,6 +16607,14 @@ bool Context::saveWindowState()
         windowState_.putNumber(section, "right_width", space.rightWidth);
         windowState_.putNumber(section, "bottom_height", space.bottomHeight);
         captureDockArrangement(space);
+    }
+    for (auto& entry: childScrolls_)
+    {
+        const ChildScrollState& child = entry.value;
+        if (!child.save || (child.size.x <= 0.0f && child.size.y <= 0.0f)) continue;
+        const String section = childStateSection(entry.key);
+        if (child.size.x > 0.0f) windowState_.putNumber(section, "size_w", child.size.x);
+        if (child.size.y > 0.0f) windowState_.putNumber(section, "size_h", child.size.y);
     }
     return windowState_.save();
 }
@@ -15893,6 +16658,7 @@ void Context::clearWidgetState()
     numericEdits_.clear();
     colorPickers_.clear();
     childScrolls_.clear();
+    virtualHeights_.clear();
     tabBars_.clear();
     tabBarDepth_ = 0;
     tabContentDepth_ = 0;
@@ -16001,7 +16767,8 @@ Vec2 Context::toContentSpace(const Vec2& absolute) const
 
 Rect Context::contentClip() const
 {
-    if (tableActive_ && (table_->scrollY || table_->scrollX) && !(tooltipOpen_ && tooltipInTable_))
+    if (tableActive_ && (table_->scrollY || table_->scrollX || table_->overflows) &&
+            !(tooltipOpen_ && tooltipInTable_))
         return intersect(tableFrameClip(), tableRowClip());
     return tableFrameClip();
 }
@@ -16016,7 +16783,11 @@ Rect Context::tableFrameClip() const
     // conteúdo de um combo de conteúdo livre (o mesmo, com a caixa dele).
     // Only a child begun inside a tooltip cuts what is in the tooltip
     if (tooltipOpen_)
-        return childStack_.size() > tooltipChildDepth_ ? intersect(childStack_.back().content, viewport) : viewport;
+        return childStack_.size() > tooltipChildDepth_
+                       ? intersect(childStack_.back().inTable ? childStack_.back().clip
+                                                              : childStack_.back().content,
+                                 viewport)
+                       : viewport;
     Rect clip;
     if (comboContentOpen_) clip = comboContentClip_;
     else if (popupContentDepth_ > 0)
@@ -16031,7 +16802,9 @@ Rect Context::tableFrameClip() const
         }
     }
     // Um child dentro de um popup é cortado pelo popup E pela caixa do child.
-    if (!childStack_.empty()) clip = intersect(clip, childStack_.back().content);
+    if (!childStack_.empty())
+        clip = intersect(clip, childStack_.back().inTable ? childStack_.back().clip
+                                                          : childStack_.back().content);
     if (!dockPanelStack_.empty()) clip = intersect(clip, dockPanelStack_.back().content);
     // O conteúdo de uma tab é cortado pela barra (a largura dela e o que sobra para
     // baixo).
@@ -17289,7 +18062,8 @@ uint32_t Context::layoutNesting() const
     return static_cast<uint32_t>(childStack_.size()) + static_cast<uint32_t>(popupContentDepth_) +
            static_cast<uint32_t>(popupContentIndex_ + 1) + (comboContentOpen_ ? 1u : 0u) +
            (tooltipOpen_ ? 1u : 0u) +
-           (tableActive_ ? static_cast<uint32_t>(tableDepth_) + 1u : 0u);
+           static_cast<uint32_t>(tableBase_) +
+           (tableActive_ ? static_cast<uint32_t>(tableDepth_ - tableBase_) + 1u : 0u);
 }
 
 bool Context::outsideModalPopup() const
