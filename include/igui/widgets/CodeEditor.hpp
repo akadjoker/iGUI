@@ -711,9 +711,12 @@ public:
     const ct::Vector<syntax::Location>& references() const { return references_; }
     int referenceSelected() const { return referenceSelected_; }
     void closeReferences();
+    /// @brief Opens the field over the word, all of it selected: what is typed takes its place.
     bool startRename();
     bool renameActive() const { return renameActive_; }
     const String& renameText() const { return renameText_; }
+    /// @brief What is selected in the field; empty when nothing is.
+    String renameSelection() const;
     /// @brief Renames the word the field was opened on; false if nothing changed.
     bool commitRename(const String& newName);
     void cancelRename();
@@ -1152,12 +1155,17 @@ private:
     String renameText_;
     String renameWord_;
     TextPos renameAt_;
+    size_t renameCursor_ = 0, renameAnchor_ = 0; // bytes of renameText_; apart: what is between them is selected
+    Rect renameRect_{};                          // as painted last
     bool ctrlHover_ = false;
     int ctrlLine_ = -1, ctrlStart_ = 0, ctrlEnd_ = 0;
     bool requestDefinition(bool peek, int line, int col);
     void showLocation(const syntax::Location& loc);
     void applyEdits(const ct::Vector<syntax::TextEditOp>& edits);
     bool navigationKey(KeyEvent& e);
+    void renameKey(KeyEvent& e);
+    void renameInsert(const char* text); // in place of what is selected
+    void renameMouse(const MouseEvent& e);
     void paintPeek(PaintContext& ctx, const Rect& abs);
     void paintReferences(PaintContext& ctx, const Rect& abs);
     void paintRename(PaintContext& ctx, const Rect& abs);

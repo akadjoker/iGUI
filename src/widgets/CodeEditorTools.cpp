@@ -1449,7 +1449,7 @@ ig::Span<const CodeEditor::Shortcut> CodeEditor::shortcuts()
         { "F12 / Ctrl+B / Ctrl+click", "Go to the definition of the word" },
         { "Alt+F12", "Peek the definition in a box" },
         { "Shift+F12", "List the references" },
-        { "F2", "Rename the word: Enter applies, Escape cancels" },
+        { "F2", "Rename the word: what is typed takes its place, Enter applies, Escape cancels" },
         { "F8 / Shift+F8", "Next / previous diagnostic" },
         { "Alt+drag / Alt+Shift+arrows", "Column selection: a cursor per line" },
         { "Tab / Shift+Tab in a snippet", "Next / previous field" },
