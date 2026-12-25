@@ -413,10 +413,7 @@ bool CodeEditor::completionContextAtCursor(CompletionContext& out) const
     out.prefix = String(text.c_str() + start, end - start);
     // The identifier is ASCII: its column differs from its byte only by what
     // precedes it on the line.
-    int cols = 0;
-    for (size_t i = 0; i < start; ++i)
-        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) ++cols;
-    out.wordStart = cols;
+    out.wordStart = ig::detail::countLetters(text.c_str(), start);
     out.wordEnd = cursor_.col;
     out.wordAfter = cursor_.col + static_cast<int>(after - end);
     out.receiver.clear();
@@ -2139,6 +2136,7 @@ bool CodeEditor::inStringOrComment(int line, int col) const
     const int byte = static_cast<int>(utf8ByteOffset(text, col));
     for (const SyntaxHighlighter::Span& sp: spans.spans)
     {
+        if (sp.endCol < byte) continue;
         const bool str = sp.type == SyntaxHighlighter::TokenType::String;
         const bool comment = sp.type == SyntaxHighlighter::TokenType::Comment || sp.type == SyntaxHighlighter::TokenType::CommentTag;
         if (!str && !comment) continue;

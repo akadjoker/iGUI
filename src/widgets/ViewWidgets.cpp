@@ -466,17 +466,80 @@ float VideoCanvas::baseScale() const
 {
     if (texW_ <= 0 || texH_ <= 0 || fit_ == Fit::Actual) return 1.0f;
     const Rect r = absoluteRect();
-    const float sx = std::max(1.0f, r.w - 2.0f * margin_) / (texW_ * pixelAspect_);
-    const float sy = std::max(1.0f, r.h - 2.0f * margin_) / texH_;
+    const Vec2f size = shownSize();
+    const float sx = std::max(1.0f, r.w - 2.0f * margin_) / size.x;
+    const float sy = std::max(1.0f, r.h - 2.0f * margin_) / size.y;
     return fit_ == Fit::Contain ? std::min(sx, sy) : std::max(sx, sy);
 }
 
-void VideoCanvas::setView(float zoom, float panX, float panY)
+Widget::Vec2f VideoCanvas::shownSize() const
+{
+    const float w = texW_ * pixelAspect_, h = static_cast<float>(texH_);
+    return turns_ & 1 ? Vec2f{ h, w } : Vec2f{ w, h };
+}
+
+Widget::Vec2f VideoCanvas::toShown(float u, float v) const
+{
+    if (flipX_) u = 1.0f - u;
+    if (flipY_) v = 1.0f - v;
+    switch (turns_)
+    {
+        case 1: return { 1.0f - v, u };
+        case 2: return { 1.0f - u, 1.0f - v };
+        case 3: return { v, 1.0f - u };
+        default: return { u, v };
+    }
+}
+
+Widget::Vec2f VideoCanvas::toRecorded(float u, float v) const
+{
+    Vec2f p = { u, v };
+    if (turns_ == 1) p = { v, 1.0f - u };
+    else if (turns_ == 2)
+        p = { 1.0f - u, 1.0f - v };
+    else if (turns_ == 3)
+        p = { 1.0f - v, u };
+    if (flipX_) p.x = 1.0f - p.x;
+    if (flipY_) p.y = 1.0f - p.y;
+    return p;
+}
+
+void VideoCanvas::setOrientation(int quarterTurns, bool flipX, bool flipY)
+{
+    quarterTurns = ((quarterTurns % 4) + 4) % 4;
+    if (quarterTurns == turns_ && flipX == flipX_ && flipY == flipY_) return;
+    const Rect r = absoluteRect();
+    const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    const bool panned = (panX_ != 0.0f || panY_ != 0.0f) && texW_ > 0 && texH_ > 0;
+    const Vec2f middle = panned ? screenToImage(cx, cy) : Vec2f{ 0.0f, 0.0f };
+    turns_ = quarterTurns;
+    flipX_ = flipX;
+    flipY_ = flipY;
+    dragging_ = false; // (its start was in the old view)
+    markDirty();
+    const float zoom = clampZoom(zoom_);
+    float px = panX_, py = panY_;
+    if (panned)
+    {
+        const Vec2f at = toShown(middle.x / texW_, middle.y / texH_), size = shownSize();
+        const float s = baseScale() * zoom;
+        px = (0.5f - at.x) * size.x * s;
+        py = (0.5f - at.y) * size.y * s;
+    }
+    setView(zoom, px, py); // (last: it may emit viewChanged)
+}
+
+float VideoCanvas::clampZoom(float zoom) const
 {
     const float base = baseScale();
     const float lo = base > 0.0f ? kMinScale / base : 0.0f;
     const float hi = base > 0.0f ? kMaxScale / base : 1.0f;
-    zoom = std::clamp(zoom, lo, hi);
+    return std::clamp(zoom, lo, hi);
+}
+
+void VideoCanvas::setView(float zoom, float panX, float panY)
+{
+    zoom = clampZoom(zoom);
     if (zoom == zoom_ && panX == panX_ && panY == panY_) return;
     zoom_ = zoom;
     panX_ = panX;
@@ -503,8 +566,13 @@ int VideoCanvas::boxHit(float x, float y) const
 {
     if (!boxShown_ || texW_ <= 0 || texH_ <= 0) return -1;
     const Rect img = imageRect();
-    const float x0 = img.x + box_[0] * img.w, y0 = img.y + box_[1] * img.h;
-    const float x1 = img.x + box_[2] * img.w, y1 = img.y + box_[3] * img.h;
+    if (img.w <= 0.0f || img.h <= 0.0f) return -1;
+    // in screen pixels along the sides of the recorded frame: the handles are named by its sides
+    const float w = turns_ & 1 ? img.h : img.w, h = turns_ & 1 ? img.w : img.h;
+    const Vec2f at = toRecorded((x - img.x) / img.w, (y - img.y) / img.h);
+    x = at.x * w;
+    y = at.y * h;
+    const float x0 = box_[0] * w, y0 = box_[1] * h, x1 = box_[2] * w, y1 = box_[3] * h;
     const float grab = 10.0f;
     const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
     auto closeTo = [&](float px, float py)
@@ -552,8 +620,8 @@ Rect VideoCanvas::imageRect() const
 {
     const Rect r = absoluteRect();
     const float s = scale();
-    const float w = texW_ * pixelAspect_ * s;
-    const float h = texH_ * s;
+    const Vec2f size = shownSize();
+    const float w = size.x * s, h = size.y * s;
     return { r.x + r.w * 0.5f + panX_ - w * 0.5f, r.y + r.h * 0.5f + panY_ - h * 0.5f, w, h };
 }
 
@@ -561,13 +629,15 @@ Widget::Vec2f VideoCanvas::screenToImage(float x, float y) const
 {
     const Rect img = imageRect();
     if (img.w <= 0.0f || img.h <= 0.0f) return { -1.0f, -1.0f };
-    return { (x - img.x) / img.w * texW_, (y - img.y) / img.h * texH_ };
+    const Vec2f p = toRecorded((x - img.x) / img.w, (y - img.y) / img.h);
+    return { p.x * texW_, p.y * texH_ };
 }
 
 Widget::Vec2f VideoCanvas::imageToScreen(float px, float py) const
 {
     const Rect img = imageRect();
-    return { img.x + px / std::max(1, texW_) * img.w, img.y + py / std::max(1, texH_) * img.h };
+    const Vec2f p = toShown(px / std::max(1, texW_), py / std::max(1, texH_));
+    return { img.x + p.x * img.w, img.y + p.y * img.h };
 }
 
 void VideoCanvas::paint(PaintContext& ctx)
@@ -600,19 +670,24 @@ void VideoCanvas::paint(PaintContext& ctx)
                             cx += cell * 2.0f)
                         ctx.fillRect(cx, cy, std::min(cell, x1 - cx), std::min(cell, y1 - cy));
             }
-            const ig::retained::Rect uv = { (x0 - img.x) / img.w, (y0 - img.y) / img.h,
-                (x1 - x0) / img.w, (y1 - y0) / img.h };
-            ctx.drawImage(texture_, { x0, y0, x1 - x0, y1 - y0 }, uv);
+            const float cx[4] = { x0, x1, x1, x0 }, cy[4] = { y0, y0, y1, y1 };
+            ig::retained::Vec2 uvs[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                const Vec2f p = toRecorded((cx[i] - img.x) / img.w, (cy[i] - img.y) / img.h);
+                uvs[i] = { p.x, p.y };
+            }
+            ctx.drawList.addImage(texture_, { x0, y0, x1 - x0, y1 - y0 }, uvs);
         }
 
         const float s = scale();
         if (grid_ && s >= 8.0f)
         {
             ctx.line.SetColor(Color(255, 255, 255, 46));
-            const float stepX = s * pixelAspect_;
+            const float stepX = turns_ & 1 ? s : s * pixelAspect_, stepY = turns_ & 1 ? s * pixelAspect_ : s;
             for (float x = img.x + std::ceil((x0 - img.x) / stepX) * stepX; x < x1; x += stepX)
                 ctx.drawLine(x, y0, x, y1);
-            for (float y = img.y + std::ceil((y0 - img.y) / s) * s; y < y1; y += s)
+            for (float y = img.y + std::ceil((y0 - img.y) / stepY) * stepY; y < y1; y += stepY)
                 ctx.drawLine(x0, y, x1, y);
         }
 
@@ -633,8 +708,9 @@ void VideoCanvas::paint(PaintContext& ctx)
 
         if (boxShown_)
         {
-            const float bx0 = img.x + box_[0] * img.w, by0 = img.y + box_[1] * img.h;
-            const float bx1 = img.x + box_[2] * img.w, by1 = img.y + box_[3] * img.h;
+            const Vec2f a = toShown(box_[0], box_[1]), b = toShown(box_[2], box_[3]);
+            const float bx0 = img.x + fminf(a.x, b.x) * img.w, by0 = img.y + fminf(a.y, b.y) * img.h;
+            const float bx1 = img.x + fmaxf(a.x, b.x) * img.w, by1 = img.y + fmaxf(a.y, b.y) * img.h;
             const Color red(235, 25, 25, 255);
             ctx.line.SetColor(red);
             for (int k = 0; k < 3; ++k)
@@ -716,7 +792,10 @@ void VideoCanvas::onMouseMove(MouseEvent& e)
     {
         const Rect img = imageRect();
         if (img.w > 0.0f && img.h > 0.0f)
-            boxDragged.emit(boxHandle_, (e.x - boxGrabX_) / img.w, (e.y - boxGrabY_) / img.h);
+        {
+            const Vec2f from = toRecorded(0.0f, 0.0f), to = toRecorded((e.x - boxGrabX_) / img.w, (e.y - boxGrabY_) / img.h);
+            boxDragged.emit(boxHandle_, to.x - from.x, to.y - from.y);
+        }
         e.consumed = true;
         return;
     }
@@ -745,20 +824,15 @@ void VideoCanvas::onMouseScroll(MouseEvent& e)
     const Rect before = imageRect();
     const float u = before.w > 0.0f ? (e.x - before.x) / before.w : 0.5f;
     const float v = before.h > 0.0f ? (e.y - before.y) / before.h : 0.5f;
-    const float oldZoom = zoom_;
-    setView(zoom_ * (e.scrollY > 0.0f ? 1.1f : 1.0f / 1.1f), panX_, panY_);
-    if (zoom_ == oldZoom)
-    {
-        e.consumed = true;
-        return;
-    }
+    e.consumed = true;
+    const float zoom = clampZoom(zoom_ * (e.scrollY > 0.0f ? 1.1f : 1.0f / 1.1f));
+    if (zoom == zoom_) return;
 
     const Rect r = absoluteRect();
-    const float w = texW_ * pixelAspect_ * scale();
-    const float h = texH_ * scale();
-    panX_ = e.x - u * w + w * 0.5f - (r.x + r.w * 0.5f);
-    panY_ = e.y - v * h + h * 0.5f - (r.y + r.h * 0.5f);
-    e.consumed = true;
+    const Vec2f size = shownSize();
+    const float s = baseScale() * zoom, w = size.x * s, h = size.y * s;
+    // (last: a handler of viewChanged sees the new pan, and may take the widget away)
+    setView(zoom, e.x - u * w + w * 0.5f - (r.x + r.w * 0.5f), e.y - v * h + h * 0.5f - (r.y + r.h * 0.5f));
 }
 
 void VideoCanvas::onMouseLeave()

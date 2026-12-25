@@ -157,6 +157,13 @@ if(IGUI_BUILD_TESTS)
         igui_numeric_input_tests
         igui_text_editing_tests
         igui_windows_tests
+        igui_window_options_tests
+        igui_immediate_fields_tests
+        igui_drag_drop_tests
+        igui_context_debug_tests
+        igui_context_menus_tests
+        igui_table_options_tests
+        igui_menu_levels_tests
         igui_code_editor_tests
         igui_symbols_tests
         igui_code_outline_tests
@@ -164,6 +171,7 @@ if(IGUI_BUILD_TESTS)
         igui_chart_tests
         igui_themes_tests
         igui_text_sizes_tests
+        igui_atlas_region_tests
         igui_both_modes_tests
         igui_original_widgets_tests
         igui_font_tests
@@ -222,6 +230,28 @@ if(IGUI_BUILD_TESTS)
         add_executable(igui_windows_tests tests/test_windows.cpp)
         target_link_libraries(igui_windows_tests PRIVATE igui)
         add_test(NAME igui_windows COMMAND igui_windows_tests)
+
+        add_executable(igui_window_options_tests tests/test_window_options.cpp)
+        target_link_libraries(igui_window_options_tests PRIVATE igui)
+        add_test(NAME igui_window_options COMMAND igui_window_options_tests)
+        add_executable(igui_immediate_fields_tests tests/test_immediate_fields.cpp)
+        target_link_libraries(igui_immediate_fields_tests PRIVATE igui)
+        add_test(NAME igui_immediate_fields COMMAND igui_immediate_fields_tests)
+        add_executable(igui_drag_drop_tests tests/test_drag_drop.cpp)
+        target_link_libraries(igui_drag_drop_tests PRIVATE igui)
+        add_test(NAME igui_drag_drop COMMAND igui_drag_drop_tests)
+        add_executable(igui_context_debug_tests tests/test_context_debug.cpp)
+        target_link_libraries(igui_context_debug_tests PRIVATE igui)
+        add_test(NAME igui_context_debug COMMAND igui_context_debug_tests)
+        add_executable(igui_context_menus_tests tests/test_context_menus.cpp)
+        target_link_libraries(igui_context_menus_tests PRIVATE igui)
+        add_test(NAME igui_context_menus COMMAND igui_context_menus_tests)
+        add_executable(igui_table_options_tests tests/test_table_options.cpp)
+        target_link_libraries(igui_table_options_tests PRIVATE igui)
+        add_test(NAME igui_table_options COMMAND igui_table_options_tests)
+        add_executable(igui_menu_levels_tests tests/test_menu_levels.cpp)
+        target_link_libraries(igui_menu_levels_tests PRIVATE igui)
+        add_test(NAME igui_menu_levels COMMAND igui_menu_levels_tests)
 
         add_executable(igui_code_editor_tests tests/test_code_editor.cpp)
         target_link_libraries(igui_code_editor_tests PRIVATE igui)
@@ -295,6 +325,7 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         src/widgets/ShortcutEdit.cpp
         src/widgets/SpinSlider.cpp
         src/widgets/StateMachineEditor.cpp
+        src/widgets/StudioWidgets.cpp
         src/widgets/SymbolOutline.cpp
         src/widgets/TextClip.cpp
         src/widgets/TextInputWidgets.cpp
@@ -430,12 +461,22 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_compile_features(igui_text_sizes_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_text_sizes_tests PRIVATE igui_widgets)
         add_test(NAME igui_text_sizes COMMAND igui_text_sizes_tests)
+        add_executable(igui_atlas_region_tests tests/test_atlas_region.cpp)
+        target_compile_features(igui_atlas_region_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_atlas_region_tests PRIVATE igui_widgets)
+        add_test(NAME igui_atlas_region COMMAND igui_atlas_region_tests)
 
         # The DrawList's vertex transform (pushTransform / popTransform).
         add_executable(igui_transform_tests tests/test_transform.cpp)
         target_compile_features(igui_transform_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_transform_tests PRIVATE igui_widgets)
         add_test(NAME igui_transform COMMAND igui_transform_tests)
+
+        # Long lines and long lists: what is kept to make them cheap gives what working it out again gives
+        add_executable(igui_long_text_tests tests/test_long_text.cpp)
+        target_compile_features(igui_long_text_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_long_text_tests PRIVATE igui_widgets)
+        add_test(NAME igui_long_text COMMAND igui_long_text_tests)
 
         # The retained CodeEditor's keyboard: undo groups, the inline bars,
         # the commands, cursors, bookmarks, the jump list.
@@ -534,12 +575,12 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_compile_features(igui_retained_newwidgets_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_retained_newwidgets_tests PRIVATE igui_widgets)
         add_test(NAME igui_retained_newwidgets COMMAND igui_retained_newwidgets_tests)
-        # Every widget through the same checks: sizes, painting inside its rectangle, hover, drags cut short, disabled, random events.
+        # Every widget through the same checks: sizes, painting inside its rectangle, hover, drags cut short, disabled, random events, saved and loaded.
         add_executable(igui_retained_every_widget_tests tests/test_retained_every_widget.cpp)
         target_compile_features(igui_retained_every_widget_tests PRIVATE cxx_std_17)
         target_link_libraries(igui_retained_every_widget_tests PRIVATE igui_widgets)
-        foreach(part RANGE 0 3)
-            add_test(NAME igui_retained_every_widget_${part} COMMAND igui_retained_every_widget_tests --part=${part}/4)
+        foreach(part RANGE 0 7)
+            add_test(NAME igui_retained_every_widget_${part} COMMAND igui_retained_every_widget_tests --part=${part}/8)
             set_tests_properties(igui_retained_every_widget_${part} PROPERTIES TIMEOUT 1500)
         endforeach()
         # Where widgets put their text: a long text stays in its own rectangle and does not run over the
@@ -771,6 +812,74 @@ if(IGUI_BUILD_RETAINED AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/s
         target_link_options(igui_plot_chart_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
         add_test(NAME igui_plot_chart COMMAND igui_plot_chart_tests)
         set_tests_properties(igui_plot_chart PROPERTIES TIMEOUT 900)
+
+        # VideoCanvas turned and mirrored: the mapping, the pixels, the box, the pointer
+        add_executable(igui_video_canvas_tests tests/test_video_canvas.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_video_canvas_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_video_canvas_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_video_canvas_tests PRIVATE igui_widgets)
+        add_test(NAME igui_video_canvas COMMAND igui_video_canvas_tests)
+
+        # NodeEditor: frames around nodes and the minimap
+        add_executable(igui_node_groups_tests tests/test_node_groups.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_node_groups_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_node_groups_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_node_groups_tests PRIVATE igui_widgets)
+        target_link_options(igui_node_groups_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+        add_test(NAME igui_node_groups COMMAND igui_node_groups_tests)
+
+        add_executable(igui_outliner_tests tests/test_outliner.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_outliner_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_outliner_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_outliner_tests PRIVATE igui_widgets)
+        add_test(NAME igui_outliner COMMAND igui_outliner_tests)
+
+        add_executable(igui_asset_browser_tests tests/test_asset_browser.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_asset_browser_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_asset_browser_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_asset_browser_tests PRIVATE igui_widgets)
+        add_test(NAME igui_asset_browser COMMAND igui_asset_browser_tests)
+        target_link_options(igui_asset_browser_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+
+        # TreeView and PropertyGrid: the filter, the rename in the row, the keys of the selection, the reset button, rows taken out by a callback
+        add_executable(igui_tree_props_tests tests/test_tree_props.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_tree_props_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_tree_props_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_tree_props_tests PRIVATE igui_widgets)
+        add_test(NAME igui_tree_props COMMAND igui_tree_props_tests)
+
+        # NodeEditor with several nodes selected: clicks, the box, group moves, keys
+        add_executable(igui_select_node_editor_tests tests/test_select_node_editor.cpp)
+        target_compile_features(igui_select_node_editor_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_select_node_editor_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_node_editor COMMAND igui_select_node_editor_tests)
+
+        # ThumbnailGrid with several items selected, activation by Enter and renaming in place
+        add_executable(igui_select_thumbnail_grid_tests tests/test_select_thumbnail_grid.cpp)
+        target_compile_features(igui_select_thumbnail_grid_tests PRIVATE cxx_std_17)
+        target_link_libraries(igui_select_thumbnail_grid_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_thumbnail_grid COMMAND igui_select_thumbnail_grid_tests)
+
+        # PianoRoll with several notes selected
+        add_executable(igui_select_piano_roll_tests tests/test_select_piano_roll.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_select_piano_roll_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_select_piano_roll_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_select_piano_roll_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_piano_roll COMMAND igui_select_piano_roll_tests)
+
+        # CurveEditor with several keys selected
+        add_executable(igui_select_curve_editor_tests tests/test_select_curve_editor.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_select_curve_editor_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_select_curve_editor_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_select_curve_editor_tests PRIVATE igui_widgets)
+        add_test(NAME igui_select_curve_editor COMMAND igui_select_curve_editor_tests)
+
+        # StepSequencer, EqualizerCurve, Spectrogram and BalanceWheel
+        add_executable(igui_studio_widgets_tests tests/test_studio_widgets.cpp adapters/zen/SoftRaster.cpp)
+        target_compile_features(igui_studio_widgets_tests PRIVATE cxx_std_17)
+        target_include_directories(igui_studio_widgets_tests PRIVATE adapters/zen/include)
+        target_link_libraries(igui_studio_widgets_tests PRIVATE igui_widgets)
+        add_test(NAME igui_studio_widgets COMMAND igui_studio_widgets_tests)
         if(TARGET igui AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_executable(igui_splitters_tests tests/test_splitters.cpp adapters/zen/SoftRaster.cpp)
             target_compile_features(igui_splitters_tests PRIVATE cxx_std_17)

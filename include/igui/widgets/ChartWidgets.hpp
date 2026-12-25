@@ -429,6 +429,13 @@ struct CurveData
     bool visible = true;
 };
 
+/// @brief A key of a CurveEditor: the curve and the index of the key in it.
+struct CurveKeyRef
+{
+    int curve;
+    int key;
+};
+
 class CurveEditor : public Widget
 {
 public:
@@ -472,6 +479,30 @@ public:
     void removeKey(int curveId, int keyIdx);
     /// @brief Set the time and value of a keyframe.
     void setKey(int curveId, int keyIdx, float time, float value);
+
+    /// @brief Select several keys and edit them together. Default false: one key at most is selected, and no keys of the
+    ///        keyboard are taken. Switching it off forgets the selection. With it on: a press on a key that is not
+    ///        selected selects it alone, on a selected one keeps the set so that all of them are dragged (a click that
+    ///        moves nothing leaves only that one); Ctrl toggles a key, Shift adds it. A left drag from an empty place
+    ///        draws a box and selects the keys inside it (with Ctrl or Shift it adds them; such a click without a drag
+    ///        does nothing). Dragging a selected key moves all of them by the same time and value (snap applies to the
+    ///        pressed one); they stop together before an unselected neighbour and at the key limits. The editor takes
+    ///        the focus and these keys: Delete or Backspace removes the selected keys, Ctrl+A selects all, the arrows
+    ///        move them by the snap (1% of the view when it is 0), F fits the view, Escape puts a drag back, or else
+    ///        clears the selection. Keys of hidden curves are never edited by the mouse or the keyboard.
+    void setMultiSelect(bool on);
+    bool multiSelect() const
+    {
+        return multi_;
+    }
+    /// @brief The selected keys, by curve then index (out is emptied first; empty without multiSelect).
+    void selectedKeys(ct::Vector<CurveKeyRef>& out) const;
+    /// @brief Select these keys and no others (bad refs are ignored; no signal; nothing without multiSelect).
+    void setSelectedKeys(const ct::Vector<CurveKeyRef>& keys);
+    /// @brief Select every key of the visible curves (no signal; nothing without multiSelect).
+    void selectAllKeys();
+    /// @brief Select nothing (no signal; nothing without multiSelect).
+    void clearKeySelection();
 
     /// @brief Set the visible time and value range.
     void setViewRange(float minT, float maxT, float minV, float maxV);
@@ -563,15 +594,20 @@ public:
     Signal<int, int> onKeyAdded;
     /// @brief Emitted when a key is removed (curve, key index).
     Signal<int, int> onKeyRemoved;
+    /// @brief The mouse or the keys changed which keys are selected (multiSelect): once for a gesture, when it ends.
+    ///        Not emitted by setSelectedKeys, selectAllKeys, clearKeySelection, removeKey or removeCurve.
+    Signal<> keySelectionChanged;
 
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
+    void onKeyPress(KeyEvent& e) override;
 
 private:
     ct::Vector<CurveData> curves_;
+    ct::Vector<unsigned char> taken_; // scratch of paintKeys
     Color bgColor_ = Color(28, 30, 34, 255);
 
     float viewMinT_ = 0, viewMaxT_ = 2;
@@ -597,6 +633,44 @@ private:
     float playhead_ = 0;
     bool showPlayhead_ = true;
 
+    // A key as it was; the list of the selection before a gesture uses the ref alone.
+    struct KeyState
+    {
+        CurveKeyRef ref;
+        CurveKey was;
+    };
+    bool multi_ = false;
+    ct::Vector<KeyState> drag_;      // the keys a gesture or an arrow moves, by curve then index
+    ct::Vector<KeyState> undo_;      // those and their neighbours, whose auto tangents change with them
+    ct::Vector<KeyState> selBefore_; // the selected keys when the gesture began
+    bool selGesture_ = false;        // the left button is down, with multiSelect
+    bool reduce_ = false;            // a release without a move leaves only the pressed key selected
+    bool boxPress_ = false;          // the left button went down on an empty place
+    bool boxing_ = false;            // and the pointer has gone far enough for a box
+    float pressX_ = 0, pressY_ = 0, boxX_ = 0, boxY_ = 0;
+
+    bool keyExists(const CurveKeyRef& r) const;
+    void listSelected(ct::Vector<KeyState>& out, bool visibleOnly) const;
+    bool selectOnly(const ct::Vector<KeyState>& keys); // true when that changed the selection
+    bool selectionDiffers() const;
+    void collectMoved();
+    bool moveGroup(double dt, float dv); // true when a handler deleted the editor
+    void endSelectGesture();
+    void cancelGesture();
+    void deleteSelected();
+    void paintSelectionBox(PaintContext& ctx, const Rect& b) const;
+    // Calls f for the refs kept across changes of the keys; a false drops the entry.
+    template<typename F>
+    void eachRef(F f)
+    {
+        ct::Vector<KeyState>* lists[] = { &drag_, &undo_, &selBefore_ };
+        for (ct::Vector<KeyState>* list: lists)
+            for (size_t i = 0; i < list->size();)
+                if (f((*list)[i].ref)) ++i;
+                else
+                    list->erase(list->begin() + i);
+    }
+
     float timeToX(float t) const;
     float valueToY(float v) const;
     float xToTime(float x) const;
@@ -615,6 +689,7 @@ private:
         bool tanIn = false;
     };
     HitResult hitTest(float mx, float my) const;
+    void pressMulti(MouseEvent& e, const HitResult& hit);
 
     void paintGrid(PaintContext& ctx, const Rect& b);
     void paintCurves(PaintContext& ctx, const Rect& b);

@@ -50,7 +50,7 @@ private:
     SDL_Renderer* renderer_;
     FontAtlas fontAtlas_;
     SDL_Texture* fontTexture_;
-    SDL_Cursor* cursors_[3] = {};
+    SDL_Cursor* cursors_[7] = {};
     ct::Vector<SDL_Vertex> vertices_;
     ct::Vector<int> indices_;
     ct::Vector<uint8_t> fontPixels_;

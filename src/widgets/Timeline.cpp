@@ -4,6 +4,7 @@
 #include "TextInputWidgets.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -2372,7 +2373,7 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
             paintVisible_.push_back(ci);
 
             // Clip body: grey while its media loads, dark red when it could not be loaded
-            Color cc = clip.selected ? Color(255, 200, 60, 200) : clip.color;
+            Color cc = clip.selected ? selectedAccent(200) : clip.color;
             if (clip.status == TimelineClip::Status::Loading) cc = Color(96, 98, 106, clip.color.a);
             else if (clip.status == TimelineClip::Status::Failed)
                 cc = Color(140, 40, 44, clip.color.a);
@@ -2712,7 +2713,7 @@ void Timeline::paintTracks(PaintContext& ctx, const Rect& b)
             }
 
             float ds = kf.selected ? 6.0f : 5.0f;
-            Color kc = kf.selected ? Color(255, 200, 60, 255) : trk.color;
+            Color kc = kf.selected ? selectedAccent() : trk.color;
             ctx.fill.SetColor(kc.r, kc.g, kc.b, kc.a);
             drawKey(kx, kf.shape, ds);
 
@@ -2744,13 +2745,7 @@ void Timeline::paintMarquee(PaintContext& ctx, const Rect& b)
     const float y0 = std::max(std::min(marqueeY0_, marqueeY1_), b.y + kRulerH);
     const float y1 = std::min(std::max(marqueeY0_, marqueeY1_), b.y + b.h);
     if (x1 <= x0 || y1 <= y0) return;
-    ctx.fill.SetColor(255, 200, 60, 36);
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fill.SetColor(255, 200, 60, 200);
-    ctx.fillRect(x0, y0, x1 - x0, 1);
-    ctx.fillRect(x0, y1 - 1, x1 - x0, 1);
-    ctx.fillRect(x0, y0, 1, y1 - y0);
-    ctx.fillRect(x1 - 1, y0, 1, y1 - y0);
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 void Timeline::paintMarkedRange(PaintContext& ctx, const Rect& b)

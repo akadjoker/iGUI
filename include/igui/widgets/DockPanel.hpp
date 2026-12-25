@@ -50,9 +50,17 @@ struct DockNode
         String id;   // what a saved layout names the panel by: it does not change with the name
         Widget* content = nullptr;
         float cachedWidth = 0.f; // measured during paint
+        IconId icon = IconId::None;
+        bool compact = false; // only its icon is drawn: the names do not fit
     };
     ct::Vector<Tab> tabs;
     int currentTab = 0;
+
+    // The tab bar as it was painted last: a bar too narrow for its tabs scrolls
+    float tabScroll = 0.0f;
+    float tabRoom = -1.0f; // what the tabs have, less than the bar when there is the button with the list of them
+    bool tabOverflow = false;
+    const Widget* shownTab = nullptr; // the current tab last brought into view (only compared)
 
     // DockPanel-local geometry (assigned in layoutNode)
     Rect rect = {};
@@ -83,6 +91,7 @@ struct DockNode
 //
 //  At runtime the user can:
 //     Click a tab to bring that panel to the front
+//     Drag a tab along its bar to change its place
 //     Drag a tab and drop it on another panel to merge or split
 //     Drag the splitter handles to resize panels
 // ─────────────────────────────────────────────────────────────────────────────
@@ -115,6 +124,11 @@ public:
         addPanel(name, w);
         return w;
     }
+
+    /// @brief The icon on the tab of a panel, before its name (IconId::None takes it away). In a bar too narrow for its tabs the
+    ///        ones with an icon, but for the current one, show it alone, and their name as a tooltip. False if the panel is unknown.
+    bool setPanelIcon(const String& name, IconId icon);
+    IconId panelIcon(const String& name) const;
 
     /// @brief Split a panel off to a given side with ratio.
     void splitOff(const String& tabName, DockSide side, float ratio = 0.5f);
@@ -237,6 +251,7 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onMouseScroll(MouseEvent& e) override;
 
 private:
     class SplitFocus;
@@ -281,6 +296,8 @@ private:
     ig::detail::SplitterPart hoverSplitPart_ = ig::detail::SplitterPart::None;
     DockNode* hoverCloseNode_ = nullptr; // tab whose close button is under the mouse
     int hoverCloseIdx_ = -1;
+    DockNode* hoverList_ = nullptr; // the bar whose list button is under the mouse
+    bool ownTip_ = false;           // the tooltip is the name of a tab
     float menuX_ = 0, menuY_ = 0;
 
     // ── Internal helpers ───────────────────────────────────────────────────
@@ -303,6 +320,12 @@ private:
     DockNode* hitLeaf(float sx, float sy) const;
     DockNode* hitLeafImpl(DockNode* n, float ox, float oy, float sx, float sy) const;
     int hitTab(DockNode* leaf, float ox, float oy, float sx, float sy) const;
+    float tabsLeft(const DockNode* leaf, float ox) const;
+    bool hitTabList(const DockNode* leaf, float ox, float oy, float sx, float sy) const;
+    void measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx);
+    void openTabList(DockNode* leaf);
+    void showTabTip(const String& tip);
+    void reorderTab(int to, float x);
     int hitTabClose(DockNode* leaf, float ox, float oy, float sx, float sy) const;
     DockNode* hitSplitter(float sx, float sy) const;
     DockNode* hitSplitterImpl(DockNode* n, float ox, float oy, float sx, float sy) const;

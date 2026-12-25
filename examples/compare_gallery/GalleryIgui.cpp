@@ -90,6 +90,7 @@ struct Panel
     // As janelas do menu Tools (são janelas como as do demo: o Tools abre-as por
     // fora da janela do demo).
     bool showMetrics;
+    bool showDebugLog;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -140,6 +141,7 @@ struct Panel
               showLeadingTabButton(true),
               showTrailingTabButton(true),
               showMetrics(false),
+              showDebugLog(false),
               showStyleEditor(false),
               showAbout(false),
               styleBackup(),
@@ -720,27 +722,71 @@ void sectionWidgetsDisableBlocks(ig::Context& ui, gallery::State& s)
 void sectionWidgetsDragAndDrop(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsDragAndDrop,
-            "os exemplos do demo (arrastar entre itens, copiar/trocar, reordenar) usam "
-            "BeginDragDropSource/Target; o iGUI tem beginDragSource/acceptDragDropTarget "
-            "mas nao tem preview nem payload tipado com flags");
-    {
-        const ig::Vec2 cursor = ui.cursor();
-        const ig::Rect source(cursor.x, cursor.y, 110.0f, 22.0f);
-        ui.drawRectFilled(source, ig::Color(70u, 90u, 130u));
-        ui.label("arrasta-me", ig::Vec2(cursor.x + 6.0f, cursor.y + 2.0f));
-        ui.dummy(110.0f, 22.0f);
-        ui.beginDragSource(1u, 2u, 3u, ig::StringView("a arrastar"), source);
-    }
+    using Flags = ig::Context::DragDropFlags;
+    static int names[6] = { 0, 1, 2, 3, 4, 5 };
+    static int order[5] = { 0, 1, 2, 3, 4 };
+    static const char* const kNames[6] = { "Bobby", "Beatrice", "Betty", "Brianna", "Barry", "Bernard" };
+    static const char* const kRows[5] = { "Item One", "Item Two", "Item Three", "Item Four", "Item Five" };
+
+    ui.separatorText("Drag and drop to copy/swap items");
+    item();
+    static bool swap = false;
+    ui.checkbox("Swap", swap);
     item();
     {
-        const ig::Vec2 cursor = ui.cursor();
-        const ig::Rect target(cursor.x, cursor.y, 110.0f, 22.0f);
-        ui.drawRect(target, ig::Color(120u, 120u, 140u));
-        ui.label("larga aqui", ig::Vec2(cursor.x + 6.0f, cursor.y + 2.0f));
-        ui.dummy(110.0f, 22.0f);
-        ig::DragDropPayload payload;
-        ui.acceptDragDropTarget(2u, target, payload);
+        const ig::Vec2 at = ui.cursor();
+        for (int i = 0; i < 6; ++i)
+        {
+            const ig::Rect cell(at.x + static_cast<float>(i % 3) * 98.0f, at.y + static_cast<float>(i / 3) * 28.0f, 92.0f, 24.0f);
+            ui.drawRectFilled(cell, ig::Color(70u, 90u, 130u));
+            ui.label(kNames[names[i]], ig::Vec2(cell.x + 6.0f, cell.y + 3.0f));
+            if (ui.beginDragSource(static_cast<ig::WidgetId>(i + 1), 2u, static_cast<uint64_t>(i), ig::StringView(), cell) &&
+                    ui.beginDragPreview())
+            {
+                ui.label(swap ? "Swap" : "Copy");
+                ui.textColored(kNames[names[i]], ig::Color(150u, 190u, 255u));
+                ui.endDragPreview();
+            }
+            ig::DragDropPayload payload;
+            if (ui.acceptDragDropTarget(2u, cell, payload))
+            {
+                const int from = static_cast<int>(payload.data), was = names[i];
+                names[i] = names[from];
+                if (swap) names[from] = was;
+            }
+        }
+        ui.dummy(3.0f * 98.0f, 2.0f * 28.0f);
+    }
+    item();
+
+    ui.separatorText("Drag to reorder items (simple)");
+    item();
+    int from = -1, to = -1;
+    {
+        const ig::Vec2 at = ui.cursor();
+        for (int row = 0; row < 5; ++row)
+        {
+            const ig::Rect rect(at.x, at.y + static_cast<float>(row) * 24.0f, 200.0f, 24.0f);
+            ui.selectable(kRows[order[row]], false, rect);
+            ui.beginDragSource(static_cast<ig::WidgetId>(order[row] + 11), 3u, static_cast<uint64_t>(order[row]),
+                    ig::StringView(), rect, Flags::NoPreview);
+            ig::DragDropPayload payload;
+            if (ui.acceptDragDropTarget(3u, rect, payload, Flags::AcceptBeforeDelivery | Flags::NoHighlight) &&
+                    static_cast<int>(payload.data) != order[row])
+            {
+                for (int i = 0; i < 5; ++i)
+                    if (order[i] == static_cast<int>(payload.data)) from = i;
+                to = row;
+            }
+        }
+        ui.dummy(200.0f, 5.0f * 24.0f);
+    }
+    if (from >= 0)
+    {
+        const int moved = order[from];
+        for (int i = from; i < to; ++i) order[i] = order[i + 1];
+        for (int i = from; i > to; --i) order[i] = order[i - 1];
+        order[to] = moved;
     }
     item();
 }
@@ -1740,12 +1786,12 @@ void sectionPopupsAndModalWindows(ig::Context& ui, gallery::State& s)
 void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
 {
     gap(ui, gallery::Section::TablesAndColumns,
-            "BeginTable com TableSetupColumn/TableHeadersRow/SortableFlags/ContextMenuInBody e "
-            "as tabelas aninhadas (uma tabela dentro de uma celula) - o iGUI tem beginTable/"
-            "tableHeader/tableNextColumn com pesos mutaveis (redimensionamento pelo grip do "
-            "cabecalho), ordenacao pelo cabecalho, colunas escondidas, colunas reordenaveis, "
-            "rolagem propria nos dois eixos (ScrollX/ScrollY) com linhas e colunas presas, e "
-            "as colunas do tamanho do conteudo (SizingFixedFit)");
+            "BeginTable com TableSetupColumn/TableHeadersRow/SortableFlags - o iGUI tem "
+            "beginTable/tableHeader/tableNextColumn com pesos mutaveis (redimensionamento pelo "
+            "grip do cabecalho), ordenacao pelo cabecalho, colunas escondidas, colunas "
+            "reordenaveis, rolagem propria nos dois eixos (ScrollX/ScrollY) com linhas e colunas "
+            "presas, as colunas do tamanho do conteudo (SizingFixedFit), os TableColumnFlags por "
+            "coluna, noPadding, contextMenuInBody e as tabelas aninhadas");
     // A tabela do demo ("Hideable"): o cabeçalho tem um menu de contexto com um
     // checkbox por coluna, e a coluna escondida não ocupa largura (as seguintes
     // fecham o espaço dela). O menu é do chamador, com o openPopup.
@@ -1760,6 +1806,12 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
     // tableColumnIndex diz qual desenhar em cada posição, e é com ele que as
     // células têm de escolher o dado).
     style.reorderable = true;
+    // Flags por coluna do modelo: "Name" não se esconde, "Value" começa a ordenar ao
+    // contrário. O menu das colunas também abre no corpo da tabela.
+    static const unsigned kColumnFlags[3] = { ig::TableColumnFlags::NoHide,
+        ig::TableColumnFlags::PreferSortDescending, ig::TableColumnFlags::None };
+    style.columnFlags = ig::Span<const unsigned>(kColumnFlags, 3);
+    style.contextMenuInBody = true;
     if (ui.beginTable("table", ig::Span<const float>(weights, 3),
                 ig::Span<const bool>(g_panel.tableColumns, 3), style, tableBounds.width))
     {
@@ -1771,14 +1823,6 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
             const int model = ui.tableColumnIndex();
             ui.tableHeader(kColumnNames[model], g_panel.sortColumn, g_panel.sortAscending);
         }
-        // Um clique com o botão direito num cabeçalho abre o menu das colunas (é o
-        // que o tableHoveredColumn diz: qual delas está debaixo do ponteiro).
-        // Um clique com o botão direito no cabeçalho abre o menu: o iGUI não tem um
-        // "foi este botão que desceu?", mas o isPointerButtonDown diz que está
-        // premido e o isKeyPressed-like test do press vem do próprio menu - por isso
-        // abre com o botão direito premido sobre o cabeçalho.
-        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
-            ui.openPopup("table columns");
         item();
         for (int row = 0; row < 4; ++row)
         {
@@ -1794,15 +1838,30 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
                 else
                     snprintf(label, sizeof(label), "nota");
                 ui.label(ig::StringView(label, strlen(label)));
+                // Uma tabela dentro de uma célula: a linha de fora cresce para a conter.
+                if (row == 0 && model == 2 && ui.beginTable("inner", 2))
+                {
+                    for (int cell = 0; cell < 4; ++cell)
+                    {
+                        if (!ui.tableNextColumn()) continue;
+                        ui.label(cell % 2 == 0 ? "chave" : "valor");
+                    }
+                    ui.endTable();
+                }
             }
             item();
         }
+        // Com o botão direito sobre a tabela abre o menu das colunas. No corpo, o
+        // tableHoveredColumn só responde depois da última célula.
+        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
+            ui.openPopup("table columns");
         ui.endTable();
     }
     if (ui.beginPopup("table columns"))
     {
         ui.separatorText("Colunas");
-        for (int column = 0; column < 3; ++column)
+        // A primeira coluna tem NoHide: não vale a pena oferecê-la.
+        for (int column = 1; column < 3; ++column)
         {
             bool shown = g_panel.tableColumns[column];
             if (ui.menuCheckbox(kColumnNames[column], shown)) g_panel.tableColumns[column] = shown;
@@ -2583,6 +2642,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             // Abrir é isto; fechar é o "x" da própria janela (como no demo, em que
             // o p_open é que manda): por isso um item não é um interruptor.
             if (ui.menuItem("Metrics/Debugger")) g_panel.showMetrics = true;
+            if (ui.menuItem("Debug Log")) g_panel.showDebugLog = true;
             if (ui.menuItem("Style Editor")) g_panel.showStyleEditor = true;
             if (ui.menuItem("About Dear iGUI")) g_panel.showAbout = true;
             item();
@@ -2664,6 +2724,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     // escreve so vale para o que for submetido a seguir.
     if (g_panel.showStyleEditor) styleEditorWindow(ui);
     if (g_panel.showMetrics) metricsWindow(ui);
+    if (g_panel.showDebugLog) ui.debugLogWindow(&g_panel.showDebugLog);
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

@@ -188,6 +188,9 @@ public:
         bool forcePaint_ = true;        // a frame must be painted whatever else says: the first, a resize, requestFrame()
         bool inputSeen_ = false;        // update() dispatched an event, or the pointer or a button had moved, since the last paint
         bool tooltipPainted_ = false;   // whether the last frame painted the tooltip
+        double clock_ = -1.0;           // the shared clocks as this window last left them (below 0: no frame yet)
+        double awakeClock_ = -1.0;
+        uint32_t toastsPainted_ = 0;    // Toast::revision() when the last frame was painted
         double wakeAt_ = 1.0e300;       // the application clock at which time alone needs a frame (requestFrameIn), 1e300 for never
 
         // Stage system
@@ -352,6 +355,8 @@ public:
     float textWidth(const char* text) const;
     /// @brief Measure text width with a font (nullptr: the cached font) and a scale.
     float textWidth(const char* text, const ig::retained::Font* font, float scale = 1.0f) const;
+    /// @brief The same, not measured again while nothing that the width depends on has changed.
+    float textWidth(const char* text, const ig::retained::Font* font, float scale, TextWidthMemo& memo) const;
     /// @brief Get approximate frames per second.
     int fps() const
     {
@@ -449,6 +454,10 @@ public:
             ct::Function<ig::retained::TextureHandle(const unsigned char* alpha, int w, int h)>;
     using UpdateTextureA8Fn = ct::Function<bool(ig::retained::TextureHandle,
             const unsigned char* alpha, int w, int h)>;
+    /// A rectangle of a one-byte texture: alpha is its first byte, stride the bytes from one row to
+    /// the next.
+    using UpdateTextureA8RegionFn = ct::Function<bool(ig::retained::TextureHandle,
+            const unsigned char* alpha, int x, int y, int w, int h, int stride)>;
 
     /// @brief Register a texture upload function.
     void setTextureUpload(UploadTextureFn fn)
@@ -477,6 +486,12 @@ public:
     void setTextureUpdateA8(UpdateTextureA8Fn fn)
     {
         updateTexA8_ = std::move(fn);
+    }
+    /// @brief Optional: replaces only the changed rectangle of a one-byte page. When it returns
+    /// false, or only the whole page will do, the functions above get the whole page.
+    void setTextureUpdateA8Region(UpdateTextureA8RegionFn fn)
+    {
+        updateTexA8Region_ = static_cast<UpdateTextureA8RegionFn&&>(fn);
     }
 
     /// @brief Upload RGBA pixels to GPU texture.
@@ -859,7 +874,7 @@ public:
     ///        (NewFrame, update, paint, present) can skip the paint and the present of the others, and sleep (see nextFrameInMs).
     ///        Counts as a change: any property set on a widget that marks it dirty (every setter of the library does), a layout
     ///        asked for, a theme replaced, a window resized, every event update() dispatched (the pointer moving, a button, a
-    ///        key, text, the wheel, a drop), an animation or a transition running, a popup opening or closing, a toast, a
+    ///        key, text, the wheel, a drop), an animation or a transition running, a popup opening or closing, a toast fading, a
     ///        tooltip that appeared or went, a widget that asked (a caret to blink: requestFrameIn), and requestFrame().
     ///        An application that changes what is drawn without going through a widget (an overlay callback paints: while one is
     ///        set every frame is needed; a texture a VideoCanvas shows, a value only it keeps) calls requestFrame().
@@ -898,7 +913,7 @@ public:
     /// @brief Runs @p fn on the thread that drives the window, at the start of the next update(), in the order posted. May be called
     ///        from any thread (the loop is woken as by requestFrameFromAnyThread): how a worker hands a result to the widgets.
     void post(ct::Function<void()> fn);
-    /// @brief The application's clock, in seconds: the time update() has been given (the sum of the delta times), which keeps
+    /// @brief The application's clock, in seconds: the time update() has been given (one clock for all the windows), which keeps
     ///        running while frames are skipped. What a blink is counted by.
     double clockSeconds() const
     {
@@ -1019,6 +1034,9 @@ private:
     // State
     bool inited_ = false;
     float dt_ = 0.0f;
+    float animDt_ = 0.0f;         // the time for the animations, which every window shares
+    double awakeSeconds_ = 0.0;   // elapsedSeconds_ without the time asleep
+    double toastClock_ = 0.0;     // elapsedSeconds_ when the toasts were last ticked
     double elapsedSeconds_ = 0.0; // accumulated here: a short frame never rounds to 0
     uint32_t elapsedMs_ = 0;
     bool debugLayout_ = false;
@@ -1051,6 +1069,7 @@ private:
     UpdateTextureFn updateTex_;
     UploadTextureA8Fn uploadTexA8_;
     UpdateTextureA8Fn updateTexA8_;
+    UpdateTextureA8RegionFn updateTexA8Region_;
     struct DynamicAtlas
     {
         ig::retained::FontAtlas* atlas = nullptr;

@@ -2,6 +2,7 @@
 #include "GridSteps.hpp"
 #include "Theme.hpp"
 #include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1119,12 +1120,34 @@ void WaveformView::setSamples(const float* data, int count, int channels, float 
     sampleCount_ = count / channels_;
     sampleRate_ = sampleRate;
     samples_.assign(data, data + count);
+    int below = sampleCount_;
+    for (int level = 0; level < 3; ++level)
+    {
+        const int blocks = below / kPeakBlock; // (whole ones: the rest is read from the level below)
+        ct::Vector<EnvPair>& to = peaks_[level];
+        to.resize(static_cast<size_t>(blocks) * static_cast<size_t>(channels_));
+        for (int b = 0; b < blocks; ++b)
+            for (int ch = 0; ch < channels_; ++ch)
+            {
+                EnvPair p = { 1.0e30f, -1.0e30f };
+                for (int k = b * kPeakBlock; k < (b + 1) * kPeakBlock; ++k)
+                {
+                    const size_t at = static_cast<size_t>(k) * static_cast<size_t>(channels_) + static_cast<size_t>(ch);
+                    const float low = level ? peaks_[level - 1][at].mn : samples_[at], high = level ? peaks_[level - 1][at].mx : samples_[at];
+                    if (low < p.mn) p.mn = low;
+                    if (high > p.mx) p.mx = high;
+                }
+                to[static_cast<size_t>(b) * static_cast<size_t>(channels_) + static_cast<size_t>(ch)] = p;
+            }
+        below = blocks;
+    }
     markDirty();
 }
 
 void WaveformView::clearSamples()
 {
     samples_.clear();
+    for (ct::Vector<EnvPair>& level: peaks_) level.clear();
     sampleCount_ = 0;
     channels_ = 1;
     markDirty();
@@ -1145,6 +1168,38 @@ void WaveformView::setViewRange(float start, float end)
     markDirty();
 }
 
+// The lowest and the highest of the samples s0 to s1 (both included) of a channel: whole blocks from the coarsest level that has
+// them, the ends from the ones below. Samples that are not numbers are left out.
+WaveformView::EnvPair WaveformView::peakBetween(int ch, int s0, int s1) const
+{
+    EnvPair p = { 1.0e30f, -1.0e30f };
+    int from = s0, to = s1 + 1; // of the level being read: samples, then blocks of 64, 4096, 262144
+    for (int level = 0; from < to; ++level)
+    {
+        const auto take = [&](int a, int b)
+        {
+            for (int k = a; k < b; ++k)
+            {
+                const size_t at = static_cast<size_t>(k) * static_cast<size_t>(channels_) + static_cast<size_t>(ch);
+                const float low = level ? peaks_[level - 1][at].mn : samples_[at], high = level ? peaks_[level - 1][at].mx : samples_[at];
+                if (low < p.mn) p.mn = low;
+                if (high > p.mx) p.mx = high;
+            }
+        };
+        const int blockFrom = (from + kPeakBlock - 1) / kPeakBlock, blockTo = to / kPeakBlock;
+        if (level == 3 || blockFrom >= blockTo)
+        {
+            take(from, to);
+            break;
+        }
+        take(from, blockFrom * kPeakBlock);
+        take(blockTo * kPeakBlock, to);
+        from = blockFrom;
+        to = blockTo;
+    }
+    return p.mn <= p.mx ? p : EnvPair{ 0.0f, 0.0f };
+}
+
 void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const
 {
     env.clear();
@@ -1157,25 +1212,7 @@ void WaveformView::buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, flo
         float t1 = vs + (ve - vs) * (float(px + 1) / pw);
         int s0 = std::clamp(int(t0 * sampleCount_), 0, sampleCount_ - 1);
         int s1 = std::clamp(int(t1 * sampleCount_), s0, sampleCount_ - 1);
-        float mn = 0.f, mx = 0.f;
-        bool first = true;
-        for (int si = s0; si <= s1; ++si)
-        {
-            int idx = si * channels_ + ch;
-            if (idx >= static_cast<int>(samples_.size())) break;
-            float v = samples_[idx];
-            if (first)
-            {
-                mn = mx = v;
-                first = false;
-            }
-            else
-            {
-                mn = std::min(mn, v);
-                mx = std::max(mx, v);
-            }
-        }
-        env[px] = { mn, mx };
+        env[px] = peakBetween(ch, s0, s1);
     }
 }
 
@@ -1214,7 +1251,7 @@ void WaveformView::paint(PaintContext& ctx)
             }
 
             // Waveform envelope via vertical lines
-            const int maxCols = 512;
+            const int maxCols = 8192; // (one for each pixel: fewer left gaps in a wide view)
             const int pw = (b.w >= 1.f) ? static_cast<int>(std::min(static_cast<float>(maxCols), b.w)) : 0;
             const float colW = pw > 0 ? b.w / pw : 0.f;
             buildEnvelope(env_, ch, viewStart_, viewEnd_, pw);
@@ -1376,6 +1413,7 @@ void PianoRoll::addNote(int pitch, float start, float length)
     if (Math::isNaN(start) || Math::isNaN(length)) return;
     pitch = std::clamp(pitch, -65536, 65536); // (far beyond any keyboard, and the row arithmetic below stays in the int)
     notes_.push_back({ pitch, Math::sane(start, 0.0f, -kMaxBeat, kMaxBeat), Math::sane(length, 0.01f, 0.01f, kMaxBeat) });
+    notesChanged(notes_.size() - 1, notes_.size());
     markDirty();
 }
 
@@ -1391,6 +1429,7 @@ void PianoRoll::setNoteVelocity(int idx, float velocity)
 {
     if (idx < 0 || idx >= static_cast<int>(notes_.size()) || Math::isNaN(velocity)) return;
     notes_[idx].velocity = Math::sane(velocity, notes_[idx].velocity, 0.0f, 1.0f);
+    ++notesVersion_;
     markDirty();
 }
 
@@ -1398,19 +1437,92 @@ void PianoRoll::removeNote(int idx)
 {
     if (idx < 0 || idx >= static_cast<int>(notes_.size())) return;
     notes_.erase(notes_.begin() + idx);
+    notesChanged(static_cast<size_t>(idx), notes_.size());
     if (draggingNote_ == idx) draggingNote_ = -1;
     else if (draggingNote_ > idx)
         --draggingNote_; // (the note being dragged is still the same one, one place down)
     if (idx < static_cast<int>(laneOrig_.size())) laneOrig_.erase(laneOrig_.begin() + idx); // (and so are the notes the lane has touched)
+    const size_t at = static_cast<size_t>(idx);
+    if (at < sel_.size())
+    {
+        selCount_ -= sel_[at];
+        sel_.erase(sel_.begin() + idx);
+        ++selVersion_;
+    }
+    if (at < selBefore_.size()) selBefore_.erase(selBefore_.begin() + idx);
+    for (size_t k = 0; k < drag_.size();)
+    {
+        if (drag_[k].index == idx)
+        {
+            drag_.erase(drag_.begin() + k);
+            continue;
+        }
+        if (drag_[k].index > idx) --drag_[k].index;
+        ++k;
+    }
     markDirty();
 }
 
 void PianoRoll::clearNotes()
 {
     notes_.clear();
+    notesChanged(0, 0);
     draggingNote_ = -1;
     laneOrig_.clear();
+    sel_.clear();
+    selBefore_.clear();
+    selCount_ = 0;
+    ++selVersion_;
+    drag_.clear();
     markDirty();
+}
+
+void PianoRoll::notesChanged(size_t from, size_t to)
+{
+    ++notesVersion_;
+    chunks_.resize((notes_.size() + kChunk - 1) / kChunk);
+    for (size_t c = from / kChunk; c < chunks_.size() && c * kChunk < to; ++c) chunks_[c].known = false;
+}
+
+bool PianoRoll::skipChunk(size_t chunk, const Rect& ga, float x0, float x1, int low, int high) const
+{
+    NoteChunk& c = chunks_[chunk];
+    if (!c.known)
+    {
+        const size_t first = chunk * kChunk;
+        const size_t last = first + kChunk < notes_.size() ? first + kChunk : notes_.size();
+        const PianoNote& n0 = notes_[first];
+        c = { n0.start, n0.start + n0.length, n0.pitch, n0.pitch, true };
+        for (size_t i = first + 1; i < last; ++i)
+        {
+            const PianoNote& n = notes_[i];
+            c.start = Math::min2(c.start, n.start);
+            c.end = Math::max2(c.end, n.start + n.length);
+            c.low = Math::min2(c.low, n.pitch);
+            c.high = Math::max2(c.high, n.pitch);
+        }
+    }
+    // (a note is drawn at least 4 pixels wide; a pixel more for the rounding)
+    return c.high < low || c.low > high || beatToX(c.start, ga) > x1 + 1.0f || beatToX(c.end, ga) + 5.0f < x0;
+}
+
+// Whether the picture is that of these numbers; if not it is empty and takes them.
+bool PianoRoll::NotePicture::match(const float (&now)[15], unsigned notesVersion, unsigned selectionVersion)
+{
+    bool same = version == notesVersion && (oneByOne || selection == selectionVersion);
+    for (int k = 0; k < 15; ++k)
+    {
+        same = same && key[k] == now[k];
+        key[k] = now[k];
+    }
+    if (same) return true;
+    version = notesVersion;
+    selection = selectionVersion;
+    oneByOne = false;
+    notes.clear();
+    runs.clear();
+    lane.clear();
+    return false;
 }
 
 void PianoRoll::setPitchRange(int lo, int hi)
@@ -1666,6 +1778,7 @@ struct NoteCell
     float x0 = 1.0e30f;  // the leftmost start
     float x1 = -1.0e30f; // the rightmost end (less than x0: nothing starts here)
     unsigned char vel = 0;
+    bool selected = false;
 };
 
 // One note's rectangles: the body, the highlight along the top, the border.
@@ -1689,14 +1802,6 @@ void drawNoteBox(PaintContext& ctx, const Rect& nr, const Color& c, bool showVel
     ctx.fillRect(nr.x + nr.w - 1, nr.y, 1, nr.h);
 }
 
-// What the bars of the lane that start in one pixel column amount to: the tallest, and whether the gesture has touched one.
-struct LaneCol
-{
-    float x = 0.0f;
-    float vel = -1.0f; // less than 0: no bar starts here
-    bool touched = false;
-};
-
 } // namespace
 
 // More notes than the roll has cells for: see the note above. First the notes that reach the visible part are picked out (a roll
@@ -1707,80 +1812,83 @@ void PianoRoll::paintDenseNotes(PaintContext& ctx, const Rect& ga) const
     NoteView view;
     if (!noteView(ctx, ga, pitchHi_ - pitchLo_, rowH_, view)) return;
     const int rowsShown = view.row1 - view.row0;
-    const float cellCount = static_cast<float>(rowsShown) * static_cast<float>(view.cols);
-    ct::Vector<int> seen;
-    for (size_t i = 0; i < notes_.size(); ++i)
+    const float key[15] = { ga.x, ga.y, ga.w, ga.h, view.x0, view.x1, view.y0, view.y1, viewStart_, viewEnd_, rowH_, static_cast<float>(pitchLo_),
+        static_cast<float>(pitchHi_), static_cast<float>(draggingNote_ >> 16), static_cast<float>(draggingNote_ & 0xFFFF) };
+    if (!picture_.match(key, notesVersion_, selVersion_))
     {
-        const PianoNote& n = notes_[i];
-        if (n.pitch < pitchHi_ - view.row1 || n.pitch >= pitchHi_ - view.row0) continue;
-        const float x = beatToX(n.start, ga);
-        const float x2 = beatToX(n.start + n.length, ga);
-        const float right = x + Math::max2(4.0f, x2 - x - 1.0f);
-        if (!(right >= view.x0 && x <= view.x1)) continue; // (a position that is not a number is out)
-        seen.push_back(static_cast<int>(i));
-    }
-    if (static_cast<float>(seen.size()) <= cellCount * kNotesPerCell)
-    {
-        // few: one by one, in the order of the notes
-        for (size_t k = 0; k < seen.size(); ++k)
+        const float few = static_cast<float>(rowsShown) * static_cast<float>(view.cols) * kNotesPerCell;
+        const int low = pitchHi_ - view.row1, high = pitchHi_ - view.row0 - 1;
+        ct::Vector<NoteCell> cells;
+        cells.resize(static_cast<size_t>(rowsShown) * static_cast<size_t>(view.cols));
+        ct::Vector<int>& seen = picture_.notes;
+        picture_.oneByOne = true;
+        for (size_t i = 0; i < notes_.size(); ++i)
         {
-            const int i = seen[k];
-            const Rect nr = noteRect(notes_[static_cast<size_t>(i)], ga);
-            drawNoteBox(ctx, nr, i == draggingNote_ ? noteSelColor_ : noteColor_, showVelocity_, notes_[static_cast<size_t>(i)].velocity);
+            if (i % kChunk == 0 && skipChunk(i / kChunk, ga, view.x0, view.x1, low, high))
+            {
+                i += kChunk - 1;
+                continue;
+            }
+            const PianoNote& n = notes_[i];
+            if (n.pitch < low || n.pitch > high) continue;
+            const float x = beatToX(n.start, ga);
+            const float x2 = beatToX(n.start + n.length, ga);
+            const float right = x + Math::max2(4.0f, x2 - x - 1.0f);
+            if (!(right >= view.x0 && x <= view.x1)) continue; // (a position that is not a number is out)
+            if (picture_.oneByOne)
+            {
+                seen.push_back(static_cast<int>(i));
+                picture_.oneByOne = static_cast<float>(seen.size()) <= few;
+            }
+            if (static_cast<int>(i) == draggingNote_) continue; // (drawn on top of the rest, below)
+            NoteCell& cell = cells[static_cast<size_t>(pitchHi_ - 1 - n.pitch - view.row0) * static_cast<size_t>(view.cols) + static_cast<size_t>(columnOf(view, x))];
+            if (x < cell.x0) cell.x0 = x;
+            if (right > cell.x1) cell.x1 = right;
+            const unsigned char vel = static_cast<unsigned char>(Math::clamp(n.velocity, 0.0f, 1.0f) * 255.0f);
+            if (vel > cell.vel) cell.vel = vel;
+            if (isNoteSelected(static_cast<int>(i))) cell.selected = true;
+        }
+        if (!picture_.oneByOne)
+        {
+            seen.clear();
+            for (int rr = 0; rr < rowsShown; ++rr)
+            {
+                const NoteCell* line = &cells[static_cast<size_t>(rr) * static_cast<size_t>(view.cols)];
+                bool open = false;
+                for (int c = 0; c < view.cols; ++c)
+                {
+                    if (!(line[c].x1 >= line[c].x0)) continue;
+                    if (open && !(line[c].x0 > picture_.runs.back().x1))
+                    {
+                        NoteRun& run = picture_.runs.back();
+                        run.x1 = Math::max2(run.x1, line[c].x1);
+                        if (line[c].vel > run.vel) run.vel = line[c].vel;
+                        run.selected = run.selected || line[c].selected;
+                        continue;
+                    }
+                    open = true;
+                    picture_.runs.push_back({ line[c].x0, line[c].x1, view.row0 + rr, line[c].vel, line[c].selected });
+                }
+            }
+        }
+    }
+    if (picture_.oneByOne)
+    {
+        // in the order of the notes
+        for (int i: picture_.notes)
+        {
+            const PianoNote& n = notes_[static_cast<size_t>(i)];
+            drawNoteBox(ctx, noteRect(n, ga), i == draggingNote_ || isNoteSelected(i) ? noteSelColor_ : noteColor_, showVelocity_, n.velocity);
         }
         return;
     }
-    // many: the cells
-    ct::Vector<NoteCell> cells;
-    cells.resize(static_cast<size_t>(rowsShown) * static_cast<size_t>(view.cols));
-    for (size_t k = 0; k < seen.size(); ++k)
+    for (const NoteRun& run: picture_.runs)
     {
-        const int i = seen[k];
-        if (i == draggingNote_) continue; // (drawn on top of the rest, below)
-        const PianoNote& n = notes_[static_cast<size_t>(i)];
-        const int row = pitchHi_ - 1 - n.pitch;
-        const float x = beatToX(n.start, ga);
-        const float x2 = beatToX(n.start + n.length, ga);
-        const float right = x + Math::max2(4.0f, x2 - x - 1.0f);
-        NoteCell& cell = cells[static_cast<size_t>(row - view.row0) * static_cast<size_t>(view.cols) + static_cast<size_t>(columnOf(view, x))];
-        if (x < cell.x0) cell.x0 = x;
-        if (right > cell.x1) cell.x1 = right;
-        const unsigned char vel = static_cast<unsigned char>(Math::clamp(n.velocity, 0.0f, 1.0f) * 255.0f);
-        if (vel > cell.vel) cell.vel = vel;
-    }
-    for (int rr = 0; rr < rowsShown; ++rr)
-    {
-        const float y = ga.y + static_cast<float>(view.row0 + rr) * rowH_ + 1.0f;
-        const NoteCell* line = &cells[static_cast<size_t>(rr) * static_cast<size_t>(view.cols)];
-        bool open = false;
-        float runX0 = 0.0f, runX1 = 0.0f;
-        unsigned char runVel = 0;
-        for (int c = 0; c <= view.cols; ++c)
-        {
-            // (the cell past the last one closes the run that is still open)
-            const bool has = c < view.cols && line[c].x1 >= line[c].x0;
-            if (open && (c == view.cols || (has && line[c].x0 > runX1)))
-            {
-                // the run ends here (its edges are kept near the view: the rest is clipped anyway)
-                const float left = Math::max2(runX0, view.x0 - 2.0f);
-                const float rightEnd = Math::min2(runX1, view.x1 + 2.0f);
-                drawNoteBox(ctx, Rect(left, y, rightEnd - left, rowH_ - 2.0f), noteColor_, showVelocity_, static_cast<float>(runVel) * (1.0f / 255.0f));
-                open = false;
-            }
-            if (!has) continue;
-            if (!open)
-            {
-                open = true;
-                runX0 = line[c].x0;
-                runX1 = line[c].x1;
-                runVel = line[c].vel;
-            }
-            else
-            {
-                if (line[c].x1 > runX1) runX1 = line[c].x1;
-                if (line[c].vel > runVel) runVel = line[c].vel;
-            }
-        }
+        // (the edges are kept near the view: the rest is clipped anyway)
+        const float left = Math::max2(run.x0, view.x0 - 2.0f);
+        const float right = Math::min2(run.x1, view.x1 + 2.0f);
+        const float y = ga.y + static_cast<float>(run.row) * rowH_ + 1.0f;
+        drawNoteBox(ctx, Rect(left, y, right - left, rowH_ - 2.0f), run.selected ? noteSelColor_ : noteColor_, showVelocity_, static_cast<float>(run.vel) * (1.0f / 255.0f));
     }
     // the note being dragged, as it always is, on top
     if (draggingNote_ >= 0 && draggingNote_ < static_cast<int>(notes_.size()))
@@ -1826,12 +1934,17 @@ void PianoRoll::paintNotes(PaintContext& ctx, const Rect& ga) const
     if (!notePitchesToDraw(ctx, ga, pitchFrom, pitchTo)) return;
     for (int i = 0; i < static_cast<int>(notes_.size()); ++i)
     {
+        if (i % static_cast<int>(kChunk) == 0 && skipChunk(static_cast<size_t>(i) / kChunk, ga, ga.x, ga.x + ga.w, pitchFrom, pitchTo - 1))
+        {
+            i += static_cast<int>(kChunk) - 1;
+            continue;
+        }
         const auto& n = notes_[i];
         if (n.pitch < pitchFrom || n.pitch >= pitchTo) continue;
         Rect nr = noteRect(n, ga);
         if (nr.x + nr.w < ga.x || nr.x > ga.x + ga.w) continue;
 
-        bool active = (i == draggingNote_);
+        bool active = i == draggingNote_ || isNoteSelected(i);
         Color c = active ? noteSelColor_ : noteColor_;
         const float opacity = showVelocity_ ? 0.35f + 0.65f * n.velocity : 1.0f;
         ctx.fill.SetColor(c.r, c.g, c.b, showVelocity_ ? static_cast<uint8_t>(c.a * opacity) : c.a);
@@ -1882,21 +1995,30 @@ void PianoRoll::paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH
     if (static_cast<float>(notes_.size()) > static_cast<float>(laneCols) * kLaneNotesPerCol)
     {
         const float colW = lr.w / static_cast<float>(laneCols);
-        ct::Vector<LaneCol> columns;
-        columns.resize(static_cast<size_t>(laneCols));
-        for (size_t i = 0; i < notes_.size(); ++i)
+        const float key[15] = { ga.x, ga.w, lr.x, lr.w, viewStart_, viewEnd_, laneDrag_ ? 1.0f : 0.0f };
+        ct::Vector<LaneCol>& columns = lanePicture_.lane;
+        if (!lanePicture_.match(key, notesVersion_, selVersion_))
         {
-            const PianoNote& n = notes_[i];
-            const float x = beatToX(n.start, ga);
-            if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
-            LaneCol& col = columns[static_cast<size_t>(Math::sane((x - lr.x) / colW, 0.0f, 0.0f, static_cast<float>(laneCols - 1)))];
-            const float vel = Math::clamp(n.velocity, 0.0f, 1.0f);
-            if (vel > col.vel)
+            columns.resize(static_cast<size_t>(laneCols));
+            for (size_t i = 0; i < notes_.size(); ++i)
             {
-                col.vel = vel;
-                col.x = x;
+                if (i % kChunk == 0 && skipChunk(i / kChunk, ga, ga.x - 2.0f, ga.x + ga.w + 2.0f, INT_MIN, INT_MAX))
+                {
+                    i += kChunk - 1;
+                    continue;
+                }
+                const PianoNote& n = notes_[i];
+                const float x = beatToX(n.start, ga);
+                if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
+                LaneCol& col = columns[static_cast<size_t>(Math::sane((x - lr.x) / colW, 0.0f, 0.0f, static_cast<float>(laneCols - 1)))];
+                const float vel = Math::clamp(n.velocity, 0.0f, 1.0f);
+                if (vel > col.vel)
+                {
+                    col.vel = vel;
+                    col.x = x;
+                }
+                if ((i < touched && laneOrig_[i] >= 0.0f) || isNoteSelected(static_cast<int>(i))) col.touched = true;
             }
-            if (i < touched && laneOrig_[i] >= 0.0f) col.touched = true;
         }
         for (int k = 0; k < laneCols; ++k)
         {
@@ -1913,19 +2035,24 @@ void PianoRoll::paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH
         ctx.popClip();
         return;
     }
-    for (size_t i = 0; i < notes_.size(); ++i)
-    {
-        const PianoNote& n = notes_[i];
-        const float x = beatToX(n.start, ga);
-        if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
-        const float h = Math::max2(2.0f, Math::clamp(n.velocity, 0.0f, 1.0f) * usable);
-        const Color c = i < touched && laneOrig_[i] >= 0.0f ? noteSelColor_ : noteColor_;
-        ctx.fill.SetColor(c.r, c.g, c.b, 255);
-        ctx.fillRect(x - 1.0f, foot - h, 3.0f, h);
-        ctx.fill.SetColor(static_cast<uint8_t>(c.r + (255 - c.r) / 2), static_cast<uint8_t>(c.g + (255 - c.g) / 2),
-                static_cast<uint8_t>(c.b + (255 - c.b) / 2), 255);
-        ctx.fillRect(x - 1.0f, foot - h, 3.0f, 2.0f);
-    }
+    // the selected bars go last, so that the other notes of a chord do not hide them
+    const int passes = selCount_ > 0 ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass)
+        for (size_t i = 0; i < notes_.size(); ++i)
+        {
+            const bool picked = isNoteSelected(static_cast<int>(i));
+            if (passes == 2 && picked != (pass == 1)) continue;
+            const PianoNote& n = notes_[i];
+            const float x = beatToX(n.start, ga);
+            if (!(x >= ga.x - 2.0f && x <= ga.x + ga.w + 2.0f)) continue;
+            const float h = Math::max2(2.0f, Math::clamp(n.velocity, 0.0f, 1.0f) * usable);
+            const Color c = picked || (i < touched && laneOrig_[i] >= 0.0f) ? noteSelColor_ : noteColor_;
+            ctx.fill.SetColor(c.r, c.g, c.b, 255);
+            ctx.fillRect(x - 1.0f, foot - h, 3.0f, h);
+            ctx.fill.SetColor(static_cast<uint8_t>(c.r + (255 - c.r) / 2), static_cast<uint8_t>(c.g + (255 - c.g) / 2),
+                    static_cast<uint8_t>(c.b + (255 - c.b) / 2), 255);
+            ctx.fillRect(x - 1.0f, foot - h, 3.0f, 2.0f);
+        }
     ctx.popClip();
 }
 
@@ -1968,6 +2095,7 @@ void PianoRoll::paint(PaintContext& ctx)
     }
     else
         paintNotes(ctx, ga);
+    if (boxing_) paintSelectionBox(ctx, ga);
     paintPlayhead(ctx, ga);
     ctx.popClip();
 
@@ -1986,6 +2114,26 @@ void PianoRoll::paint(PaintContext& ctx)
     ctx.popClip();
 }
 
+// The topmost note at (x, y) of those before `below`, -1: none.
+int PianoRoll::noteUnder(const Rect& ga, float x, float y, int below) const
+{
+    const int pitch = pitchHi_ - 1 - static_cast<int>(Math::sane(floorf((y - ga.y) / rowH_), 0.0f, -1.0e6f, 1.0e6f));
+    for (int i = below - 1; i >= 0; --i)
+    {
+        const size_t chunk = static_cast<size_t>(i) / kChunk;
+        if ((i == below - 1 || static_cast<size_t>(i) % kChunk == kChunk - 1) && skipChunk(chunk, ga, x, x, pitch - 1, pitch + 1))
+        {
+            i = static_cast<int>(chunk * kChunk);
+            continue;
+        }
+        const PianoNote& n = notes_[static_cast<size_t>(i)];
+        if (n.pitch < pitch - 1 || n.pitch > pitch + 1) continue; // (the rows beside it: for the rounding)
+        const Rect nr = noteRect(n, ga);
+        if (x >= nr.x && x <= nr.x + nr.w && y >= nr.y && y <= nr.y + nr.h) return i;
+    }
+    return -1;
+}
+
 void PianoRoll::onMousePress(MouseEvent& e)
 {
     if (!Math::isFinite(e.x) || !Math::isFinite(e.y)) return; // (a position that is not a number is no place in the grid)
@@ -2001,6 +2149,8 @@ void PianoRoll::onMousePress(MouseEvent& e)
         {
             laneDrag_ = true;
             laneOrig_.clear();
+            ++notesVersion_; // (none is touched)
+            startLaneGroup(ga, e.x);
             sweepLane(e.x, e.y, e.x, e.y);
             laneLastX_ = e.x;
             laneLastY_ = e.y;
@@ -2011,7 +2161,7 @@ void PianoRoll::onMousePress(MouseEvent& e)
 
     if (e.button == 1) // right: removes the note under the pointer
     {
-        for (int i = static_cast<int>(notes_.size()) - 1; i >= 0; --i)
+        for (int i = noteUnder(ga, e.x, e.y, static_cast<int>(notes_.size())); i >= 0; i = noteUnder(ga, e.x, e.y, i))
         {
             Rect nr = noteRect(notes_[i], ga);
             if (e.x >= nr.x && e.x <= nr.x + nr.w && e.y >= nr.y && e.y <= nr.y + nr.h)
@@ -2022,8 +2172,10 @@ void PianoRoll::onMousePress(MouseEvent& e)
                 onNoteRemoved.emit(i);
                 e.consumed = true;
                 if (app.hasGone(this, seen)) return; // (a handler deleted the roll, or took it out of the tree: nothing of it is touched)
+                const bool wasSelected = !selGesture_ && isNoteSelected(i);
                 removeNote(i);
-                onNoteDeleted.emit(i, gone);
+                if (app.emitGone(this, onNoteDeleted, i, gone)) return;
+                if (wasSelected) noteSelectionChanged.emit();
                 return;
             }
         }
@@ -2032,11 +2184,45 @@ void PianoRoll::onMousePress(MouseEvent& e)
 
     if (e.button == 0) // left: picks a note to drag (or its right end to resize), or adds one
     {
-        for (int i = static_cast<int>(notes_.size()) - 1; i >= 0; --i)
+        if (multi_)
+        {
+            // (a gesture whose release never came leaves nothing behind)
+            drag_.clear();
+            selBefore_ = sel_;
+            reduce_ = boxPress_ = boxing_ = false;
+            selGesture_ = true;
+            pressX_ = boxX_ = e.x;
+            pressY_ = boxY_ = e.y;
+        }
+        for (int i = noteUnder(ga, e.x, e.y, static_cast<int>(notes_.size())); i >= 0; i = noteUnder(ga, e.x, e.y, i))
         {
             Rect nr = noteRect(notes_[i], ga);
             if (e.x >= nr.x && e.x <= nr.x + nr.w && e.y >= nr.y && e.y <= nr.y + nr.h)
             {
+                if (multi_)
+                {
+                    const bool was = isNoteSelected(i);
+                    if (e.ctrl) markSelected(static_cast<size_t>(i), !was);
+                    else if (e.shift)
+                        markSelected(static_cast<size_t>(i), true);
+                    else if (!was)
+                    {
+                        clearNoteSelection();
+                        markSelected(static_cast<size_t>(i), true);
+                    }
+                    else
+                        reduce_ = selCount_ > 1;
+                    markDirty();
+                    if (!isNoteSelected(i)) // (toggled off: nothing to drag)
+                    {
+                        draggingNote_ = -1;
+                        newNotePitch_ = -1;
+                        resizing_ = false;
+                        e.consumed = true;
+                        onNoteClicked.emit(i);
+                        return;
+                    }
+                }
                 draggingNote_ = i;
                 dragStartPitch_ = notes_[i].pitch;
                 dragStartBeat_ = notes_[i].start;
@@ -2055,10 +2241,18 @@ void PianoRoll::onMousePress(MouseEvent& e)
                     dragOffBeat_ = xToBeat(e.x) - notes_[i].start;
                     dragOffPitch_ = yToPitch(e.y) - notes_[i].pitch;
                 }
+                if (multi_) startGroupDrag();
                 onNoteClicked.emit(i);
                 e.consumed = true;
                 return;
             }
+        }
+        if (multi_ && (e.ctrl || e.shift))
+        {
+            boxPress_ = true;
+            draggingNote_ = -1;
+            e.consumed = true;
+            return;
         }
         int pitch = yToPitch(e.y);
         float beat = std::floor(xToBeat(e.x) * 4.f) / 4.f;
@@ -2072,6 +2266,11 @@ void PianoRoll::onMousePress(MouseEvent& e)
         newNotePitch_ = pitch;
         newNoteStart_ = beat;
         draggingNote_ = static_cast<int>(notes_.size()) - 1;
+        if (multi_)
+        {
+            clearNoteSelection();
+            markSelected(static_cast<size_t>(draggingNote_), true);
+        }
         // the rest of the gesture gives the new note its length: its end follows the pointer
         dragStartLen_ = kSnapStep;
         dragOffBeat_ = 0.f;
@@ -2099,19 +2298,8 @@ void PianoRoll::updateEdgeCursor(float x, float y)
     const Rect ga = gridArea();
     if (ga.w > 0.0f && x >= ga.x && x <= ga.x + ga.w && y >= ga.y && y <= ga.y + ga.h - laneHeight(ga))
     {
-        // only the notes of the row under the pointer can be under it (compared as floats: the row is never made an int)
-        const float row = floorf((y - ga.y) / rowH_);
-        for (int i = static_cast<int>(notes_.size()) - 1; i >= 0; --i)
-        {
-            const PianoNote& n = notes_[i];
-            if (static_cast<float>(pitchHi_ - 1 - n.pitch) != row) continue;
-            const Rect nr = noteRect(n, ga);
-            if (x >= nr.x && x <= nr.x + nr.w && y >= nr.y && y <= nr.y + nr.h)
-            {
-                if (inResizeEdge(nr, x)) want = CursorType::SizeH;
-                break;
-            }
-        }
+        const int i = noteUnder(ga, x, y, static_cast<int>(notes_.size()));
+        if (i >= 0 && inResizeEdge(noteRect(notes_[static_cast<size_t>(i)], ga), x)) want = CursorType::SizeH;
     }
     cursor_ = want;
 }
@@ -2146,6 +2334,21 @@ void PianoRoll::onMouseMove(MouseEvent& e)
         markDirty();
         return;
     }
+    if (selGesture_ && (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f) reduce_ = false;
+    if (boxPress_)
+    {
+        boxX_ = e.x;
+        boxY_ = e.y;
+        boxing_ = boxing_ || (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f;
+        if (boxing_) markDirty();
+        e.consumed = true;
+        return;
+    }
+    if (draggingNote_ >= 0 && draggingNote_ < static_cast<int>(notes_.size()) && !drag_.empty())
+    {
+        dragGroup(e);
+        return;
+    }
     if (draggingNote_ >= 0 && draggingNote_ < static_cast<int>(notes_.size()))
     {
         if (resizing_)
@@ -2159,6 +2362,7 @@ void PianoRoll::onMouseMove(MouseEvent& e)
             if (len != n.length)
             {
                 n.length = len;
+                notesChanged(static_cast<size_t>(draggingNote_), static_cast<size_t>(draggingNote_) + 1);
                 markDirty();
             }
             e.consumed = true;
@@ -2169,11 +2373,29 @@ void PianoRoll::onMouseMove(MouseEvent& e)
         int pitch = std::clamp(yToPitch(e.y) - dragOffPitch_, pitchLo_, pitchHi_ - 1);
         notes_[draggingNote_].start = beat;
         notes_[draggingNote_].pitch = pitch;
+        notesChanged(static_cast<size_t>(draggingNote_), static_cast<size_t>(draggingNote_) + 1);
         markDirty();
         e.consumed = true;
         return;
     }
     updateEdgeCursor(e.x, e.y);
+}
+
+// A press on the bar of a selected note, with others selected too, moves the velocities of all of them together.
+void PianoRoll::startLaneGroup(const Rect& ga, float x)
+{
+    laneGroup_ = false;
+    if (selCount_ < 2) return;
+    float nearest = kLaneReach;
+    for (size_t i = 0; i < sel_.size() && i < notes_.size(); ++i)
+    {
+        if (!sel_[i]) continue;
+        const float d = fabsf(beatToX(notes_[i].start, ga) - x);
+        if (!(d <= nearest)) continue; // (of two as near, the later one, which is on top)
+        nearest = d;
+        laneBase_ = notes_[i].velocity;
+        laneGroup_ = true;
+    }
 }
 
 // The pointer went from (x0, y0) to (x1, y1) with the button down in the lane: every note whose bar is within reach of
@@ -2186,6 +2408,29 @@ void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
     if (!(laneH > 0.0f)) return; // (the lane was hidden under the gesture)
     const float foot = ga.y + ga.h - kLaneFoot;
     const float usable = laneH - kLaneFoot - kLaneHead;
+    if (laneGroup_)
+    {
+        // by what the pointer is above or below the bar that was taken, each from where it was and up to its limits
+        const float delta = Math::clamp((foot - y1) / usable, 0.0f, 1.0f) - laneBase_;
+        bool moved = false;
+        for (size_t i = 0; i < sel_.size() && i < notes_.size(); ++i)
+        {
+            if (!sel_[i]) continue;
+            const float was = i < laneOrig_.size() && laneOrig_[i] >= 0.0f ? laneOrig_[i] : notes_[i].velocity;
+            const float v = Math::clamp(was + delta, 0.0f, 1.0f);
+            if (notes_[i].velocity == v) continue;
+            if (laneOrig_.size() < notes_.size()) laneOrig_.resize(notes_.size(), -1.0f);
+            laneOrig_[i] = was;
+            notes_[i].velocity = v;
+            moved = true;
+        }
+        if (moved)
+        {
+            ++notesVersion_;
+            markDirty();
+        }
+        return;
+    }
     // only the bars in view can be reached, whatever the pointer does outside the lane
     const float xa = Math::clamp(Math::min2(x0, x1), ga.x, ga.x + ga.w) - kLaneReach;
     const float xb = Math::clamp(Math::max2(x0, x1), ga.x, ga.x + ga.w) + kLaneReach;
@@ -2193,6 +2438,11 @@ void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
     bool changed = false;
     for (size_t i = 0; i < notes_.size(); ++i)
     {
+        if (i % kChunk == 0 && skipChunk(i / kChunk, ga, xa, xb, INT_MIN, INT_MAX))
+        {
+            i += kChunk - 1;
+            continue;
+        }
         const float start = notes_[i].start;
         if (!(start >= beatA && start <= beatB)) continue;
         // the pointer's height where the path is at the bar (the end of the path for a path that goes nowhere across)
@@ -2203,6 +2453,7 @@ void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
         if (laneOrig_.size() < notes_.size()) laneOrig_.resize(notes_.size(), -1.0f);
         if (laneOrig_[i] < 0.0f) laneOrig_[i] = notes_[i].velocity;
         notes_[i].velocity = v;
+        ++notesVersion_;
         changed = true;
     }
     if (changed) markDirty();
@@ -2212,6 +2463,7 @@ void PianoRoll::sweepLane(float x0, float y0, float x1, float y1)
 bool PianoRoll::endLaneGesture()
 {
     laneDrag_ = false;
+    ++notesVersion_;
     ct::Vector<float> orig;
     orig.swap(laneOrig_); // (the memory goes at the end of this function)
     ct::Vector<int> changed;
@@ -2234,6 +2486,11 @@ bool PianoRoll::endLaneGesture()
 void PianoRoll::onMouseRelease(MouseEvent& e)
 {
     if (laneDrag_ && endLaneGesture()) return;
+    if (selGesture_)
+    {
+        endSelectGesture(e);
+        return;
+    }
     // what the gesture was, before the handlers of the signals get to change the notes
     const int index = draggingNote_;
     const bool created = newNotePitch_ >= 0;
@@ -2270,6 +2527,410 @@ void PianoRoll::onMouseRelease(MouseEvent& e)
         else if (moved)
             onNoteMoved.emit(index);
     }
+}
+
+// ---- selection (multiSelect) ----
+
+void PianoRoll::setMultiSelect(bool on)
+{
+    acceptsFocus_ = on;
+    if (multi_ == on) return;
+    multi_ = on;
+    if (!on)
+    {
+        clearNoteSelection();
+        drag_.clear();
+        selBefore_.clear();
+        selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    }
+    markDirty();
+}
+
+void PianoRoll::markSelected(size_t idx, bool on)
+{
+    if (idx >= notes_.size() || isNoteSelected(static_cast<int>(idx)) == on) return;
+    if (idx >= sel_.size()) sel_.resize(notes_.size(), 0);
+    sel_[idx] = on ? 1 : 0;
+    selCount_ += on ? 1 : -1;
+    ++selVersion_;
+}
+
+bool PianoRoll::selectionDiffers() const
+{
+    const size_t n = sel_.size() > selBefore_.size() ? sel_.size() : selBefore_.size();
+    for (size_t i = 0; i < n; ++i)
+        if ((i < sel_.size() && sel_[i]) != (i < selBefore_.size() && selBefore_[i])) return true;
+    return false;
+}
+
+void PianoRoll::selectedNotes(ct::Vector<int>& out) const
+{
+    out.clear();
+    for (size_t i = 0; i < sel_.size(); ++i)
+        if (sel_[i]) out.push_back(static_cast<int>(i));
+}
+
+void PianoRoll::setSelectedNotes(const ct::Vector<int>& indices)
+{
+    if (!multi_) return;
+    ct::Vector<unsigned char> next;
+    next.resize(notes_.size(), 0);
+    int count = 0;
+    for (int i: indices)
+        if (i >= 0 && static_cast<size_t>(i) < notes_.size() && !next[static_cast<size_t>(i)])
+        {
+            next[static_cast<size_t>(i)] = 1;
+            ++count;
+        }
+    bool same = count == selCount_;
+    for (size_t i = 0; same && i < next.size(); ++i) same = (next[i] != 0) == isNoteSelected(static_cast<int>(i));
+    if (!same)
+    {
+        sel_.swap(next);
+        selCount_ = count;
+        ++selVersion_;
+        markDirty();
+    }
+    if (selGesture_) selBefore_ = sel_; // (not the gesture's doing)
+}
+
+void PianoRoll::selectAllNotes()
+{
+    if (!multi_) return;
+    if (static_cast<size_t>(selCount_) != notes_.size())
+    {
+        sel_.resize(notes_.size(), 0);
+        for (size_t i = 0; i < sel_.size(); ++i) sel_[i] = 1;
+        selCount_ = static_cast<int>(sel_.size());
+        ++selVersion_;
+        markDirty();
+    }
+    if (selGesture_) selBefore_ = sel_;
+}
+
+void PianoRoll::clearNoteSelection()
+{
+    if (selCount_ == 0) return;
+    sel_.clear();
+    selCount_ = 0;
+    ++selVersion_;
+    markDirty();
+}
+
+// The selected notes as they are now, and how far the group reaches.
+void PianoRoll::startGroupDrag()
+{
+    drag_.clear();
+    drag_.reserve(static_cast<size_t>(selCount_));
+    for (size_t i = 0; i < sel_.size() && i < notes_.size(); ++i)
+    {
+        if (!sel_[i]) continue;
+        const PianoNote& n = notes_[i];
+        if (drag_.empty())
+        {
+            dragMinStart_ = dragMaxStart_ = n.start;
+            dragMinPitch_ = dragMaxPitch_ = n.pitch;
+        }
+        dragMinStart_ = Math::min2(dragMinStart_, n.start);
+        dragMaxStart_ = Math::max2(dragMaxStart_, n.start);
+        dragMinPitch_ = Math::min2(dragMinPitch_, n.pitch);
+        dragMaxPitch_ = Math::max2(dragMaxPitch_, n.pitch);
+        drag_.push_back({ static_cast<int>(i), n });
+    }
+}
+
+// The group goes where the pressed note would go alone, as far as all of it can.
+void PianoRoll::dragGroup(MouseEvent& e)
+{
+    const Rect ga = gridArea();
+    if (!(ga.w > 0.0f)) return;
+    e.consumed = true;
+    float dBeat = 0.0f, dLen = 0.0f;
+    int dPitch = 0;
+    if (resizing_)
+    {
+        const float end = snapNearest(xToBeat(e.x) - dragOffBeat_);
+        const float len = Math::sane(end - dragStartBeat_, notes_[static_cast<size_t>(draggingNote_)].length, kSnapStep, kMaxBeat);
+        dLen = len - dragStartLen_;
+    }
+    else
+    {
+        float beat = Math::max2(0.0f, floorf((xToBeat(e.x) - dragOffBeat_) * 4.0f) * kSnapStep);
+        beat = Math::sane(beat, dragStartBeat_, 0.0f, kMaxBeat);
+        const int pitch = Math::clamp(yToPitch(e.y) - dragOffPitch_, pitchLo_, pitchHi_ - 1);
+        // (a note that is already outside the limits is not pushed, it just goes no further out)
+        dBeat = Math::clamp(beat - dragStartBeat_, Math::min2(0.0f, -dragMinStart_), Math::max2(0.0f, kMaxBeat - dragMaxStart_));
+        dPitch = Math::clamp(pitch - dragStartPitch_, Math::min2(0, -dragMinPitch_), Math::max2(0, 127 - dragMaxPitch_));
+    }
+    bool changed = false;
+    for (const NoteDrag& d: drag_)
+    {
+        PianoNote& n = notes_[static_cast<size_t>(d.index)];
+        const float start = resizing_ ? n.start : d.was.start + dBeat;
+        const int pitch = resizing_ ? n.pitch : d.was.pitch + dPitch;
+        float len = n.length;
+        if (resizing_) len = dLen != 0.0f ? Math::clamp(d.was.length + dLen, kSnapStep, kMaxBeat) : d.was.length;
+        if (start == n.start && pitch == n.pitch && len == n.length) continue;
+        n.start = start;
+        n.pitch = pitch;
+        n.length = len;
+        chunks_[static_cast<size_t>(d.index) / kChunk].known = false;
+        changed = true;
+    }
+    if (!changed) return;
+    reduce_ = false;
+    ++notesVersion_;
+    markDirty();
+}
+
+void PianoRoll::endSelectGesture(MouseEvent& e)
+{
+    if (boxPress_ && e.button != 0) // (the box is the left button's)
+    {
+        e.consumed = true;
+        return;
+    }
+    if (boxing_)
+    {
+        const Rect ga = gridArea();
+        const float x0 = Math::max2(Math::min2(pressX_, boxX_), ga.x), x1 = Math::min2(Math::max2(pressX_, boxX_), ga.x + ga.w);
+        const float y0 = Math::max2(Math::min2(pressY_, boxY_), ga.y),
+                    y1 = Math::min2(Math::max2(pressY_, boxY_), ga.y + ga.h - laneHeight(ga));
+        const int high = pitchHi_ - 1 - static_cast<int>(Math::sane(floorf((y0 - ga.y) / rowH_), 0.0f, -1.0e6f, 1.0e6f));
+        const int low = pitchHi_ - 1 - static_cast<int>(Math::sane(floorf((y1 - ga.y) / rowH_), 0.0f, -1.0e6f, 1.0e6f));
+        for (size_t i = 0; x1 >= x0 && y1 >= y0 && i < notes_.size(); ++i)
+        {
+            if (i % kChunk == 0 && skipChunk(i / kChunk, ga, x0, x1, low, high))
+            {
+                i += kChunk - 1;
+                continue;
+            }
+            if (notes_[i].pitch < low || notes_[i].pitch > high) continue;
+            const Rect nr = noteRect(notes_[i], ga);
+            if (nr.x <= x1 && nr.x + nr.w >= x0 && nr.y <= y1 && nr.y + nr.h >= y0) markSelected(i, true);
+        }
+        markDirty();
+    }
+    const int index = draggingNote_;
+    const bool created = newNotePitch_ >= 0;
+    const bool resizing = resizing_;
+    const bool valid = index >= 0 && index < static_cast<int>(notes_.size());
+    const PianoNote told = valid ? notes_[static_cast<size_t>(index)] : PianoNote{};
+    if (reduce_ && valid)
+    {
+        clearNoteSelection();
+        markSelected(static_cast<size_t>(index), true);
+    }
+    ct::Vector<int> changed; // highest first
+    for (size_t k = drag_.size(); k > 0; --k)
+    {
+        const NoteDrag& d = drag_[k - 1];
+        const PianoNote& n = notes_[static_cast<size_t>(d.index)];
+        if (resizing ? n.length != d.was.length : (n.pitch != d.was.pitch || n.start != d.was.start)) changed.push_back(d.index);
+    }
+    const bool selection = selectionDiffers();
+    draggingNote_ = -1;
+    newNotePitch_ = -1;
+    resizing_ = false;
+    panning_ = false;
+    drag_.clear();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+
+    WidgetApp& app = WidgetApp::instance();
+    if (valid && app.emitGone(this, onNoteAdded, told.pitch, told.start, told.length)) return;
+    updateEdgeCursor(e.x, e.y);
+    if (created)
+    {
+        if (valid && index < static_cast<int>(notes_.size()) && app.emitGone(this, onNoteCreated, index)) return;
+    }
+    else
+        for (int i: changed)
+            if (i < static_cast<int>(notes_.size()) && app.emitGone(this, resizing ? onNoteResized : onNoteMoved, i)) return;
+    if (selection) noteSelectionChanged.emit();
+}
+
+// Escape during a drag: the notes, the velocities and the selection as they were when the button went down.
+void PianoRoll::cancelGesture()
+{
+    if (laneDrag_)
+    {
+        for (size_t i = 0; i < laneOrig_.size() && i < notes_.size(); ++i)
+            if (laneOrig_[i] >= 0.0f) notes_[i].velocity = laneOrig_[i];
+        laneOrig_.clear();
+        laneDrag_ = false;
+        ++notesVersion_;
+    }
+    for (const NoteDrag& d: drag_)
+    {
+        notes_[static_cast<size_t>(d.index)] = d.was;
+        chunks_[static_cast<size_t>(d.index) / kChunk].known = false;
+    }
+    if (!drag_.empty()) ++notesVersion_;
+    drag_.clear();
+    const bool created = newNotePitch_ >= 0;
+    const int index = draggingNote_;
+    draggingNote_ = -1;
+    newNotePitch_ = -1;
+    resizing_ = false;
+    if (created && index >= 0) removeNote(index); // (nobody has been told of it)
+    if (selGesture_)
+    {
+        sel_ = selBefore_;
+        selCount_ = 0;
+        for (unsigned char s: sel_) selCount_ += s;
+        ++selVersion_;
+    }
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    cursor_ = CursorType::Arrow;
+    markDirty();
+}
+
+void PianoRoll::deleteSelected()
+{
+    WidgetApp& app = WidgetApp::instance();
+    ct::Vector<int> picked;
+    selectedNotes(picked);
+    if (onNoteRemoved.empty() && onNoteDeleted.empty())
+    {
+        // nobody to tell note by note: one pass, however many go
+        size_t to = 0;
+        for (size_t i = 0; i < notes_.size(); ++i)
+            if (!isNoteSelected(static_cast<int>(i))) notes_[to++] = notes_[i];
+        while (notes_.size() > to) notes_.pop_back();
+        clearNoteSelection();
+        notesChanged(0, notes_.size());
+        markDirty();
+    }
+    else
+    {
+        for (size_t k = picked.size(); k > 0; --k)
+        {
+            const int i = picked[k - 1];
+            if (i >= static_cast<int>(notes_.size()) || !isNoteSelected(i)) continue; // (a handler changed them)
+            const PianoNote gone = notes_[static_cast<size_t>(i)];
+            if (app.emitGone(this, onNoteRemoved, i)) return;
+            removeNote(i);
+            if (app.emitGone(this, onNoteDeleted, i, gone)) return;
+        }
+    }
+    noteSelectionChanged.emit();
+}
+
+void PianoRoll::duplicateSelected()
+{
+    ct::Vector<int> picked;
+    selectedNotes(picked);
+    float first = kMaxBeat, last = -kMaxBeat;
+    for (int i: picked)
+    {
+        const PianoNote& n = notes_[static_cast<size_t>(i)];
+        first = Math::min2(first, n.start);
+        last = Math::max2(last, n.start + n.length);
+    }
+    const float shift = Math::max2(1.0f, ceilf(last - first - 0.001f));
+    const size_t base = notes_.size();
+    for (int i: picked)
+    {
+        PianoNote n = notes_[static_cast<size_t>(i)];
+        n.start = Math::min2(n.start + shift, kMaxBeat);
+        notes_.push_back(n);
+    }
+    notesChanged(base, notes_.size());
+    clearNoteSelection();
+    for (size_t i = base; i < notes_.size(); ++i) markSelected(i, true);
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t i = notes_.size(); i > base; --i)
+        if (i <= notes_.size() && app.emitGone(this, onNoteCreated, static_cast<int>(i - 1))) return;
+    noteSelectionChanged.emit();
+}
+
+void PianoRoll::nudgeSelected(float beats, int pitches)
+{
+    startGroupDrag();
+    beats = Math::clamp(beats, Math::min2(0.0f, -dragMinStart_), Math::max2(0.0f, kMaxBeat - dragMaxStart_));
+    pitches = Math::clamp(pitches, Math::min2(0, -dragMinPitch_), Math::max2(0, 127 - dragMaxPitch_));
+    ct::Vector<int> changed;
+    for (size_t k = drag_.size(); k > 0 && (beats != 0.0f || pitches != 0); --k)
+    {
+        const int i = drag_[k - 1].index;
+        notes_[static_cast<size_t>(i)].start += beats;
+        notes_[static_cast<size_t>(i)].pitch += pitches;
+        chunks_[static_cast<size_t>(i) / kChunk].known = false;
+        changed.push_back(i);
+    }
+    drag_.clear();
+    if (changed.empty()) return;
+    ++notesVersion_;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (int i: changed)
+        if (i < static_cast<int>(notes_.size()) && app.emitGone(this, onNoteMoved, i)) return;
+}
+
+void PianoRoll::onKeyPress(KeyEvent& e)
+{
+    if (!multi_ || !focused_ || !isEnabledInTree() || e.alt) return;
+    const bool gesture = selGesture_ || laneDrag_ || draggingNote_ >= 0;
+    if (e.key == ig::retained::Key::Escape)
+    {
+        if (gesture)
+        {
+            e.consumed = true;
+            cancelGesture();
+        }
+        else if (selCount_ > 0)
+        {
+            e.consumed = true;
+            clearNoteSelection();
+            noteSelectionChanged.emit();
+        }
+        return;
+    }
+    const bool all = e.ctrl && e.key == ig::retained::Key::A;
+    const bool duplicate = e.ctrl && e.key == ig::retained::Key::D;
+    const bool remove = !e.ctrl && (e.key == ig::retained::Key::Delete || e.key == ig::retained::Key::Backspace);
+    float beats = 0.0f;
+    int pitches = 0;
+    if (!e.ctrl)
+    {
+        if (e.key == ig::retained::Key::Left) beats = -kSnapStep;
+        else if (e.key == ig::retained::Key::Right)
+            beats = kSnapStep;
+        else if (e.key == ig::retained::Key::Up)
+            pitches = e.shift ? 12 : 1;
+        else if (e.key == ig::retained::Key::Down)
+            pitches = e.shift ? -12 : -1;
+    }
+    const bool arrow = beats != 0.0f || pitches != 0;
+    if (!all && !duplicate && !remove && !arrow) return;
+    if (!all && selCount_ == 0) return;
+    e.consumed = true;
+    if (gesture) return; // (not under the pointer's feet)
+    if (all)
+    {
+        if (static_cast<size_t>(selCount_) == notes_.size()) return;
+        selectAllNotes();
+        noteSelectionChanged.emit();
+    }
+    else if (duplicate)
+        duplicateSelected();
+    else if (remove)
+        deleteSelected();
+    else
+        nudgeSelected(beats, pitches);
+}
+
+void PianoRoll::paintSelectionBox(PaintContext& ctx, const Rect& ga) const
+{
+    const float x0 = Math::max2(Math::min2(pressX_, boxX_), ga.x), x1 = Math::min2(Math::max2(pressX_, boxX_), ga.x + ga.w);
+    const float y0 = Math::max2(Math::min2(pressY_, boxY_), ga.y),
+                y1 = Math::min2(Math::max2(pressY_, boxY_), ga.y + ga.h - laneHeight(ga));
+    if (!(x1 > x0 && y1 > y0)) return;
+    paintSelectionRect(ctx, x0, y0, x1, y1);
 }
 
 void PianoRoll::onMouseScroll(MouseEvent& e)

@@ -184,6 +184,7 @@ void ScrollView::setHorizontalScroll(bool on)
     horizontal_ = on;
     if (!on) scrollX_ = 0.0f;
     markDirty();
+    invalidateLayout();
 }
 
 void ScrollView::setScrollX(float v)
@@ -623,11 +624,12 @@ void ListWidget::removeRow(int index)
 
 void ListWidget::clearRows()
 {
-    for (auto* w: rows_) removeChild(w);
-    rows_.clear();
+    ct::Vector<Widget*> gone;
+    gone.swap(rows_);
     selectedIdx_ = -1;
     scrollOffset_ = 0.0f;
     syncScrollBar();
+    removeChildren(gone);
 }
 
 void ListWidget::connectRowPress(Widget* target, Widget* row)

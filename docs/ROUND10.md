@@ -117,6 +117,7 @@ chart->hovered.connect([](double x, double y, int serie, int ponto, bool dentro)
 chart->rangeSelected.connect([](double x0, double x1) { ... });        // Shift + arrastar; rangeChanged(x0, x1, done) durante; rangeCleared (Esc ou clique)
 chart->plotClicked.connect([](double x, double y, int botao, int modificadores) { ... });   // o clique e comunicado, o grafico nao o gasta numa selecao
 chart->setMarker(1, 20.0, cor, "In");   chart->setBand(1, 20.0, 60.0);   chart->setClock(t, true);   // sobreposicao: nunca refaz a camada das series
+chart->setLevel(1, 3.5, cor, "limite");                  // uma linha horizontal tracejada (eixo 0 ou 1); conta para o y Auto e Full (fitY = false: nao conta)
 chart->setStats(linhas, colunas);                         // a tabela de estatisticas por baixo, dada pela aplicacao
 PlotAxisLink link;  link.add(chart1);  link.add(chart2);  // os eixos x seguem-se (um gesto de uma e aplicado a outra sem ser "byUser": nada entra em ciclo)
 ```
@@ -133,6 +134,8 @@ PlotAxisLink link;  link.add(chart1);  link.add(chart2);  // os eixos x seguem-s
   linha, sem reducao: minimo, e o `fit()` toma o x dos valores da serie de x). Uma `revision` igual (com os mesmos ponteiros e contagem) nao custa nada. **Regra da vida dos vectores** (sem copia): ficam validos e
   **sem mudar** ate ao proximo `setSeriesData` do id, `removeSeries`, `clearSeries` ou ao fim do grafico; dados mudados no sitio pedem uma revisao nova. Num build de depuracao o grafico guarda uma impressao
   digital de 16 amostras e **para** (`__builtin_trap` com a mensagem) se, a cada pintura, os vectores ja nao a tiverem com a mesma revisao.
+- **Pontos**: `pointSize` (pixeis) poe uma marca em cada amostra e `line = false` tira a linha. Com mais amostras do que colunas as marcas ficam no minimo e no maximo de cada coluna; numa serie XY sao todas as
+  que estao na vista (acima de 20 000 amostras, uma por pixel).
 - **Eixos**: o tempo em segundos como `double`, passos bonitos (1, 2, 5 vezes uma potencia de dez, do nanossegundo ate ao minuto; depois 1, 2, 5, 10, 15, 30 s, minutos, 1, 2, 3, 6, 12 h, dias), rotulos com as casas
   decimais que o passo pede (`0.000123` ao microssegundo), `m:ss`, `h:mm:ss`, `h:mm`, `Nd hh:mm`; um formatador da aplicacao (`setXTickFormatter`, `setYTickFormatter`); os rotulos que se tocariam sao
   rareados ate nenhum tocar. Intervalo de x: `setExtent` (o "tudo" da aplicacao, porque as series que ela empurra sao janelas) ou a extensao dos dados.

@@ -14,9 +14,20 @@ namespace ig
 
 struct DrawVertex
 {
-    Vec2 position;
-    Vec2 uv;
-    Color color;
+    // Anonymous unions: a vertex starts unwritten, so opening room for a run of
+    // them costs nothing (Vec2 and Color clear themselves).
+    union
+    {
+        Vec2 position;
+    };
+    union
+    {
+        Vec2 uv;
+    };
+    union
+    {
+        Color color;
+    };
 
     DrawVertex()
     {
@@ -204,18 +215,20 @@ public:
                 : drawList_(drawList),
                   texture_(texture),
                   clip_(clip),
-                  firstVertex_(0u),
-                  quadCount_(0u),
-                  open_(false)
+                  firstVertex_(0u)
         {
         }
 
-        void reserve(uint32_t quadCount);
-        // A quad is trimmed to the clip on the CPU (texture coordinates with
-        // it); one outside the clip, with no area or with a transparent colour
-        // is not emitted.
-        void add(const Rect& rect, const Vec2& uvMin, const Vec2& uvMax, const Color& color);
-        void flush();
+        // Room for up to quadCount quads, unwritten. The caller writes four
+        // vertices per quad from there, all inside the clip, and hands the end
+        // back to close(). Nothing else may be added to the list in between.
+        DrawVertex* open(uint32_t quadCount);
+        void close(const DrawVertex* end);
+        // The colour as this list draws it (see setDisabledFade).
+        Color shade(const Color& color) const
+        {
+            return drawList_.faded(color);
+        }
 
     private:
         QuadBatch(const QuadBatch&);
@@ -225,9 +238,16 @@ public:
         TextureId texture_;
         Rect clip_;
         uint32_t firstVertex_;
-        uint32_t quadCount_;
-        bool open_;
     };
+
+    // Four corners of a textured quad. trimQuad() cuts it to the clip, texture
+    // coordinates with it, and returns false when nothing is left.
+    struct Quad
+    {
+        float x0, y0, x1, y1;
+        float u0, v0, u1, v1;
+    };
+    static bool trimQuad(Quad& quad, const Rect& clip);
 
     void addLine(const Vec2& from, const Vec2& to, const Color& color, const Rect& clip,
             float thickness = 1.0f);

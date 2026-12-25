@@ -780,6 +780,7 @@ private:
     mutable bool hlDirty_ = true;        // full re-highlight needed
     mutable ct::Vector<int> hlStarts_;   // lines an edit changed: highlight again from there
     void reHighlight() const;
+    int lineEndState(int line, int prevState) const;
     void reHighlightStale() const;
 
     // What the highlighter said about a line, kept while the line, the state it starts in and the colours are what they were: a paint
@@ -795,10 +796,12 @@ private:
         unsigned colorVersion = 0;
         int bracketDepth = -1; // the depth the bracket colours were picked from; -1: none
         ct::Vector<SyntaxHighlighter::Span> spans;
+        SyntaxHighlighter::LineMarks marks;
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
     mutable ct::Vector<LineSpans> spanCache_;
     static constexpr size_t kSpanSlots = 1024;
+    static constexpr size_t kLongLine = 2048; // from here on an edit reads the spans near it, not the line
     LineSpans& lineSpans(int line, const String& text) const;
 
     // Bridge to TextEdit's SyntaxCallback
@@ -812,7 +815,7 @@ private:
         bool collapsed;
     };
     ct::Vector<FoldRange> foldRanges_;
-    ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once
+    mutable ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once for the state it starts in
     bool foldsStale_ = false;
     int lineFoldDelta(int line);
     void rebuildFoldRanges();

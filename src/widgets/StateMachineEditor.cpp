@@ -962,27 +962,37 @@ void StateMachineEditor::onKeyPress(KeyEvent& e)
     }
 }
 
-float StateMachineEditor::nodeOpacity(int index) const
+// How strong each state is drawn: all alike, or the ones the selected transition or the only selected state touches.
+void StateMachineEditor::findOpacities()
 {
     const int t = selectedTransition();
+    int only = -1, count = 0;
+    for (size_t i = 0; t < 0 && i < states_.size(); ++i)
+        if (states_[i].selected)
+        {
+            only = static_cast<int>(i);
+            ++count;
+        }
+    opacities_.clear();
+    opacities_.resize(states_.size(), t >= 0 || count == 1 ? 0.2f : 1.0f);
+    const auto strong = [this](int i)
+    {
+        if (i >= 0 && static_cast<size_t>(i) < opacities_.size()) opacities_[static_cast<size_t>(i)] = 1.0f;
+    };
     if (t >= 0)
     {
-        const auto& tr = transitions_[static_cast<size_t>(t)];
-        return (index == tr.from || index == tr.to) ? 1.0f : 0.2f;
+        strong(transitions_[static_cast<size_t>(t)].from);
+        strong(transitions_[static_cast<size_t>(t)].to);
     }
-    int only = -1;
-    int count = 0;
-    for (size_t i = 0; i < states_.size(); ++i)
+    else if (count == 1)
     {
-        if (!states_[i].selected) continue;
-        only = static_cast<int>(i);
-        ++count;
+        strong(only);
+        for (const auto& tr: transitions_)
+        {
+            if (tr.from == only) strong(tr.to);
+            if (tr.to == only) strong(tr.from);
+        }
     }
-    if (count != 1) return 1.0f;
-    if (index == only) return 1.0f;
-    for (const auto& tr: transitions_)
-        if ((tr.from == only && tr.to == index) || (tr.to == only && tr.from == index)) return 1.0f;
-    return 0.2f;
 }
 
 void StateMachineEditor::layoutNodes(PaintContext& ctx)
@@ -1027,6 +1037,14 @@ void StateMachineEditor::layoutLines()
 {
     lines_.clear();
     const float z = zoom_;
+    // The first transition of each pair of states
+    const auto pairOf = [](int from, int to) { return (static_cast<uint64_t>(static_cast<uint32_t>(from)) << 32) | static_cast<uint32_t>(to); };
+    firstOf_.clear();
+    for (size_t i = 0; i < transitions_.size(); ++i)
+    {
+        const uint64_t pair = pairOf(transitions_[i].from, transitions_[i].to);
+        if (!firstOf_.find(pair)) firstOf_.put(pair, static_cast<int>(i));
+    }
     for (size_t i = 0; i < transitions_.size(); ++i)
     {
         const StateMachineTransition& t = transitions_[i];
@@ -1056,7 +1074,7 @@ void StateMachineEditor::layoutLines()
         l.x1 = gx(b.x) + ofsToX;
         l.y1 = gy(b.y) + ofsToY;
         l.width = kBidiOffset * z;
-        if (findTransition(t.to, t.from) >= 0)
+        if (firstOf_.find(pairOf(t.to, t.from)))
         {
             float nx = l.x0 - l.x1;
             float ny = l.y0 - l.y1;
@@ -1070,10 +1088,7 @@ void StateMachineEditor::layoutLines()
         }
         clipSource(l.x0, l.y0, l.x1, l.y1, rects_[static_cast<size_t>(t.from)].box);
         clipDestination(l.x0, l.y0, l.x1, l.y1, rects_[static_cast<size_t>(t.to)].box);
-        for (const Line& other: lines_)
-            if (transitions_[static_cast<size_t>(other.index)].from == t.from &&
-                    transitions_[static_cast<size_t>(other.index)].to == t.to)
-                l.hidden = true;
+        l.hidden = *firstOf_.find(pairOf(t.from, t.to)) != static_cast<int>(i);
         lines_.push_back(l);
     }
 }
@@ -1113,7 +1128,8 @@ void StateMachineEditor::paintIcon(PaintContext& ctx, float x0, float y0, float 
     {
         const float top = 3.19f;
         const float bottom = 17.49f;
-        ct::Vector<Vec2> poly;
+        ct::Vector<Vec2>& poly = corners_;
+        poly.clear();
         poly.push_back(at(left, top));
         poly.push_back(at(right, top));
         poly.push_back(at(right, bottom));
@@ -1278,7 +1294,8 @@ void StateMachineEditor::paintFrame(PaintContext& ctx, int index, float opacity)
         const float u = r.open.w / 16.0f;
         ctx.fill.SetColor(c);
         ctx.fillRoundedRect(r.open.x + 6.0f * u, r.open.y + 1.0f * u, 4.0f * u, 3.0f * u, 1.0f * u);
-        ct::Vector<Vec2> body;
+        ct::Vector<Vec2>& body = corners_;
+        body.clear();
         body.push_back(Vec2(r.open.x + 6.0f * u, r.open.y + 5.0f * u));
         body.push_back(Vec2(r.open.x + 10.0f * u, r.open.y + 5.0f * u));
         body.push_back(Vec2(r.open.x + 10.0f * u, r.open.y + 12.0f * u));
@@ -1417,6 +1434,9 @@ void StateMachineEditor::paint(PaintContext& ctx)
             continue;
         }
         if (l.hidden) continue;
+        const float reach = 40.0f * zoom_ + 10.0f; // (its icon and the glow of its end)
+        const float left = Math::min2(l.x0, l.x1), top = Math::min2(l.y0, l.y1);
+        if (ctx.isClipped(Rect(left - reach, top - reach, fabsf(l.x1 - l.x0) + reach * 2.0f, fabsf(l.y1 - l.y0) + reach * 2.0f))) continue;
 
         float opacity = 0.2f;
         if (selectedT >= 0)
@@ -1458,7 +1478,13 @@ void StateMachineEditor::paint(PaintContext& ctx)
     const float px = std::max(6.0f, Theme::instance().fontSize * zoom_);
     ctx.font.SetFontSize(px);
     ctx.font.SetBatch(&ctx.text);
-    for (int i = 0; i < stateCount(); ++i) paintFrame(ctx, i, nodeOpacity(i));
+    findOpacities();
+    for (int i = 0; i < stateCount(); ++i)
+    {
+        const Rect& box = rects_[static_cast<size_t>(i)].box;
+        const float reach = 12.0f * zoom_ + 4.0f; // (the shadow of a selected one)
+        if (!ctx.isClipped(Rect(box.x - reach, box.y - reach, box.w + reach * 2.0f, box.h + reach * 2.0f))) paintFrame(ctx, i, opacities_[static_cast<size_t>(i)]);
+    }
 
     if (playback_.playing)
     {

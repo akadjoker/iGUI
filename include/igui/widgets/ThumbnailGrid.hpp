@@ -90,11 +90,53 @@ public:
 
     /// @brief Select an item by index.
     void setSelected(int idx);
-    /// @brief Get the selected item index.
+    /// @brief Get the selected item index (the current one with several).
     int selected() const
     {
         return selected_;
     }
+
+    /// @brief Several items at once (off by default): Ctrl and Shift clicks, a selection box from an
+    ///        empty spot, Shift with the navigation keys, Ctrl+A and Escape. Turning it off keeps the
+    ///        current item.
+    void setMultiSelect(bool on);
+    /// @brief Whether several items can be selected.
+    bool multiSelect() const
+    {
+        return multiSelect_;
+    }
+    /// @brief The selected items in ascending order; @p out is cleared first.
+    void selectedItems(ct::Vector<int>& out) const;
+    /// @brief Select these items and no other; bad indices are ignored, no signal. Without multi
+    ///        selection only the first good one is taken.
+    void setSelectedItems(const ct::Vector<int>& ids);
+    /// @brief Whether the item is selected; false for a bad index.
+    bool isItemSelected(int idx) const
+    {
+        return idx >= 0 && idx < static_cast<int>(items_.size()) && items_[idx].selected;
+    }
+    /// @brief Select every item (multi selection only); no signal.
+    void selectAll();
+
+    /// @brief Let F2 rename the current item (off by default).
+    void setRenameEnabled(bool on)
+    {
+        renameEnabled_ = on;
+    }
+    /// @brief Whether F2 renames.
+    bool renameEnabled() const
+    {
+        return renameEnabled_;
+    }
+    /// @brief Name an item in place. Enter and loss of focus accept, Escape cancels.
+    void beginRename(int idx);
+    /// @brief Whether a name is being typed.
+    bool isRenaming() const
+    {
+        return renameIdx_ >= 0;
+    }
+    /// @brief Drop the name being typed.
+    void cancelRename();
 
     /// @brief Set the thumbnail cell size.
     void setThumbSize(float w, float h)
@@ -144,6 +186,12 @@ public:
     Signal<int> onItemClicked;
     /// @brief Emitted when an item is double-clicked.
     Signal<int> onItemDoubleClicked;
+    /// @brief Emitted by Enter on the current item.
+    Signal<int> itemActivated;
+    /// @brief Multi selection: emitted once per user gesture that changed the set of selected items.
+    Signal<> selectionSetChanged;
+    /// @brief Emitted when a name typed in place was accepted (the label is already the new one).
+    Signal<int, const String&> itemRenamed;
     /// @brief Emitted on a right press, after selecting what it hit: the item
     ///        (-1 for the empty space) and the window coordinates, for a menu.
     Signal<int, float, float> onItemContextMenu;
@@ -158,6 +206,7 @@ public:
     void layout() override;
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
+    void onMouseRelease(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
@@ -197,6 +246,43 @@ private:
     void syncScroll();
     void scrollToItem(int idx);
     int hitTest(float mx, float my) const;
+
+    // Multi selection
+    bool multiSelect_ = false;
+    int anchor_ = -1;                // where a Shift range starts
+    bool reducePending_ = false;     // a press on a selected item that may still become a drag
+    bool boxing_ = false;            // a press on an empty spot is held
+    bool boxStarted_ = false;        // and went past the threshold
+    bool boxAdd_ = false;
+    bool boxStale_ = false;          // the items changed under the box
+    float boxAnchorX_ = 0.f, boxAnchorY_ = 0.f; // content coordinates, so scrolling keeps the corner
+    float boxX_ = 0.f, boxY_ = 0.f;             // window coordinates
+    float pressX_ = 0.f, pressY_ = 0.f;
+    int boxCols_ = 0;                // the columns the cells below were counted with
+    int boxC0_ = 0, boxC1_ = 0, boxR0_ = 0, boxR1_ = 0; // cells the box touches, half open
+    ct::Vector<uint8_t> before_;     // the set at the press of a box
+
+    void readSelection(ct::Vector<uint8_t>& out) const;
+    bool selectionDiffers(const ct::Vector<uint8_t>& before) const;
+    void selectOnly(int idx);
+    void selectRange(int from, int to, bool add);
+    // Tells what a gesture changed; true when a handler took the grid away
+    bool emitChanges(const ct::Vector<uint8_t>& before, int wasCurrent);
+    void pressMulti(MouseEvent& e);
+    void releaseMulti();
+    void updateBox();
+    void cancelBox();
+    void autoScrollBox();
+    void paintBox(PaintContext& ctx, const Rect& b, float scroll);
+    bool keyMulti(KeyEvent& e);
+
+    // Rename in place
+    class RenameInput;
+    RenameInput* renameInput_ = nullptr;
+    int renameIdx_ = -1;
+    bool renameEnabled_ = false;
+    void placeRename();
+    void finishRename(bool keep, bool refocus);
 };
 
 } // namespace retained

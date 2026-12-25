@@ -1,4 +1,5 @@
 #include "igui/Syntax.hpp"
+#include "igui/detail/TextScan.hpp"
 
 namespace ig
 {
@@ -130,22 +131,116 @@ bool SyntaxHighlighter::isConstant(const String& word) const
     return constants_.contains(word);
 }
 
+void SyntaxHighlighter::indexWords()
+{
+    memset(wordLengths_, 0, sizeof wordLengths_);
+    for (const ct::HashSet<String>* set: { &keywords_, &types_, &constants_ })
+        for (const String& w: *set)
+            if (!w.empty()) wordLengths_[static_cast<unsigned char>(w[0]) & 127u] |= 1u << (w.size() < 31 ? w.size() : 31u);
+    indexed_ = keywords_.size() + types_.size() + constants_.size();
+}
+
+SyntaxHighlighter::TokenType SyntaxHighlighter::wordType(const char* text, size_t size) const
+{
+    if (size == 0) return TokenType::Default;
+    if (indexed_ == keywords_.size() + types_.size() + constants_.size() &&
+            !(wordLengths_[static_cast<unsigned char>(text[0]) & 127u] >> (size < 31 ? size : 31u) & 1u))
+        return TokenType::Default;
+    const String word(text, size);
+    if (isKeyword(word)) return TokenType::Keyword;
+    if (isType(word)) return TokenType::Type;
+    return isConstant(word) ? TokenType::Constant : TokenType::Default;
+}
+
+static bool isBlankByte(char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+// Only what the edit touched is read, from the span before it until a token that starts where one started: from there on the spans
+// are the old ones, moved.
+bool SyntaxHighlighter::highlightEdited(const String& before, const String& text, int, ct::Vector<Span>& spans, int& state, LineMarks&) const
+{
+    size_t head = 0, tail = 0;
+    detail::commonEnds(before.c_str(), before.size(), text.c_str(), text.size(), head, tail);
+    const int n = static_cast<int>(text.size()), delta = n - static_cast<int>(before.size());
+    const int editEnd = n - static_cast<int>(tail);
+    const size_t count = spans.size();
+
+    // The last span that ends some letters before the edit; what is before it looked no further than those
+    size_t low = 0, high = count;
+    while (low < high)
+    {
+        const size_t middle = (low + high) / 2;
+        if (spans[middle].endCol + 8 <= static_cast<int>(head)) low = middle + 1;
+        else high = middle;
+    }
+    size_t keep = low > 0 ? low - 1 : 0;
+    while (keep > 0 && isBlankByte(text[static_cast<size_t>(spans[keep].startCol)])) --keep; // (a name looks past the blanks after it)
+    if (keep < 1) return false;
+
+    HighlightResult read;
+    read.state = 0;
+    int at = spans[keep].startCol;
+    size_t old = keep, sync = 0;
+    bool joined = false;
+    for (int reach = 256; !joined; reach *= 2)
+    {
+        const size_t first = read.spans.size();
+        const int to = editEnd + reach < n ? editEnd + reach : n;
+        at = lexFrom(text, at, to, read);
+        if (at < 0) return false;
+        for (sync = first; sync < read.spans.size() && !joined; ++sync)
+        {
+            const int start = read.spans[sync].startCol;
+            if (start <= editEnd) continue; // (a token may look at the letter before it)
+            while (old < count && spans[old].startCol + delta < start) ++old;
+            joined = old < count && spans[old].startCol + delta == start;
+            if (joined) break;
+        }
+        if (at >= n || read.state != 0) break;
+    }
+    if (!joined)
+    {
+        old = count;
+        sync = read.spans.size();
+        state = read.state;
+    }
+    spliceSpans(spans, keep, read.spans, sync, old, delta);
+    return true;
+}
+
+void SyntaxHighlighter::spliceSpans(ct::Vector<Span>& spans, size_t keep, const ct::Vector<Span>& fresh, size_t freshCount, size_t old, int delta)
+{
+    const size_t count = spans.size(), rest = count - old, to = keep + freshCount, total = to + rest;
+    if (total > count) spans.resize(total);
+    if (to > old)
+        for (size_t k = rest; k-- > 0;) spans[to + k] = { spans[old + k].startCol + delta, spans[old + k].endCol + delta, spans[old + k].type };
+    else if (to < old || delta != 0)
+        for (size_t k = 0; k < rest; ++k) spans[to + k] = { spans[old + k].startCol + delta, spans[old + k].endCol + delta, spans[old + k].type };
+    for (size_t k = 0; k < freshCount; ++k) spans[keep + k] = fresh[k];
+    if (total < count) spans.resize(total);
+}
+
 void SyntaxHighlighter::setKeywords(const ct::Vector<const char*>& words)
 {
     keywords_.clear();
     for (auto* w: words) keywords_.insert(w);
+    indexWords();
 }
 
 void SyntaxHighlighter::setTypes(const ct::Vector<const char*>& words)
 {
     types_.clear();
     for (auto* w: words) types_.insert(w);
+    indexWords();
 }
 
 void SyntaxHighlighter::setConstants(const ct::Vector<const char*>& words)
 {
     constants_.clear();
     for (auto* w: words) constants_.insert(w);
+    indexWords();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -250,9 +345,14 @@ int braceDelta(const String& text)
     int delta = 0;
     bool inStr = false;
     char strCh = 0;
-    for (int i = 0; i < static_cast<int>(text.size()); i++)
+    const char* p = text.c_str();
+    const int n = static_cast<int>(text.size());
+    static const detail::CharSet stops("\\\"'/{}");
+    for (int i = 0; i < n; i++)
     {
-        char c = text[i];
+        i = static_cast<int>(stops.next(p, static_cast<size_t>(i), static_cast<size_t>(n)));
+        if (i >= n) break;
+        char c = p[i];
         if (inStr)
         {
             if (c == '\\')
@@ -265,18 +365,21 @@ int braceDelta(const String& text)
         }
         if (c == '"' || c == '\'')
         {
+            if (c == '\'' && i > 0 && isDigit(p[i - 1]) && !(i > 1 && p[i - 2] == 'u')) continue; // 1'000
             inStr = true;
             strCh = c;
             continue;
         }
-        if (c == '/' && i + 1 < static_cast<int>(text.size()))
+        if (c == '/' && i + 1 < n)
         {
-            if (text[i + 1] == '/') break; // line comment — stop
-            if (text[i + 1] == '*')
+            if (p[i + 1] == '/') break; // line comment — stop
+            if (p[i + 1] == '*')
             {
-                i++;
+                const size_t close = text.find("*/", static_cast<size_t>(i) + 2);
+                if (close == String::npos) break; // the comment goes on in the next line
+                i = static_cast<int>(close) + 1;
                 continue;
-            } // block comment start
+            }
         }
         if (c == '{') delta++;
         if (c == '}') delta--;
@@ -455,7 +558,20 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int CppHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
 
@@ -500,9 +616,8 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
             push(start, i, TT::Comment);
             if (!closed)
             {
-                state = StateBlockComment;
-                result.state = state;
-                return result;
+                result.state = StateBlockComment;
+                return i;
             }
             continue;
         }
@@ -545,14 +660,8 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 // Check if followed by '(' → function
                 int j = i;
@@ -585,7 +694,7 @@ SyntaxHighlighter::HighlightResult CppHighlighter::highlightLine(int /*lineIndex
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int CppHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -707,7 +816,20 @@ SyntaxHighlighter::HighlightResult PythonHighlighter::highlightLine(int /*lineIn
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int PythonHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
 
@@ -762,7 +884,7 @@ SyntaxHighlighter::HighlightResult PythonHighlighter::highlightLine(int /*lineIn
             if (!closed)
             {
                 result.state = tripleState;
-                return result;
+                return i;
             }
             continue;
         }
@@ -812,14 +934,8 @@ SyntaxHighlighter::HighlightResult PythonHighlighter::highlightLine(int /*lineIn
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -846,20 +962,68 @@ SyntaxHighlighter::HighlightResult PythonHighlighter::highlightLine(int /*lineIn
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int PythonHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
 {
-    // Python folds by trailing colon (def, class, if, for, etc.)
-    // A line ending with ':' opens a fold; closing is implicit
-    // (handled by indentation decrease in next non-empty line).
-    // Simplified: +1 if line ends with ':', 0 otherwise.
-    int n = static_cast<int>(text.size());
-    int last = n - 1;
-    while (last >= 0 && (text[last] == ' ' || text[last] == '\t')) last--;
-    if (last >= 0 && text[last] == ':') return +1;
-    return 0;
+    // 1 when the code of the line ends in ':' (def, class, if, for...); foldsByIndent() finds where the block ends.
+    // Most lines are told by their last letter, and only one with a '#' is read from the start
+    const char* p = text.c_str();
+    size_t n = text.size();
+    static const detail::CharSet stops("#\"'");
+    if (n > 0 && memchr(p, '#', n))
+    {
+        char quote = 0;
+        for (size_t i = stops.next(p, 0, n); i < n; i = stops.next(p, i, n))
+        {
+            if (p[i] == '#')
+            {
+                n = i;
+                break;
+            }
+            quote = p[i++];
+            while (i < n && p[i] != quote) i += p[i] == '\\' ? 2 : 1;
+            ++i;
+        }
+    }
+    while (n > 0 && isBlankByte(p[n - 1])) --n;
+    return n > 0 && p[n - 1] == ':' ? 1 : 0;
+}
+
+int SyntaxHighlighter::foldValue(int lineIndex, const String& text, int prevState) const
+{
+    if (foldsByIndent())
+    {
+        if (prevState != 0) return -1;
+        // (a line that ends inside a string opens nothing, whatever its last letter)
+        return IndentFolds::measure(text, foldDelta(lineIndex, text) > 0 && endState(lineIndex, text, 0) == 0);
+    }
+    if (prevState == 0) return foldDelta(lineIndex, text);
+    const HighlightResult whole = highlightLine(lineIndex, text, prevState);
+    int delta = 0;
+    if (foldDeltaOf(text, whole.spans, delta)) return delta;
+    size_t from = 0;
+    for (const Span& span: whole.spans)
+    {
+        if (span.type != TokenType::Comment && span.type != TokenType::CommentTag && span.type != TokenType::String) break;
+        from = static_cast<size_t>(span.endCol);
+    }
+    return from >= text.size() ? 0 : foldDelta(lineIndex, text.substr(from));
+}
+
+int IndentFolds::measure(const String& text, bool opens)
+{
+    int indent = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const char c = text[i];
+        if (c == ' ') ++indent;
+        else if (c == '\t') indent += 8 - indent % 8;
+        else if (c == '#' || c == '\r') return -1;
+        else return indent * 2 + (opens ? 1 : 0);
+    }
+    return -1;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -992,7 +1156,20 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int JsHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1025,7 +1202,7 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
             if (!closed)
             {
                 result.state = StateBlockComment;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1084,14 +1261,8 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
         {
             int start = i;
             while (i < n && (isIdChar(text[i]) || text[i] == '$')) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1125,7 +1296,7 @@ SyntaxHighlighter::HighlightResult JsHighlighter::highlightLine(int /*lineIndex*
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int JsHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -1237,7 +1408,20 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
         }
     }
 
-    while (i < n)
+    lex(text, i, n, result);
+    return result;
+}
+
+int LuaHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1265,7 +1449,7 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
             if (!closed)
             {
                 result.state = StateLuaBlock;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1297,7 +1481,7 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
             if (!closed)
             {
                 result.state = StateLuaString;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1337,14 +1521,8 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1371,30 +1549,48 @@ SyntaxHighlighter::HighlightResult LuaHighlighter::highlightLine(int /*lineIndex
     }
 
     result.state = StateNormal;
-    return result;
+    return i;
 }
 
 int LuaHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
 {
-    // Scan for opening/closing keywords
+    // The words that open or close a block ("then" and "elseif" do neither), outside strings and comments
     int delta = 0;
-    int n = static_cast<int>(text.size());
-    int i = 0;
-    while (i < n)
+    const char* p = text.c_str();
+    const size_t n = text.size();
+    static const detail::CharSet stops("-[\"'defiru");
+    for (size_t i = stops.next(p, 0, n); i < n; i = stops.next(p, i, n))
     {
-        if (!isIdStart(text[i]))
+        const char c = p[i];
+        if (c == '-')
         {
-            i++;
-            continue;
+            if (i + 1 < n && p[i + 1] == '-' && !(i + 3 < n && p[i + 2] == '[' && p[i + 3] == '[')) break;
+            ++i; // (a block comment is skipped by its "[[")
         }
-        int start = i;
-        while (i < n && isIdChar(text[i])) i++;
-        String word = text.substr(start, i - start);
-        if (word == "function" || word == "do" || word == "then" || word == "repeat" ||
-                word == "if")
-            delta++;
-        else if (word == "end" || word == "until")
-            delta--;
+        else if (c == '[')
+        {
+            ++i;
+            if (i >= n || p[i] != '[') continue;
+            const size_t close = text.find("]]", i + 1);
+            if (close == String::npos) break;
+            i = close + 2;
+        }
+        else if (c == '"' || c == '\'')
+        {
+            ++i;
+            while (i < n && p[i] != c) i += p[i] == '\\' ? 2 : 1;
+            ++i;
+        }
+        else
+        {
+            const size_t start = i;
+            while (i < n && isIdChar(p[i])) ++i;
+            if (start > 0 && isIdChar(p[start - 1])) continue;
+            const size_t size = i - start;
+            const auto is = [&](const char* word, size_t length) { return size == length && memcmp(p + start, word, length) == 0; };
+            if (is("function", 8) || is("do", 2) || is("if", 2) || is("repeat", 6)) ++delta;
+            else if (is("end", 3) || is("until", 5)) --delta;
+        }
     }
     return delta;
 }
@@ -1545,7 +1741,21 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
         }
     }
 
-    while (i < n)
+    (void) lineIndex;
+    lex(text, i, n, result);
+    return result;
+}
+
+int GlslHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
+    auto push = [&](int start, int end, TT type)
+    {
+        if (start < end) result.spans.push_back({ start, end, type });
+    };
+
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1585,7 +1795,7 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
             if (!closed)
             {
                 result.state = StateBlockComment;
-                return result;
+                return i;
             }
             continue;
         }
@@ -1625,14 +1835,8 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
         {
             int start = i;
             while (i < n && isIdChar(text[i])) i++;
-            String word = text.substr(start, i - start);
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(text.c_str() + start, static_cast<size_t>(i - start));
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1659,8 +1863,7 @@ SyntaxHighlighter::HighlightResult GlslHighlighter::highlightLine(int lineIndex,
     }
 
     result.state = StateNormal;
-    (void) lineIndex;
-    return result;
+    return i;
 }
 
 int GlslHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
@@ -1786,12 +1989,21 @@ SyntaxHighlighter::HighlightResult BlitzHighlighter::highlightLine(int /*lineInd
     int n = static_cast<int>(text.size());
     int i = 0;
 
+    lex(text, i, n, result);
+    return result;
+}
+
+int BlitzHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    const int n = static_cast<int>(text.size());
+    int i = from;
     auto push = [&](int start, int end, TT type)
     {
         if (start < end) result.spans.push_back({ start, end, type });
     };
 
-    while (i < n)
+    result.state = StateNormal;
+    while (i < to)
     {
         char c = text[i];
         if (c == ' ' || c == '\t')
@@ -1876,13 +2088,8 @@ SyntaxHighlighter::HighlightResult BlitzHighlighter::highlightLine(int /*lineInd
             if (i < n && (text[i] == '%' || text[i] == '#' || text[i] == '$'))
                 i++; // type sigil is part of the identifier
             String word = toLowerCopy(text.substr(start, i - start));
-            TT type = TT::Default;
-            if (isKeyword(word)) type = TT::Keyword;
-            else if (isType(word))
-                type = TT::Type;
-            else if (isConstant(word))
-                type = TT::Constant;
-            else
+            TT type = wordType(word.c_str(), word.size());
+            if (type == TT::Default)
             {
                 int j = i;
                 while (j < n && text[j] == ' ') j++;
@@ -1908,32 +2115,69 @@ SyntaxHighlighter::HighlightResult BlitzHighlighter::highlightLine(int /*lineInd
         i++;
     }
 
-    return result;
+    return i;
 }
 
 int BlitzHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
 {
     int delta = 0;
-    int n = static_cast<int>(text.size());
-    int i = 0;
-    while (i < n)
+    const char* p = text.c_str();
+    const size_t n = text.size();
+    bool afterEnd = false, afterElse = false; // the word before was "End", "Else"
+    bool oneLine = false;                     // an "If a Then b", that no "End If" closes
+    char word[16];
+    for (size_t i = 0; i < n;)
     {
-        if (text[i] == '\'') break; // rest of line is a comment
-        if (!isIdStart(text[i]))
+        const char c = p[i];
+        if (c == '\'') break; // the rest of the line is a comment
+        if (c == '"')
         {
-            i++;
+            const void* close = memchr(p + i + 1, '"', n - i - 1);
+            if (!close) break;
+            i = static_cast<size_t>(static_cast<const char*>(close) - p) + 1;
+            afterEnd = afterElse = false;
             continue;
         }
-        int start = i;
-        while (i < n && isIdChar(text[i])) i++;
-        String word = toLowerCopy(text.substr(start, i - start));
-        if (word == "rem" && start == 0) break;
-        if (word == "function" || word == "type" || word == "if" || word == "for" ||
-                word == "while" || word == "repeat" || word == "select")
-            delta++;
-        else if (word == "end" || word == "endif" || word == "next" || word == "wend" ||
-                 word == "forever")
-            delta--;
+        if (!isIdStart(c))
+        {
+            if (!isBlankByte(c)) afterEnd = afterElse = false;
+            i += isDigit(c) ? 0 : 1;
+            while (i < n && isDigit(c) && isIdChar(p[i])) ++i; // (a number, with the letters after it)
+            continue;
+        }
+        const size_t start = i;
+        while (i < n && isIdChar(p[i])) ++i;
+        const size_t size = i - start;
+        const bool ended = afterEnd, elsed = afterElse;
+        afterEnd = afterElse = false;
+        if (size >= sizeof(word)) continue;
+        for (size_t k = 0; k < size; ++k) word[k] = lower(p[start + k]);
+        word[size] = 0;
+        const auto is = [&](const char* what) { return strcmp(word, what) == 0; };
+        if (is("rem") && start == 0) break;
+        if (is("end")) afterEnd = true; // (alone it ends the program)
+        else if (is("else")) afterElse = true;
+        else if (is("then"))
+        {
+            size_t next = i;
+            while (next < n && isBlankByte(p[next])) ++next;
+            if (next < n && p[next] != '\'' && !oneLine)
+            {
+                oneLine = true;
+                --delta;
+            }
+        }
+        else if (is("if"))
+        {
+            if (!oneLine && !elsed) delta += ended ? -1 : 1;
+        }
+        else if (is("endif"))
+        {
+            if (!oneLine) --delta;
+        }
+        else if (is("function") || is("type") || is("select") || is("while")) delta += ended ? -1 : 1;
+        else if (is("for") || is("repeat")) ++delta;
+        else if (is("endfunction") || is("endtype") || is("endselect") || is("endwhile") || is("next") || is("wend") || is("until") || is("forever")) --delta;
     }
     return delta;
 }
@@ -2010,6 +2254,7 @@ DefinedHighlighter::DefinedHighlighter(const SyntaxLanguage& language)
     for (const auto& w: language.types) types_.insert(syntaxWord(w, language.caseSensitive));
     for (const auto& w: language.constants)
         constants_.insert(syntaxWord(w, language.caseSensitive));
+    indexWords();
 }
 
 SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const String& text,
@@ -2020,13 +2265,29 @@ SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const 
                                    (prevState == 3 && !language_.verbatimPrefix.empty())
                            ? prevState
                            : 0;
-    int i = 0, n = static_cast<int>(text.size());
+    lex(text, 0, static_cast<int>(text.size()), result);
+    return result;
+}
+
+int DefinedHighlighter::lexFrom(const String& text, int from, int to, HighlightResult& out) const
+{
+    // (a mark longer than the letters highlightEdited() leaves before an edit could be cut by it)
+    const size_t longest = 8;
+    for (const String* mark: { &language_.lineComment, &language_.blockCommentStart, &language_.blockCommentEnd, &language_.verbatimPrefix })
+        if (mark->size() > longest) return -1;
+    return lex(text, from, to, out);
+}
+
+int DefinedHighlighter::lex(const String& text, int from, int to, HighlightResult& result) const
+{
+    int i = from;
+    const int n = static_cast<int>(text.size());
     auto matches = [&](const String& token)
     {
         return !token.empty() && token.size() <= text.size() - static_cast<size_t>(i) &&
                text.compare(static_cast<size_t>(i), token.size(), token.c_str()) == 0;
     };
-    while (i < n)
+    while (i < to)
     {
         const int start = i;
         TokenType type = TokenType::Default;
@@ -2104,12 +2365,8 @@ SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const 
             ++i;
             while (i < n && isIdChar(text[i])) ++i;
             const String word = syntaxWord(text.substr(start, i - start), language_.caseSensitive);
-            if (isKeyword(word)) type = TokenType::Keyword;
-            else if (isType(word))
-                type = TokenType::Type;
-            else if (isConstant(word))
-                type = TokenType::Constant;
-            else
+            type = wordType(word.c_str(), word.size());
+            if (type == TokenType::Default)
             {
                 int next = i;
                 while (next < n && asciiIsSpace(text[next])) ++next;
@@ -2131,19 +2388,27 @@ SyntaxHighlighter::HighlightResult DefinedHighlighter::highlightLine(int, const 
         }
         result.spans.push_back({ start, i, type });
     }
-    return result;
+    return i;
 }
 
 int DefinedHighlighter::foldDelta(int line, const String& text) const
 {
     int delta = 0;
-    for (const auto& span: highlightLine(line, text, 0).spans)
+    foldDeltaOf(text, highlightLine(line, text, 0).spans, delta);
+    return delta;
+}
+
+bool DefinedHighlighter::foldDeltaOf(const String& text, const ct::Vector<Span>& spans, int& delta) const
+{
+    delta = 0;
+    for (const Span& span: spans)
         if (span.type == TokenType::Bracket)
         {
-            if (text[span.startCol] == '{' || text[span.startCol] == '[') ++delta;
-            if (text[span.startCol] == '}' || text[span.startCol] == ']') --delta;
+            const char c = text[span.startCol];
+            if (c == '{' || c == '[') ++delta;
+            if (c == '}' || c == ']') --delta;
         }
-    return delta;
+    return true;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

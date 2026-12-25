@@ -918,6 +918,10 @@ void propsVideoCanvas(Widget* w)
     VideoCanvas* o = static_cast<VideoCanvas*>(w);
     o->setBackground(Color(10, 20, 30, 255));
     o->setBox(true, 0.5f, 0.5f, 0.5f, 0.5f);
+    o->setOrientation(1, true, false);
+    (void) o->quarterTurns();
+    (void) o->flipX();
+    (void) o->flipY();
     (void) o->boxShown();
     (void) o->fit();
     (void) o->frameHeight();

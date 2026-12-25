@@ -233,8 +233,10 @@ public:
     /// @brief Set vertical (reads upwards) or horizontal (reads left to right).
     void setOrientation(LayoutDir dir)
     {
+        if (orientation_ == dir) return;
         orientation_ = dir;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the orientation.
     LayoutDir orientation() const
@@ -394,8 +396,10 @@ public:
     /// @brief Set vertical or horizontal orientation.
     void setOrientation(bool vertical)
     {
+        if (vertical_ == vertical) return;
         vertical_ = vertical;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Set the fill color.
     void setFillColor(const Color& c)
@@ -599,8 +603,10 @@ public:
     /// @brief Set vertical or horizontal orientation.
     void setOrientation(Orientation o)
     {
+        if (orient_ == o) return;
         orient_ = o;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the current orientation.
     Orientation orientation() const
@@ -610,8 +616,10 @@ public:
     /// @brief Set whether to show the dB scale.
     void setShowScale(bool s)
     {
+        if (showScale_ == s) return;
         showScale_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Enable or disable peak hold indicators.
     void setPeakHold(bool p)
@@ -627,8 +635,10 @@ public:
     /// @brief Set the spacing between channel bars.
     void setBarSpacing(int s)
     {
+        if (barSpacing_ == s) return;
         barSpacing_ = s;
         markDirty();
+        invalidateLayout();
     }
 
     Vec2f sizeHint() const override;
@@ -864,13 +874,19 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
 
-private:
+protected:
     struct EnvPair
     {
         float mn, mx;
     };
     void buildEnvelope(ct::Vector<EnvPair>& env, int ch, float vs, float ve, int pw) const;
+
+private:
+    EnvPair peakBetween(int ch, int s0, int s1) const;
     ct::Vector<EnvPair> env_;
+    // The peaks of each block of samples, and of each block of those blocks: channel by channel, one after another
+    static constexpr int kPeakBlock = 64;
+    ct::Vector<EnvPair> peaks_[3];
 
     ct::Vector<float> samples_;
     int sampleCount_ = 0, channels_ = 1;
@@ -905,7 +921,7 @@ struct PianoNote
 /// are one (from the first start to the last end, at the loudest velocity), the cells of a row that touch are one run, and a run
 /// is drawn as a note; and the velocity lane draws a bar for each pixel column (the tallest) when it has more than two notes for
 /// each column. So a frame is bounded by the pixels on screen, whatever the number of notes. A note being dragged is always
-/// drawn as a note, on top.
+/// drawn as a note, on top. A run that holds a selected note is drawn as a selected one.
 class PianoRoll : public Widget
 {
 public:
@@ -938,7 +954,10 @@ public:
     ///        (the pointer's path between two mouse events is followed, so a fast drag skips none). While the
     ///        button is down the velocities in notes() are already the new ones and the roll shows them, and
     ///        nothing is emitted; when the button goes up onNoteVelocityChanged says each note that ended with
-    ///        another velocity, once. Default false: the roll is drawn and answers exactly as without it.
+    ///        another velocity, once. With multiSelect the bars of the selected notes are in the colour of the
+    ///        selected notes, and with several selected a press on the bar of one of them moves the velocities of
+    ///        all of them by the same amount (that bar going to the pointer's height), each kept within 0 to 1,
+    ///        and no other note is touched. Default false: the roll is drawn and answers exactly as without it.
     void setShowVelocityLane(bool on)
     {
         showLane_ = on;
@@ -959,6 +978,38 @@ public:
     {
         return laneH_;
     }
+    /// @brief Select several notes and edit them together, as in the piano roll of a DAW. Default false: the roll is
+    ///        drawn and answers as without it, and takes no keys. Switching it off forgets the selection.
+    ///        With it on: a press on a note that is not selected selects it alone, on a selected one keeps the set so
+    ///        that all of them are dragged (a click that moves nothing leaves only that one); Ctrl toggles a note, Shift
+    ///        adds it; Ctrl or Shift and a left drag from an empty place draws a box that adds the notes it touches (and
+    ///        such a click without a drag does nothing). A plain press on an empty place puts a note, as before, and it
+    ///        becomes the selection. Dragging a selected note moves (or, by its right end, resizes) all of them by the
+    ///        same amounts. The roll takes the focus and these keys: Delete or Backspace removes the selection, Ctrl+A
+    ///        selects all, Ctrl+D repeats the selection right after itself, the arrows move it by a quarter of a beat or
+    ///        a semitone (Shift+Up or Down: an octave), Escape puts a drag back, or else clears the selection.
+    void setMultiSelect(bool on);
+    bool multiSelect() const
+    {
+        return multi_;
+    }
+    /// @brief The indices of the selected notes, ascending (out is emptied first).
+    void selectedNotes(ct::Vector<int>& out) const;
+    /// @brief Select these notes and no others (bad indices are ignored; no signal; nothing without multiSelect).
+    void setSelectedNotes(const ct::Vector<int>& indices);
+    bool isNoteSelected(int idx) const
+    {
+        return idx >= 0 && static_cast<size_t>(idx) < sel_.size() && sel_[static_cast<size_t>(idx)] != 0;
+    }
+    int selectedNoteCount() const
+    {
+        return selCount_;
+    }
+    /// @brief Select every note (no signal; nothing without multiSelect).
+    void selectAllNotes();
+    /// @brief Select nothing (no signal).
+    void clearNoteSelection();
+
     /// @brief Remove a note by index.
     void removeNote(int idx);
     /// @brief Remove all notes.
@@ -1061,6 +1112,9 @@ public:
     Signal<int, const PianoNote&> onNoteDeleted;
     /// @brief Emitted when the user scrubs the playhead.
     Signal<float> onScrub;
+    /// @brief The mouse or the keys changed which notes are selected (multiSelect): once for a gesture, when it ends.
+    ///        Not emitted by setSelectedNotes, selectAllNotes, clearNoteSelection, removeNote or clearNotes.
+    Signal<> noteSelectionChanged;
 
     Vec2f sizeHint() const override
     {
@@ -1073,6 +1127,7 @@ public:
     void onMouseRelease(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onKeyPress(KeyEvent& e) override;
 
 private:
     Rect gridArea() const;
@@ -1088,11 +1143,23 @@ private:
     Rect noteRect(const PianoNote& n, const Rect& ga) const;
     bool isBlackKey(int pitch) const;
     void updateEdgeCursor(float x, float y);
+    int noteUnder(const Rect& ga, float x, float y, int below) const;
     float laneHeight(const Rect& ga) const; // 0 when the lane is off or the roll too short for it
     void paintVelocityLane(PaintContext& ctx, const Rect& ga, float laneH) const;
     void paintLaneKeys(PaintContext& ctx, const Rect& ka, float laneH) const;
+    void startLaneGroup(const Rect& ga, float x);
     void sweepLane(float x0, float y0, float x1, float y1);
     bool endLaneGesture(); // true when a handler of what it emitted deleted the roll
+    void markSelected(size_t idx, bool on);
+    bool selectionDiffers() const; // from what it was when the gesture began
+    void startGroupDrag();
+    void dragGroup(MouseEvent& e);
+    void endSelectGesture(MouseEvent& e);
+    void cancelGesture();
+    void deleteSelected();
+    void duplicateSelected();
+    void nudgeSelected(float beats, int pitches);
+    void paintSelectionBox(PaintContext& ctx, const Rect& ga) const;
     void paintKeys(PaintContext& ctx, const Rect& ka) const;
     void paintGrid(PaintContext& ctx, const Rect& ga) const;
     void paintNotes(PaintContext& ctx, const Rect& ga) const;
@@ -1100,7 +1167,47 @@ private:
     void paintDenseNotes(PaintContext& ctx, const Rect& ga) const; // paintNotes for a roll with more notes than it has cells for
     void paintPlayhead(PaintContext& ctx, const Rect& ga) const;
 
+    // What each run of kChunk notes spans: a pass over the notes steps over the runs that are out of its way.
+    struct NoteChunk
+    {
+        float start, end; // the first start, the last end
+        int low, high;
+        bool known = false;
+    };
+    static constexpr size_t kChunk = 256;
+    // What the notes in view cover, kept while neither they nor the view change (a playhead that moves asks for a frame each time).
+    struct NoteRun
+    {
+        float x0, x1;
+        int row;
+        unsigned char vel;
+        bool selected;
+    };
+    struct LaneCol
+    {
+        float x = 0.0f;
+        float vel = -1.0f; // less than 0: no bar starts here
+        bool touched = false;
+    };
+    struct NotePicture
+    {
+        float key[15] = {};
+        unsigned version = 0; // 0: none
+        unsigned selection = 0; // the runs hold what was selected; notes drawn one by one ask when they are drawn
+        bool oneByOne = false;
+        ct::Vector<int> notes; // when they are so few
+        ct::Vector<NoteRun> runs;
+        ct::Vector<LaneCol> lane;
+        bool match(const float (&now)[15], unsigned notesVersion, unsigned selectionVersion = 0);
+    };
+    void notesChanged(size_t from, size_t to); // the notes [from, to) are not what they were
+    // Whether none of the notes of a chunk reaches x0..x1 in a pitch low..high.
+    bool skipChunk(size_t chunk, const Rect& ga, float x0, float x1, int low, int high) const;
+
     ct::Vector<PianoNote> notes_;
+    mutable ct::Vector<NoteChunk> chunks_;
+    mutable NotePicture picture_, lanePicture_;
+    unsigned notesVersion_ = 1;
     int pitchLo_ = 48, pitchHi_ = 72;
     int bpb_ = 4;
     float viewStart_ = 0.f, viewEnd_ = 8.f;
@@ -1123,9 +1230,30 @@ private:
     bool resizing_ = false;      // draggingNote_ is having its right end dragged (a note just put is too)
     bool showLane_ = false;
     bool laneDrag_ = false;      // the button went down in the velocity lane and has not gone up
+    bool laneGroup_ = false; // the gesture moves the selected velocities together
+    float laneBase_ = 0.0f;  // the velocity the bar that was taken had
     float laneH_ = 60.f;
     float laneLastX_ = 0.f, laneLastY_ = 0.f; // where the pointer was at the last mouse event of the gesture
     ct::Vector<float> laneOrig_; // by note index: the velocity it had before the gesture touched it, -1 for the untouched
+
+    struct NoteDrag
+    {
+        int index;
+        PianoNote was;
+    };
+    bool multi_ = false;
+    ct::Vector<unsigned char> sel_; // by note index; it may be shorter than notes_, the rest is not selected
+    ct::Vector<unsigned char> selBefore_; // as it was when the gesture began
+    int selCount_ = 0;
+    unsigned selVersion_ = 1;
+    ct::Vector<NoteDrag> drag_; // the notes a gesture moves, by ascending index, as they were
+    float dragMinStart_ = 0.f, dragMaxStart_ = 0.f;
+    int dragMinPitch_ = 0, dragMaxPitch_ = 0;
+    bool selGesture_ = false; // the left button is down on the notes, with multiSelect
+    bool reduce_ = false;     // a release without a move leaves only the pressed note selected
+    bool boxPress_ = false;   // Ctrl or Shift went down on an empty place
+    bool boxing_ = false;     // and the pointer has gone far enough for a box
+    float pressX_ = 0.f, pressY_ = 0.f, boxX_ = 0.f, boxY_ = 0.f;
 };
 
 } // namespace retained

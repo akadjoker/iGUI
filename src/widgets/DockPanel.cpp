@@ -1,4 +1,5 @@
 #include "DockPanel.hpp"
+#include "MenuWidgets.hpp"
 #include "WidgetApp.hpp"
 
 #include <cstdlib>
@@ -176,6 +177,21 @@ bool DockPanel::renamePanel(const String& name, const String& newName)
     tab->name = newName;
     markDirty();
     return true;
+}
+
+bool DockPanel::setPanelIcon(const String& name, IconId icon)
+{
+    DockNode::Tab* tab = findAnyTab(name);
+    if (!tab) return false;
+    tab->icon = icon;
+    markDirty();
+    return true;
+}
+
+IconId DockPanel::panelIcon(const String& name) const
+{
+    const DockNode::Tab* tab = const_cast<DockPanel*>(this)->findAnyTab(name);
+    return tab ? tab->icon : IconId::None;
 }
 
 void DockPanel::addPanel(const String& name, Widget* content)
@@ -462,6 +478,7 @@ void DockPanel::showPanel(const String& name)
 
     for (auto& t: leaf->tabs) t.content->setVisible(false);
     leaf->currentTab = idx;
+    leaf->shownTab = nullptr; // (the bar brings it into view, also when it was the current one already)
     leaf->tabs[idx].content->setVisible(true);
     markDirty();
     // A tab hidden until now was never laid out: without this it stays 0x0.
@@ -1008,6 +1025,51 @@ void DockPanel::paintNode(DockNode* node, PaintContext& ctx)
 }
 
 static constexpr float kTabCloseW = 16.f; // room for the close cross in a tab
+static constexpr float kTabIcon = 16.f;
+static constexpr float kTabGap = 2.f;
+static constexpr float kTabStart = 4.f;   // before the first tab
+static constexpr float kTabListW = 22.f;  // the button with the list of the tabs
+static constexpr float kTabPad = 10.f;
+
+// The width of each tab, whether they fit, and how far the bar is scrolled.
+void DockPanel::measureTabs(DockNode* leaf, float barWidth, PaintContext& ctx)
+{
+    setupFont(ctx, { 200, 200, 200, 255 }, 12.f);
+    const int count = static_cast<int>(leaf->tabs.size());
+    float total = kTabStart;
+    for (auto& tab: leaf->tabs)
+    {
+        tab.compact = false;
+        tab.cachedWidth = ctx.font.GetTextWidth(tab.name.c_str()) + kTabPad * 2 + kTabCloseW + (tab.icon != IconId::None ? kTabIcon + 4.f : 0.f);
+        total += tab.cachedWidth + kTabGap;
+    }
+    total -= kTabGap;
+    if (total > barWidth)
+        for (int i = 0; i < count; ++i)
+        {
+            auto& tab = leaf->tabs[i];
+            if (tab.icon == IconId::None || i == leaf->currentTab) continue;
+            const float width = kTabIcon + 12.f;
+            total += width - tab.cachedWidth;
+            tab.cachedWidth = width;
+            tab.compact = true;
+        }
+
+    leaf->tabOverflow = total > barWidth;
+    const float room = Math::max2(0.f, leaf->tabOverflow && barWidth > kTabListW * 2.f ? barWidth - kTabListW : barWidth);
+    const Widget* current = leaf->currentTab >= 0 && leaf->currentTab < count ? leaf->tabs[leaf->currentTab].content : nullptr;
+    if (leaf->tabOverflow && current && (current != leaf->shownTab || room != leaf->tabRoom))
+    {
+        float left = kTabStart;
+        for (int i = 0; i < leaf->currentTab; ++i) left += leaf->tabs[i].cachedWidth + kTabGap;
+        const float right = left + leaf->tabs[leaf->currentTab].cachedWidth;
+        if (right - leaf->tabScroll > room) leaf->tabScroll = right - room;
+        if (left - kTabStart < leaf->tabScroll) leaf->tabScroll = left - kTabStart;
+    }
+    leaf->shownTab = current;
+    leaf->tabRoom = room;
+    leaf->tabScroll = leaf->tabOverflow ? floorf(Math::clamp(leaf->tabScroll, 0.f, Math::max2(0.f, total - room) + 0.99f)) : 0.f; // (whole pixels)
+}
 
 void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
 {
@@ -1016,16 +1078,20 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
     ctx.fill.SetColor(dc.barBg);
     ctx.fillRect(barR.x, barR.y, barR.w, barR.h);
 
-    const float padX = 10.f;
-    float tx = barR.x + 4.f;
+    measureTabs(leaf, barR.w, ctx);
+    const Rect tabsR = { barR.x, barR.y, leaf->tabRoom, barR.h };
+    float tx = tabsLeft(leaf, barR.x - leaf->rect.x);
+    if (leaf->tabOverflow) ctx.pushClip(tabsR);
 
     for (int i = 0; i < (int) leaf->tabs.size(); ++i)
     {
         auto& tab = leaf->tabs[i];
-
-        setupFont(ctx, { 200, 200, 200, 255 }, 12.f);
-        float tw = ctx.font.GetTextWidth(tab.name.c_str()) + padX * 2 + kTabCloseW;
-        tab.cachedWidth = tw;
+        const float tw = tab.cachedWidth;
+        if (leaf->tabOverflow && (tx >= tabsR.x + tabsR.w || tx + tw <= tabsR.x))
+        {
+            tx += tw + kTabGap;
+            continue;
+        }
 
         bool active = (i == leaf->currentTab);
         bool dragging = drag_.active && drag_.srcNode == leaf && drag_.srcIdx == i;
@@ -1046,8 +1112,20 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
             // Label
             Color tc = active ? dc.tabTextActive : dc.tabText;
             float asc = setupFont(ctx, tc, 12.f);
-            ctx.pushClip(barR);
-            ctx.font.Print(tab.name.c_str(), tx + padX, barR.y + (barR.h - 12.f) * 0.5f + asc);
+            float nameX = tx + kTabPad;
+            if (tab.icon != IconId::None)
+            {
+                ctx.drawIcon(tab.icon, tab.compact ? floorf(tx + (tw - kTabIcon) * 0.5f) : tx + kTabPad - 2.f,
+                        floorf(barR.y + (barR.h - kTabIcon) * 0.5f), kTabIcon, tc);
+                nameX += kTabIcon + 2.f;
+            }
+            if (tab.compact)
+            {
+                tx += tw + kTabGap;
+                continue;
+            }
+            ctx.pushClip(leaf->tabOverflow ? tabsR : barR);
+            ctx.font.Print(tab.name.c_str(), nameX, barR.y + (barR.h - 12.f) * 0.5f + asc);
             ctx.popClip();
 
             // close button: a cross at the right of the tab, brighter under the mouse
@@ -1064,7 +1142,21 @@ void DockPanel::paintTabBar(DockNode* leaf, const Rect& barR, PaintContext& ctx)
             ctx.drawLine(cx - r, cy - r, cx + r, cy + r);
             ctx.drawLine(cx - r, cy + r, cx + r, cy - r);
         }
-        tx += tw + 2.f;
+        tx += tw + kTabGap;
+    }
+    if (leaf->tabOverflow)
+    {
+        ctx.popClip();
+        if (leaf->tabRoom < barR.w)
+        {
+            const Rect button = { barR.x + leaf->tabRoom, barR.y, barR.w - leaf->tabRoom, barR.h };
+            const bool hot = hoverList_ == leaf;
+            ctx.fill.SetColor(hot ? dc.closeHotBg : dc.barBg);
+            ctx.fillRect(button.x, button.y, button.w, button.h);
+            const float cx = floorf(button.x + button.w * 0.5f), cy = floorf(button.y + button.h * 0.5f);
+            ctx.fill.SetColor(hot ? dc.closeIconHot : dc.closeIconActive);
+            ctx.fillTriangle(cx - 4.f, cy - 2.f, cx + 4.f, cy - 2.f, cx, cy + 3.f);
+        }
     }
 
     // Bottom border
@@ -1162,13 +1254,66 @@ DockNode* DockPanel::hitLeafImpl(DockNode* n, float ox, float oy, float sx, floa
     return r ? r : hitLeafImpl(n->second, ox, oy, sx, sy);
 }
 
+// Where the first tab starts on the screen, or would if the bar were not scrolled past it.
+float DockPanel::tabsLeft(const DockNode* leaf, float ox) const
+{
+    return ox + leaf->rect.x + kTabStart - leaf->tabScroll;
+}
+
+bool DockPanel::hitTabList(const DockNode* leaf, float ox, float oy, float sx, float sy) const
+{
+    if (!leaf || !leaf->tabOverflow || !(leaf->tabRoom < leaf->rect.w)) return false;
+    return Rect(ox + leaf->rect.x + leaf->tabRoom, oy + leaf->rect.y, leaf->rect.w - leaf->tabRoom, tabBarH_).contains(sx, sy);
+}
+
+// Every panel of the leaf, by name.
+void DockPanel::openTabList(DockNode* leaf)
+{
+    Menu* menu = new Menu();
+    for (int i = 0; i < static_cast<int>(leaf->tabs.size()); ++i)
+    {
+        const String name = leaf->tabs[i].name;
+        MenuAction* action = menu->addCheckable(name, i == leaf->currentTab);
+        action->setAutoToggle(false);
+        action->setIcon(leaf->tabs[i].icon);
+        action->triggered.connect([this, name]() { showPanel(name); });
+    }
+    const Rect bar = toScreen(leaf->rect);
+    menu->execOwned(bar.x + bar.w - kTabListW, bar.y + tabBarH_, this);
+}
+
+void DockPanel::showTabTip(const String& tip)
+{
+    if (tip.empty())
+    {
+        if (ownTip_) setTooltip(tip);
+        ownTip_ = false;
+        return;
+    }
+    if (!ownTip_ && hasTooltip()) return; // (the application's own)
+    ownTip_ = true;
+    if (tip != tooltip()) setTooltip(tip);
+}
+
+void DockPanel::onMouseScroll(MouseEvent& e)
+{
+    const Rect abs = absoluteRect();
+    DockNode* leaf = hitLeaf(e.x, e.y);
+    if (!leaf || !leaf->tabOverflow || e.y >= abs.y + leaf->rect.y + tabBarH_) return;
+    const float by = e.scrollY != 0.f ? e.scrollY : e.scrollX;
+    if (by == 0.f) return;
+    e.consumed = true;
+    leaf->tabScroll = Math::max2(0.f, leaf->tabScroll - by * 60.f); // (paint keeps it inside)
+    markDirty();
+}
+
 int DockPanel::hitTab(DockNode* leaf, float ox, float oy, float sx, float sy) const
 {
     if (!leaf) return -1;
-    Rect barR = { ox + leaf->rect.x, oy + leaf->rect.y, leaf->rect.w, tabBarH_ };
+    Rect barR = { ox + leaf->rect.x, oy + leaf->rect.y, leaf->tabOverflow ? leaf->tabRoom : leaf->rect.w, tabBarH_ };
     if (!barR.contains(sx, sy)) return -1;
 
-    float tx = barR.x + 4.f;
+    float tx = tabsLeft(leaf, ox);
     for (int i = 0; i < (int) leaf->tabs.size(); ++i)
     {
         float tw = leaf->tabs[i].cachedWidth;
@@ -1183,7 +1328,8 @@ int DockPanel::hitTabClose(DockNode* leaf, float ox, float oy, float sx, float s
 {
     const int i = hitTab(leaf, ox, oy, sx, sy);
     if (i < 0) return -1;
-    float tx = ox + leaf->rect.x + 4.f;
+    if (leaf->tabs[i].compact) return -1;
+    float tx = tabsLeft(leaf, ox);
     for (int k = 0; k < i; ++k)
     {
         float tw = leaf->tabs[k].cachedWidth;
@@ -1299,6 +1445,12 @@ void DockPanel::onMousePress(MouseEvent& e)
     // Tab bar click
     DockNode* leaf = hitLeaf(e.x, e.y);
     if (!leaf) return;
+    if (hitTabList(leaf, ox, oy, e.x, e.y))
+    {
+        e.consumed = true;
+        openTabList(leaf);
+        return;
+    }
     int tabIdx = hitTab(leaf, ox, oy, e.x, e.y);
     if (tabIdx >= 0 && hitTabClose(leaf, ox, oy, e.x, e.y) == tabIdx)
     {
@@ -1399,6 +1551,14 @@ void DockPanel::onMouseMove(MouseEvent& e)
             hoverCloseIdx_ = i;
             markDirty();
         }
+        DockNode* list = hitTabList(leaf, abs.x, abs.y, e.x, e.y) ? leaf : nullptr;
+        if (list != hoverList_)
+        {
+            hoverList_ = list;
+            markDirty();
+        }
+        const int over = leaf ? hitTab(leaf, abs.x, abs.y, e.x, e.y) : -1;
+        showTabTip(over >= 0 && leaf->tabs[over].compact ? leaf->tabs[over].name : String());
     }
 
     if (drag_.active)
@@ -1420,6 +1580,7 @@ void DockPanel::onMouseMove(MouseEvent& e)
             {
                 dropValid_ = false;
                 dropNode_ = nullptr;
+                reorderTab(hitTab(target, abs.x, abs.y, e.x, e.y), e.x);
             }
             else
             {
@@ -1431,6 +1592,26 @@ void DockPanel::onMouseMove(MouseEvent& e)
     }
 }
 
+// The tab being dragged takes the place of tab `to` of its own bar, once the pointer is past the middle of it.
+void DockPanel::reorderTab(int to, float x)
+{
+    DockNode* leaf = drag_.srcNode;
+    const int from = drag_.srcIdx;
+    if (to < 0 || to == from || from < 0 || from >= static_cast<int>(leaf->tabs.size())) return;
+    float middle = tabsLeft(leaf, absoluteRect().x) + leaf->tabs[to].cachedWidth * 0.5f;
+    for (int i = 0; i < to; ++i) middle += leaf->tabs[i].cachedWidth + kTabGap;
+    if (to > from ? x < middle : x > middle) return;
+    const Widget* current = leaf->currentTab >= 0 && leaf->currentTab < static_cast<int>(leaf->tabs.size()) ? leaf->tabs[leaf->currentTab].content : nullptr;
+    const DockNode::Tab moved = leaf->tabs[from];
+    for (int i = from; i < to; ++i) leaf->tabs[i] = leaf->tabs[i + 1];
+    for (int i = from; i > to; --i) leaf->tabs[i] = leaf->tabs[i - 1];
+    leaf->tabs[to] = moved;
+    drag_.srcIdx = to;
+    for (int i = 0; i < static_cast<int>(leaf->tabs.size()); ++i)
+        if (leaf->tabs[i].content == current) leaf->currentTab = i;
+    markDirty();
+}
+
 void DockPanel::onMouseLeave()
 {
     hoveredSplit_ = nullptr;
@@ -1438,6 +1619,8 @@ void DockPanel::onMouseLeave()
     cursor_ = CursorType::Arrow;
     hoverCloseNode_ = nullptr;
     hoverCloseIdx_ = -1;
+    hoverList_ = nullptr;
+    showTabTip(String());
     dropValid_ = false;
     dropNode_ = nullptr;
     markDirty();

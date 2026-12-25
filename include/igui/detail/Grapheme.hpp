@@ -134,8 +134,11 @@ inline size_t graphemeNext(const char* text, size_t size, size_t byte)
 inline size_t graphemePrevious(const char* text, size_t size, size_t byte)
 {
     if (byte > size) byte = size;
-    size_t start = 0;
-    size_t at = 0;
+    // Between two ASCII letters there is always a boundary: the steps start at the nearest one, not at the start of the text.
+    auto letter = [text](size_t i) { return text[i] >= 0x20 && text[i] < 0x7F; };
+    size_t at = byte > 0 ? byte - 1 : 0;
+    while (at > 0 && !(letter(at) && letter(at - 1))) --at;
+    size_t start = at;
     while (at < byte)
     {
         start = at;

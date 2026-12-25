@@ -535,6 +535,9 @@ public:
     }
     /// FontAtlas::dynamicGeneration() of the atlas this font belongs to (0 for a font made by hand).
     uint32_t atlasGeneration() const;
+    /// Moves when an atlas is built, gets another fallback face or goes away: with the generation of the atlas it tells whether a width
+    /// measured before still holds.
+    static uint32_t epoch();
 
 private:
     friend class FontAtlas;
@@ -656,7 +659,11 @@ public:
     /// number is stale.
     uint32_t dynamicGeneration() const;
     bool dynamicDirty() const;
-    void clearDynamicDirty();
+    /// @brief The part of the dynamic page written since the last upload. False when nothing was, or when only the whole page will do
+    /// (it started again, grew, turned into colour or was scaled anew).
+    bool dynamicDirtyRect(int& x, int& y, int& width, int& height) const;
+    /// @brief Lowers the dirty flag. With @p uploaded false the upload failed: the rectangle is kept and goes with the next one.
+    void clearDynamicDirty(bool uploaded = true);
     // Device pixels per unit of the sizes asked for (a window on a 2x screen with the UI in
     // CSS-sized units: 2). The dynamic glyphs are rasterised at that scale and measured in units;
     // changing it bakes them again. Default 1.
@@ -835,6 +842,9 @@ public:
     void addTriangle(Vec2 a, Vec2 b, Vec2 c, const Color& color, float thickness = 1.0f);
     void addImage(TextureHandle texture, const Rect& rect, const Rect& uv,
             const Color& color = Color(255, 255, 255, 255));
+    /// The same with a texture coordinate for each corner (top-left, top-right, bottom-right, bottom-left): a picture turned or mirrored.
+    void addImage(TextureHandle texture, const Rect& rect, const Vec2 (&uvs)[4],
+            const Color& color = Color(255, 255, 255, 255));
     void addText(const Font& font, Vec2 pos, const Color& color, const char* text,
             float scale = 1.0f);
 
@@ -889,6 +899,8 @@ public:
     }
 
     Vec2 calcTextSize(const Font& font, const char* text, float scale = 1.0f);
+    // A place in a long line that is no more than `x` from its start, near it: the byte and its x. False: a short text, or several lines.
+    bool textStart(const Font& font, const char* text, float scale, float x, size_t& byte, float& at) const;
 
     void addTextAligned(const Font& font, const Rect& bounds, const Color& color, const char* text,
             AlignX ax = AlignX::Left, AlignY ay = AlignY::Top);

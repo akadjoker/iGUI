@@ -44,17 +44,36 @@ inline uint32_t utf8Decode(const char* p, int& len)
     }
 }
 
-inline int utf8Length(const String& s)
+// 32 ASCII letters in a row (`p` has as many bytes to read).
+inline bool utf8AsciiRun(const char* p)
+{
+    uint64_t w[4];
+    memcpy(w, p, 32);
+    return ((w[0] | w[1] | w[2] | w[3]) & 0x8080808080808080ull) == 0;
+}
+
+inline int utf8Length(const char* text, size_t size)
 {
     int count = 0;
-    const char* p = s.c_str();
-    const char* end = p + s.size();
+    const char* p = text;
+    const char* end = p + size;
     while (p < end)
     {
+        if (end - p >= 32 && utf8AsciiRun(p))
+        {
+            p += 32;
+            count += 32;
+            continue;
+        }
         p += utf8CharLen(p);
         ++count;
     }
     return count;
+}
+
+inline int utf8Length(const String& s)
+{
+    return utf8Length(s.c_str(), s.size());
 }
 
 inline size_t utf8ByteOffset(const String& s, int cpIndex)
@@ -64,6 +83,12 @@ inline size_t utf8ByteOffset(const String& s, int cpIndex)
     int i = 0;
     while (i < cpIndex && p < end)
     {
+        if (cpIndex - i >= 32 && end - p >= 32 && utf8AsciiRun(p))
+        {
+            p += 32;
+            i += 32;
+            continue;
+        }
         p += utf8CharLen(p);
         ++i;
     }
@@ -88,14 +113,15 @@ inline int utf8GraphemeStep(const String& s, int cpIndex, bool forward)
     const size_t byte = utf8ByteOffset(s, cpIndex);
     const size_t target = forward ? utf8NextOffset(s, byte) : utf8PrevOffset(s, byte);
     int count = 0;
-    const char* p = s.c_str();
-    const char* end = p + target;
+    const char* p = s.c_str() + (forward ? byte : target);
+    const char* end = s.c_str() + (forward ? target : byte);
     while (p < end)
     {
         p += utf8CharLen(p);
         ++count;
     }
-    return count;
+    const int from = byte == s.size() ? utf8Length(s) : (cpIndex > 0 ? cpIndex : 0);
+    return forward ? from + count : from - count;
 }
 
 inline String utf8Substr(const String& s, int cpStart, int cpEnd)

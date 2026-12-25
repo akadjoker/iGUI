@@ -1,4 +1,5 @@
 #include "ComboBox.hpp"
+#include "TextInputWidgets.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
 #include <algorithm>
@@ -12,19 +13,74 @@ namespace ig
 namespace retained
 {
 
+namespace
+{
+
+// A letter as the search compares it: the capitals of ASCII and of Latin-1 (the second byte of \xC3 ..) made small.
+char folded(const String& s, size_t i)
+{
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c >= 'A' && c <= 'Z') return static_cast<char>(c + 32);
+    if (c >= 0x80 && c <= 0x9E && c != 0x97 && i > 0 && static_cast<unsigned char>(s[i - 1]) == 0xC3) return static_cast<char>(c + 32);
+    return static_cast<char>(c);
+}
+
+bool contains(const String& text, const String& word)
+{
+    for (size_t at = 0; at + word.size() <= text.size(); ++at)
+    {
+        size_t k = 0;
+        while (k < word.size() && folded(text, at + k) == word[k]) ++k;
+        if (k == word.size()) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 class ComboPopup_ : public Widget
 {
 public:
-    ComboPopup_(ComboBox* owner, const ct::Vector<String>& items, int selected, int maxVis,
-            float rowH)
+    ComboPopup_(ComboBox* owner, const ct::Vector<String>& items, int selected, float rowH, const ig::retained::Font* font)
             : owner_(owner),
               items_(items),
               selected_(selected),
+              font_(font),
               rowHeight_(rowH)
     {
-        acceptsFocus_ = true;
         scrollable_ = true;
-        (void) maxVis;
+    }
+
+    // The field over the list; the keys it has no use for come up to the popup.
+    TextInput* addSearch(const String& placeholder)
+    {
+        search_ = createChild<TextInput>();
+        search_->setPlaceholder(placeholder);
+        search_->setPlaceholderStays(true);
+        search_->setIcon(IconId::Search);
+        search_->textChanged.connect([this](const String& text) { filter(text); });
+        search_->submitted.connect([this](const String&) { choose(hovered_); });
+        return search_;
+    }
+
+    static float searchHeight()
+    {
+        return Theme::instance().inputHeight + 8.0f;
+    }
+
+    void place(const Rect& r)
+    {
+        setRect(r);
+        width_ = r.w;
+        if (search_) search_->setRect({ 4.0f, 4.0f, r.w - 8.0f, Theme::instance().inputHeight });
+        hovered_ = selected_;
+        scrollOff_ = static_cast<float>(selected_ - static_cast<int>(listHeight() / rowHeight_) / 2) * rowHeight_;
+        clampScroll();
+    }
+
+    bool popupHoldsWidgets() const override
+    {
+        return search_ != nullptr;
     }
 
     void paint(PaintContext& ctx) override
@@ -42,22 +98,27 @@ public:
         ctx.line.Rectangle(static_cast<int>(abs.x), static_cast<int>(abs.y),
                 static_cast<int>(abs.w), static_cast<int>(abs.h), false);
 
-        ctx.pushClip(abs);
-        int n = static_cast<int>(items_.size());
-        int first = std::max(0, static_cast<int>(scrollOff_ / rowHeight_));
-        int last = std::min(n, static_cast<int>((scrollOff_ + abs.h) / rowHeight_) + 1);
+        const Rect list = { abs.x, abs.y + top(), abs.w, abs.h - top() };
+        ctx.pushClip(list);
+        const int n = count();
+        const int first = Math::max2(0, static_cast<int>(scrollOff_ / rowHeight_));
+        const int last = Math::min2(n, static_cast<int>((scrollOff_ + list.h) / rowHeight_) + 1);
 
+        if (font_) ctx.pushFont(font_);
         ctx.font.SetFontSize(t.fontSize);
         ctx.font.SetBatch(&ctx.text);
         float asc = ctx.font.GetAscender();
+        const float room = abs.w - t.padding * 2 - (overflows() ? t.scrollbarWidth : 0.0f);
+        cut_.resize(items_.size());
 
         for (int i = first; i < last; ++i)
         {
-            float ry = abs.y + i * rowHeight_ - scrollOff_;
+            const int item = itemOf(i);
+            float ry = list.y + i * rowHeight_ - scrollOff_;
             Rect rowR = { abs.x, ry, abs.w, rowHeight_ };
 
             bool isHov = (i == hovered_);
-            bool isSel = (i == selected_);
+            bool isSel = (item == selected_);
             if (isHov || isSel)
             {
                 Rect rc;
@@ -73,58 +134,117 @@ public:
 
             ctx.font.SetColor(isSel ? t.selectionText : t.textColor);
             float ty = ry + (rowHeight_ + asc) * 0.5f;
-            Rect textClipR{ abs.x + t.padding, abs.y, abs.w - t.padding * 2, abs.h };
+            Rect textClipR{ abs.x + t.padding, list.y, room, list.h };
             ctx.pushClip(textClipR);
-            ctx.font.Print(items_[i].c_str(), abs.x + t.padding, ty);
+            String& cut = cut_[static_cast<size_t>(item)];
+            if (cut.empty()) cut = ctx.fitTextMiddle(items_[static_cast<size_t>(item)], width_ - t.padding * 2 - (overflows() ? t.scrollbarWidth : 0.0f));
+            ctx.font.Print(cut.c_str(), abs.x + t.padding, ty);
             ctx.popClip();
         }
+        if (n == 0)
+        {
+            ctx.font.SetColor(t.textDisabled);
+            ctx.font.Print("No matches", abs.x + t.padding, list.y + (rowHeight_ + asc) * 0.5f);
+        }
+        if (font_) ctx.popFont();
+        if (overflows())
+        {
+            const Rect bar = thumb();
+            ctx.fill.SetColor(t.scrollbarThumb.r, t.scrollbarThumb.g, t.scrollbarThumb.b, t.scrollbarThumb.a);
+            ctx.fillRect(bar.x, bar.y, bar.w, bar.h);
+        }
         ctx.popClip();
+        Widget::paint(ctx);
     }
 
     void onMousePress(MouseEvent& e) override
     {
-        Rect abs = absoluteRect();
-        float localY = e.y - abs.y + scrollOff_;
-        int idx = static_cast<int>(localY / rowHeight_);
-        // The handler of the selection may take the box out of the tree, which closes this popup and, outside a frame, deletes
-        // it: nothing of the popup is read after the call (WidgetApp::hasGone).
-        ComboBox* owner = owner_;
-        WidgetApp& app = WidgetApp::instance();
-        const uint32_t seen = app.deletions();
         e.consumed = true;
-        if (idx >= 0 && idx < static_cast<int>(items_.size())) owner->setSelectedIndex(idx);
-        if (app.hasGone(owner, seen)) return;
-        owner->closeDropdown();
+        if (e.button != 0) return;
+        const Rect abs = absoluteRect();
+        if (overflows() && e.x >= abs.x + abs.w - Theme::instance().scrollbarWidth && e.y >= abs.y + top())
+        {
+            const Rect bar = thumb();
+            grab_ = e.y >= bar.y && e.y <= bar.y + bar.h ? e.y - bar.y : bar.h * 0.5f;
+            dragging_ = true;
+            dragTo(e.y);
+            return;
+        }
+        const int row = rowAt(e.y);
+        if (row >= 0) choose(row);
     }
 
     void onMouseMove(MouseEvent& e) override
     {
-        Rect abs = absoluteRect();
-        float localY = e.y - abs.y + scrollOff_;
-        int idx = static_cast<int>(localY / rowHeight_);
-        if (idx < 0 || idx >= static_cast<int>(items_.size())) idx = -1;
-        if (idx != hovered_)
+        if (dragging_)
         {
-            hovered_ = idx;
+            dragTo(e.y);
+            return;
+        }
+        const int row = rowAt(e.y);
+        if (row != hovered_ && !(row < 0 && search_)) // (the row the keys are at stays while the pointer is on the field)
+        {
+            hovered_ = row;
             markDirty();
         }
     }
 
+    void onMouseRelease(MouseEvent& e) override
+    {
+        dragging_ = false;
+        Widget::onMouseRelease(e);
+    }
+
     void onMouseScroll(MouseEvent& e) override
     {
-        float totalH = items_.size() * rowHeight_;
-        float viewH = rect_.h;
-        if (totalH <= viewH) return;
+        if (!overflows()) return;
         scrollOff_ -= e.scrollY * rowHeight_ * 0.5f;
-        scrollOff_ = std::max(0.0f, std::min(scrollOff_, totalH - viewH));
+        clampScroll();
         e.consumed = true;
         markDirty();
     }
 
     void onMouseLeave() override
     {
-        hovered_ = -1;
+        if (!search_) hovered_ = -1;
         markDirty();
+    }
+
+    void onKeyPress(KeyEvent& e) override
+    {
+        if (e.ctrl || e.alt || e.super) return;
+        if (e.key == Key::Return || e.key == Key::KPEnter || (e.key == Key::Space && !search_))
+        {
+            e.consumed = true;
+            choose(hovered_);
+            return;
+        }
+        const int page = Math::max2(1, static_cast<int>(listHeight() / rowHeight_));
+        const int row = listKeyTarget(e.key, hovered_, count(), page);
+        if (row == hovered_) return;
+        e.consumed = true;
+        goTo(row);
+    }
+
+    // The next item that starts with the letter
+    void onTextInput(KeyEvent& e) override
+    {
+        if (search_ || e.text[0] == 0 || e.text[0] == ' ') return;
+        e.consumed = true;
+        const String typed(e.text);
+        const int n = count();
+        for (int step = 1; step <= n; ++step)
+        {
+            const int row = (Math::max2(hovered_, -1) + step) % n;
+            const String& item = items_[static_cast<size_t>(row)];
+            size_t k = 0;
+            while (k < typed.size() && k < item.size() && folded(item, k) == folded(typed, k)) ++k;
+            if (k == typed.size())
+            {
+                goTo(row);
+                return;
+            }
+        }
     }
 
     bool popupContains(float x, float y) const override
@@ -136,10 +256,115 @@ public:
 private:
     ComboBox* owner_;
     ct::Vector<String> items_;
+    ct::Vector<String> cut_; // the items as drawn: cut in the middle when they do not fit (empty: not drawn yet)
+    ct::Vector<int> found_;  // the items shown while something is searched for
+    TextInput* search_ = nullptr;
     int selected_ = -1;
-    int hovered_ = -1;
+    int hovered_ = -1; // the row under the pointer, or where the keys went
+    const ig::retained::Font* font_ = nullptr;
     float rowHeight_ = 24.0f;
+    float width_ = 0.0f; // (rect_ is smaller while the popup opens)
     float scrollOff_ = 0.0f;
+    float grab_ = 0.0f;
+    bool dragging_ = false;
+    bool filtered_ = false;
+
+    float top() const { return search_ ? searchHeight() : 0.0f; }
+    float listHeight() const { return rect_.h - top(); }
+    int count() const { return static_cast<int>(filtered_ ? found_.size() : items_.size()); }
+    int itemOf(int row) const { return filtered_ ? found_[static_cast<size_t>(row)] : row; }
+    float contentHeight() const { return static_cast<float>(count()) * rowHeight_; }
+    bool overflows() const { return contentHeight() > rect_.h - top() + 0.5f; }
+    void clampScroll() { scrollOff_ = Math::max2(0.0f, Math::min2(scrollOff_, contentHeight() - listHeight())); }
+
+    int rowAt(float y) const
+    {
+        const float local = y - absoluteRect().y - top();
+        if (!(local >= 0.0f && local <= listHeight())) return -1;
+        const int row = static_cast<int>((local + scrollOff_) / rowHeight_);
+        return row < count() ? row : -1;
+    }
+
+    Rect thumb() const
+    {
+        const auto& t = Theme::instance();
+        const Rect abs = absoluteRect();
+        const float room = listHeight() - 2.0f;
+        const float h = Math::min2(room, Math::max2(t.scrollbarMinThumb, room * listHeight() / contentHeight()));
+        const float at = scrollOff_ / (contentHeight() - listHeight());
+        return { abs.x + abs.w - t.scrollbarWidth, abs.y + top() + 1.0f + (room - h) * at, t.scrollbarWidth - 1.0f, h };
+    }
+
+    void dragTo(float y)
+    {
+        const Rect bar = thumb();
+        const float room = listHeight() - 2.0f - bar.h;
+        if (room > 0.0f) scrollOff_ = (y - grab_ - absoluteRect().y - top() - 1.0f) / room * (contentHeight() - listHeight());
+        clampScroll();
+        markDirty();
+    }
+
+    void goTo(int row)
+    {
+        hovered_ = row;
+        const float y = static_cast<float>(row) * rowHeight_;
+        if (y < scrollOff_) scrollOff_ = y;
+        if (y + rowHeight_ > scrollOff_ + listHeight()) scrollOff_ = y + rowHeight_ - listHeight();
+        clampScroll();
+        markDirty();
+    }
+
+    void filter(const String& text)
+    {
+        ct::Vector<String> words;
+        for (size_t i = 0; i < text.size();)
+        {
+            while (i < text.size() && text[i] == ' ') ++i;
+            String word;
+            for (; i < text.size() && text[i] != ' '; ++i) word += folded(text, i);
+            if (!word.empty()) words.push_back(word);
+        }
+        found_.clear();
+        filtered_ = !words.empty();
+        int row = 0;
+        for (int i = 0; filtered_ && i < static_cast<int>(items_.size()); ++i)
+        {
+            bool all = true;
+            for (size_t w = 0; all && w < words.size(); ++w) all = contains(items_[static_cast<size_t>(i)], words[w]);
+            if (all) found_.push_back(i);
+        }
+        if (!filtered_) row = selected_;
+        scrollOff_ = 0.0f;
+        if (row >= 0 && row < count()) goTo(row);
+        else
+            hovered_ = -1;
+        markDirty();
+    }
+
+    // The handler of the selection may take the box out of the tree, which closes this popup and, outside a frame, deletes
+    // it: nothing of the popup is read after the call (WidgetApp::hasGone).
+    void choose(int row)
+    {
+        ComboBox* owner = owner_;
+        WidgetApp& app = WidgetApp::instance();
+        const uint32_t seen = app.deletions();
+        if (row >= 0 && row < count())
+        {
+            int item = itemOf(row);
+            // The items of the box may have changed since it opened: the one with this text, or none
+            const String& text = items_[static_cast<size_t>(item)];
+            if (owner->itemText(item) != text || item >= owner->itemCount())
+            {
+                item = owner->itemCount() - 1;
+                while (item >= 0 && owner->itemText(item) != text) --item;
+            }
+            if (item >= 0) owner->setSelectedIndex(item);
+        }
+        else if (search_)
+            return; // (nothing found: the field stays)
+        if (app.hasGone(owner, seen)) return;
+        owner->closeDropdown();
+    }
 };
 
 } // namespace retained
@@ -329,21 +554,28 @@ void ComboBox::paint(PaintContext& ctx)
     float asc = ctx.font.GetAscender();
     float ty = abs.y + (abs.h + asc) * 0.5f;
 
+    const Rect textClipR{ abs.x + t.padding, abs.y, abs.w - t.padding * 2 - 16, abs.h };
     if (selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(items_.size()))
     {
-        Rect textClipR{ abs.x + t.padding, abs.y, abs.w - t.padding * 2 - 16, abs.h };
+        const String& text = items_[selectedIndex_];
+        const uint32_t font = ctx.fontStamp().id;
+        if (cutFont_ != font || cutRoom_ != textClipR.w || cutFrom_ != text)
+        {
+            cut_ = ctx.fitTextMiddle(text, textClipR.w);
+            cutFrom_ = text;
+            cutRoom_ = textClipR.w;
+            cutFont_ = font;
+        }
         ctx.font.SetColor(t.textColor);
         ctx.pushClip(textClipR);
-        ctx.font.Print(items_[selectedIndex_].c_str(), abs.x + t.padding, ty);
+        ctx.font.Print(cut_.c_str(), abs.x + t.padding, ty);
         ctx.popClip();
     }
-    else if (!items_.empty())
+    else if (!items_.empty() || !placeholder_.empty())
     {
-        // Placeholder
-        Rect textClipR{ abs.x + t.padding, abs.y, abs.w - t.padding * 2 - 16, abs.h };
         ctx.font.SetColor(t.textDisabled);
         ctx.pushClip(textClipR);
-        ctx.font.Print("Select...", abs.x + t.padding, ty);
+        ctx.font.Print(placeholder_.empty() ? "Select..." : placeholder_.c_str(), abs.x + t.padding, ty);
         ctx.popClip();
     }
 
@@ -368,28 +600,59 @@ void ComboBox::onMousePress(MouseEvent& e)
     e.consumed = true;
 }
 
+void ComboBox::onKeyPress(KeyEvent& e)
+{
+    if (!isEnabledInTree() || e.ctrl || e.super || isOpen()) return;
+    if (e.alt ? e.key == Key::Down : e.key == Key::Return || e.key == Key::KPEnter || e.key == Key::Space)
+    {
+        if (items_.empty()) return;
+        e.consumed = true;
+        openDropdown();
+        return;
+    }
+    if (e.alt) return;
+    const int to = listKeyTarget(e.key, selectedIndex_, itemCount(), Math::max2(1, maxVisible_));
+    if (to == selectedIndex_) return;
+    e.consumed = true;
+    setSelectedIndex(to); // (last: see there)
+}
+
 void ComboBox::openDropdown()
 {
     if (isOpen() || items_.empty()) return;
 
-    Rect abs = absoluteRect();
-    float rowH = Theme::instance().inputHeight;
-    int vis = std::min(static_cast<int>(items_.size()), maxVisible_);
-    float popH = vis * rowH + 2;
+    const Rect abs = absoluteRect();
+    const auto& io = ig::retained::GetIO();
+    const auto& t = Theme::instance();
+    const float rowH = t.inputHeight;
+    const float extra = (searchable_ ? ComboPopup_::searchHeight() : 0.0f) + 2.0f;
+    const int count = static_cast<int>(items_.size());
+    int vis = Math::max2(1, Math::min2(count, maxVisible_));
+    while (vis > 1 && io.displayHeight > 0.0f && static_cast<float>(vis) * rowH + extra > io.displayHeight) --vis;
+    const float popH = static_cast<float>(vis) * rowH + extra;
 
-    auto* popup = new ComboPopup_(this, items_, selectedIndex_, maxVisible_, rowH);
+    // As wide as its widest item asks, when the window has the room
+    (void) sizeHint();
+    float popW = widestItem_ + t.padding * 2 + (vis < count ? t.scrollbarWidth : 0.0f) + 2.0f;
+    if (popW > io.displayWidth) popW = io.displayWidth;
+    if (popW < abs.w) popW = abs.w;
+
+    auto* popup = new ComboPopup_(this, items_, selectedIndex_, rowH, overrideFont_);
 
     // Open upward if there is not enough space below. Clamp horizontally too.
-    const auto& io = ig::retained::GetIO();
     float popX = abs.x;
     float popY = (abs.y + abs.h + popH > io.displayHeight && abs.y - popH >= 0.0f) ? abs.y - popH
                                                                                    : abs.y + abs.h;
     if (popY + popH > io.displayHeight) popY = io.displayHeight - popH;
     if (popY < 0.f) popY = 0.f;
-    if (popX + abs.w > io.displayWidth) popX = io.displayWidth - abs.w;
+    if (popX + popW > io.displayWidth) popX = io.displayWidth - popW;
     if (popX < 0.f) popX = 0.f;
-    popup->setRect({ popX, popY, abs.w, popH });
-    WidgetApp::instance().showPopup(popup, this);
+    WidgetApp& app = WidgetApp::instance();
+    TextInput* search = searchable_ ? popup->addSearch(searchPlaceholder_) : nullptr;
+    popup->place({ popX, popY, popW, popH });
+    app.showPopup(popup, this);
+    if (search) app.lendFocus(popup, search);
+    else app.lendFocus(popup, popup);
     markDirty();
 }
 

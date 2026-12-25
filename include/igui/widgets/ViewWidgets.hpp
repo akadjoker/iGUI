@@ -131,8 +131,10 @@ public:
     /// @brief Set the title bar height.
     void setTitleBarHeight(float h)
     {
+        if (titleBarH_ == h) return;
         titleBarH_ = h;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the title bar height.
     float titleBarHeight() const
@@ -419,6 +421,24 @@ public:
     /// @brief Pixel aspect ratio (width / height of one pixel); 1 = square.
     void setPixelAspect(float par);
 
+    /// @brief Show the frame mirrored (first, in frame coordinates), then turned clockwise by quarters. Only the view changes: the frame size,
+    /// screenToImage, imageToScreen, hoveredPixel and the box stay in the coordinates of the recorded frame. The point in the middle of the
+    /// widget stays there.
+    void setOrientation(int quarterTurns, bool flipX, bool flipY);
+    /// 0 to 3, clockwise.
+    int quarterTurns() const
+    {
+        return turns_;
+    }
+    bool flipX() const
+    {
+        return flipX_;
+    }
+    bool flipY() const
+    {
+        return flipY_;
+    }
+
     /// @brief Empty space kept around the frame at zoom 1 (screen pixels), e.g. so box handles fit.
     void setMargin(float pixels)
     {
@@ -484,7 +504,7 @@ public:
         markDirty();
     }
 
-    /// @brief Absolute screen rect the frame is drawn in.
+    /// @brief Absolute screen rect the frame is drawn in (as shown: a quarter turn swaps its width and height).
     Rect imageRect() const;
     /// @brief Screen position to frame pixel coordinates (fractional).
     Vec2f screenToImage(float x, float y) const;
@@ -492,14 +512,14 @@ public:
     Vec2f imageToScreen(float px, float py) const;
 
     /// @brief A red box with handles over the frame, to move, scale and crop what is shown (like
-    /// OBS). The corners are fractions of the frame (0 to 1, y down); it may go beyond it.
+    /// OBS). The corners are fractions of the recorded frame (0 to 1, y down); it may go beyond it.
     void setBox(bool show, float x0, float y0, float x1, float y1);
     bool boxShown() const
     {
         return boxShown_;
     }
     /// Handles: 0 inside (move), 1 left, 2 top, 3 right, 4 bottom, 5 top-left, 6 top-right,
-    /// 7 bottom-right, 8 bottom-left.
+    /// 7 bottom-right, 8 bottom-left; the sides of the recorded frame, wherever the orientation shows them.
     Signal<int> boxGrabbed;
     /// The movement since the grab, in fractions of the frame.
     Signal<int, float, float> boxDragged;
@@ -520,9 +540,15 @@ public:
 
 private:
     float baseScale() const;
+    float clampZoom(float zoom) const;
     void setView(float zoom, float panX, float panY);
+    Vec2f shownSize() const;                   // in screen pixels at scale 1
+    Vec2f toShown(float u, float v) const;     // fractions of the recorded frame to fractions of imageRect
+    Vec2f toRecorded(float u, float v) const;  // and back
 
     ig::retained::TextureHandle texture_;
+    int turns_ = 0;
+    bool flipX_ = false, flipY_ = false;
     int texW_ = 0, texH_ = 0;
     float pixelAspect_ = 1.0f;
     Fit fit_ = Fit::Contain;

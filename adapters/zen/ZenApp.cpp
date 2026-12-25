@@ -56,6 +56,54 @@ ig::KeyCode immediateKey(int key)
         case KEY_F4: return KeyCode::F4;
         case KEY_F5: return KeyCode::F5;
         case KEY_SPACE: return KeyCode::Space;
+        case KEY_B: return KeyCode::B;
+        case KEY_E: return KeyCode::E;
+        case KEY_G: return KeyCode::G;
+        case KEY_I: return KeyCode::I;
+        case KEY_J: return KeyCode::J;
+        case KEY_K: return KeyCode::K;
+        case KEY_L: return KeyCode::L;
+        case KEY_M: return KeyCode::M;
+        case KEY_P: return KeyCode::P;
+        case KEY_Q: return KeyCode::Q;
+        case KEY_R: return KeyCode::R;
+        case KEY_T: return KeyCode::T;
+        case KEY_U: return KeyCode::U;
+        case KEY_W: return KeyCode::W;
+        case KEY_ZERO: return KeyCode::Digit0;
+        case KEY_ONE: return KeyCode::Digit1;
+        case KEY_TWO: return KeyCode::Digit2;
+        case KEY_THREE: return KeyCode::Digit3;
+        case KEY_FOUR: return KeyCode::Digit4;
+        case KEY_FIVE: return KeyCode::Digit5;
+        case KEY_SIX: return KeyCode::Digit6;
+        case KEY_SEVEN: return KeyCode::Digit7;
+        case KEY_EIGHT: return KeyCode::Digit8;
+        case KEY_NINE: return KeyCode::Digit9;
+        case KEY_F1: return KeyCode::F1;
+        case KEY_F2: return KeyCode::F2;
+        case KEY_F3: return KeyCode::F3;
+        case KEY_F6: return KeyCode::F6;
+        case KEY_F7: return KeyCode::F7;
+        case KEY_F8: return KeyCode::F8;
+        case KEY_F9: return KeyCode::F9;
+        case KEY_F10: return KeyCode::F10;
+        case KEY_F11: return KeyCode::F11;
+        case KEY_F12: return KeyCode::F12;
+        case KEY_LEFT_SHIFT:
+        case KEY_RIGHT_SHIFT: return KeyCode::Shift;
+        case KEY_LEFT_CONTROL:
+        case KEY_RIGHT_CONTROL: return KeyCode::Control;
+        case KEY_LEFT_ALT:
+        case KEY_RIGHT_ALT: return KeyCode::Alt;
+        case KEY_LEFT_SUPER:
+        case KEY_RIGHT_SUPER: return KeyCode::Super;
+        case KEY_MINUS: return KeyCode::Minus;
+        case KEY_EQUAL: return KeyCode::Equal;
+        case KEY_COMMA: return KeyCode::Comma;
+        case KEY_PERIOD: return KeyCode::Period;
+        case KEY_SLASH: return KeyCode::Slash;
+        case KEY_GRAVE: return KeyCode::Grave;
         default: return KeyCode::None;
     }
 }
@@ -67,8 +115,10 @@ ig::Event immediateEvent(const ::Event& e, float scale, ig::Vec2 origin, const r
         case EVENT_KEY:
         {
             const auto key = immediateKey(e.data.key.key);
-            if (!e.data.key.down || key == KeyCode::None) return {};
-            return ig::Event::keyDown(key, (e.data.key.mods & KEYMOD_CTRL) != 0, (e.data.key.mods & KEYMOD_SHIFT) != 0);
+            if (key == KeyCode::None) return {};
+            const bool control = (e.data.key.mods & KEYMOD_CTRL) != 0;
+            const bool shift = (e.data.key.mods & KEYMOD_SHIFT) != 0;
+            return e.data.key.down ? ig::Event::keyDown(key, control, shift) : ig::Event::keyUp(key, control, shift);
         }
         case EVENT_CHAR:
         {
@@ -946,7 +996,12 @@ void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
                 else immediateButtons_ &= ~buttonBit;
             }
             if (e.type == EVENT_WINDOW_FOCUS && !e.data.focus.gained) immediateButtons_ = 0;
-            if (e.type != EVENT_WINDOW_FOCUS && event.type != EventType::None)
+            // Shortcuts of the retained widgets still see the keys the immediate
+            // widgets only report, and every key coming up.
+            const bool reported = event.type == EventType::KeyUp ||
+                    (event.type == EventType::KeyDown && event.key > KeyCode::Insert);
+            if (reported) widgets().requestFrame();
+            else if (e.type != EVENT_WINDOW_FOCUS && event.type != EventType::None)
             {
                 widgets().requestFrame();
                 if (pointer)

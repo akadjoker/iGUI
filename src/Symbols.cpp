@@ -1,5 +1,6 @@
 #include "igui/Symbols.hpp"
 #include "igui/Syntax.hpp"
+#include "igui/detail/TextScan.hpp"
 
 #include <string.h>
 
@@ -78,10 +79,18 @@ String identifierAt(const String& line, size_t& i)
     return line.substr(start, i - start);
 }
 
+constexpr size_t wholeLine = static_cast<size_t>(-1);
+
 // "(a, b)" from the "(" at i to its ")" on the same line; cut with "...)"
 // when the list goes on to the next line.
-String parenText(const String& line, size_t i)
+// `read`: set to how far it looked, when that is further.
+String parenText(const String& line, size_t i, size_t* read = nullptr)
 {
+    auto looked = [&](size_t to)
+    {
+        if (read && *read < to) *read = to;
+    };
+    looked(i + 1);
     if (i >= line.size() || line[i] != '(')
         return String();
     int depth = 0;
@@ -90,8 +99,12 @@ String parenText(const String& line, size_t i)
         if (line[k] == '(')
             ++depth;
         else if (line[k] == ')' && --depth == 0)
+        {
+            looked(k + 1);
             return line.substr(i, k - i + 1);
+        }
     }
+    looked(wholeLine);
     String open = line.substr(i);
     while (!open.empty() && (open[open.size() - 1] == ' ' || open[open.size() - 1] == ','))
         open.resize(open.size() - 1);
@@ -115,6 +128,187 @@ bool sameName(const String& a, StringView b)
     return a.size() == b.size() && (b.size() == 0 || memcmp(a.c_str(), b.data(), b.size()) == 0);
 }
 
+// The symbols a state names, in order.
+struct SymbolRefs
+{
+    ct::Vector<int> list;
+    void symbol(int& s) { list.push_back(s); }
+    void line(int&) {}
+};
+
+// ── Very long lines ─────────────────────────────────────────────────────
+
+// A very long line (minified code) as it was last read, with the scanner's state every so many bytes: after an edit inside it the
+// scan goes on from the mark before the edit, and stops at the first mark after it that finds the scanner as it was.
+template<typename S>
+struct LongLine
+{
+    static constexpr size_t shortest = 8192;
+    static constexpr size_t step = 4096;
+    struct Mark
+    {
+        size_t at = 0;    // the state before this byte
+        size_t read = 0;  // how far the scanner has looked by then
+        size_t count = 0; // the symbols of the line up to here
+        S state;
+    };
+    int line = -1;
+    size_t firstSymbol = 0; // the symbols there were before the line
+    String text;
+    S before, after;
+    ct::Vector<Mark> marks;
+    ct::Vector<Symbol> symbols; // of the line
+
+    void clear() { *this = LongLine(); }
+};
+
+// A scanner that can start inside a line: it has scanLong(text, line, from), which calls mark() between tokens and stops when it says so.
+template<typename Scanner, typename S>
+class LongLineScanner : public S
+{
+public:
+    using State = S;
+    using Long = LongLine<S>;
+    ct::Vector<Symbol> out;
+    Long* kept = nullptr;
+
+protected:
+    size_t read_ = 0; // how far what was found so far looked (wholeLine: to the end)
+
+    // False: not a long line, or nobody keeps it.
+    bool longLine(const String& text, int li)
+    {
+        marking_ = kept && text.size() >= Long::shortest;
+        if (!marking_)
+        {
+            if (kept && kept->line == li) kept->clear();
+            return false;
+        }
+        Long& k = *kept;
+        const size_t n = text.size();
+        firstSymbol_ = out.size();
+        read_ = 0;
+        joined_ = false;
+        const bool again = k.line == li && k.firstSymbol == firstSymbol_ && k.before.same(*this) && indentOf(k.text) == indentOf(text);
+        S before = state();
+        size_t from = 0;
+        if (again)
+        {
+            // What the edit left of the line on each side
+            const size_t old = k.text.size();
+            size_t head = 0, tail = 0;
+            ig::detail::commonEnds(k.text.c_str(), old, text.c_str(), n, head, tail);
+
+            oldMarks_.swap(k.marks);
+            oldSymbols_.swap(k.symbols);
+            oldSize_ = old;
+            size_t good = 0;
+            while (good < oldMarks_.size() && Scanner::settled(text, oldMarks_[good].at, head) && oldMarks_[good].read <= head) ++good;
+            oldNext_ = good;
+            while (oldNext_ < oldMarks_.size() && oldMarks_[oldNext_].at <= old - tail) ++oldNext_;
+            for (size_t m = 0; m < good; ++m) k.marks.push_back(static_cast<typename Long::Mark&&>(oldMarks_[m]));
+            if (good > 0)
+            {
+                typename Long::Mark& mark = k.marks.back();
+                state() = mark.state;
+                for (size_t c = 0; c < mark.count; ++c) out.push_back(oldSymbols_[c]);
+                endClosed(before, mark.state, li);
+                from = mark.at;
+                read_ = mark.read;
+            }
+        }
+        else
+            k.marks.clear();
+        static_cast<Scanner*>(this)->scanLong(text, li, from);
+        marking_ = false;
+        if (!joined_) k.after = state();
+        k.line = li;
+        k.firstSymbol = firstSymbol_;
+        k.before = before;
+        k.text.assign(text.c_str(), n);
+        k.symbols.clear();
+        for (size_t c = firstSymbol_; c < out.size(); ++c) k.symbols.push_back(out[c]);
+        oldMarks_.clear();
+        oldSymbols_.clear();
+        return true;
+    }
+
+    // Between two tokens, at `at` of a line of `size` bytes. True: from here on the line is as it was, and what it had is taken.
+    bool mark(size_t at, size_t size, int li)
+    {
+        if (!marking_) return false;
+        Long& k = *kept;
+        while (oldNext_ < oldMarks_.size() && oldMarks_[oldNext_].at + size < at + oldSize_) ++oldNext_;
+        const size_t count = out.size() - firstSymbol_;
+        if (oldNext_ < oldMarks_.size() && oldMarks_[oldNext_].at + size == at + oldSize_ && oldMarks_[oldNext_].count == count && read_ != wholeLine &&
+                oldMarks_[oldNext_].state.same(*this))
+        {
+            for (size_t m = oldNext_; m < oldMarks_.size(); ++m)
+            {
+                typename Long::Mark& mark = oldMarks_[m];
+                mark.at = mark.at + size - oldSize_;
+                if (mark.read != wholeLine)
+                {
+                    mark.read = mark.read + size - oldSize_;
+                    if (mark.read < read_ || mark.read > size) mark.read = read_;
+                }
+                k.marks.push_back(static_cast<typename Long::Mark&&>(mark));
+            }
+            for (size_t c = count; c < oldSymbols_.size(); ++c) out.push_back(oldSymbols_[c]);
+            Scanner::moved(k.after, li, static_cast<int>(size) - static_cast<int>(oldSize_));
+            endClosed(state(), k.after, li);
+            state() = k.after;
+            joined_ = true;
+            return true;
+        }
+        const size_t last = k.marks.empty() ? 0 : k.marks.back().at;
+        if (at >= last + Long::step)
+        {
+            typename Long::Mark mark;
+            mark.at = at;
+            mark.read = read_;
+            mark.count = count;
+            mark.state = state();
+            k.marks.push_back(static_cast<typename Long::Mark&&>(mark));
+        }
+        return false;
+    }
+
+    // Whether an edit after `head` leaves what was read before `at` as it was (a token looks at most three letters past its end).
+    static bool settled(const String&, size_t at, size_t head)
+    {
+        return at + 4 <= head;
+    }
+    // The text of a line after the last mark moved by so many bytes: for a state that keeps places in it.
+    static void moved(S&, int, int) {}
+
+private:
+    friend Scanner;
+    bool marking_ = false;
+    bool joined_ = false;
+    size_t firstSymbol_ = 0;
+    ct::Vector<typename Long::Mark> oldMarks_; // while the line is read: its marks as they were
+    ct::Vector<Symbol> oldSymbols_;
+    size_t oldNext_ = 0; // the first of them that is after the edit
+    size_t oldSize_ = 0;
+
+    S& state() { return *this; }
+
+    // The blocks that were open in `from` and are not in `to` end on this line.
+    void endClosed(S& from, S& to, int line)
+    {
+        SymbolRefs was, is;
+        from.refs(was);
+        to.refs(is);
+        for (int symbol: was.list)
+        {
+            bool open = symbol < 0;
+            for (int other: is.list) open = open || other == symbol;
+            if (!open) out[static_cast<size_t>(symbol)].endLine = line;
+        }
+    }
+};
+
 // ── Indent (Python) ─────────────────────────────────────────────────────
 
 // Walks the quotes of one line and leaves in `open` the triple-quote
@@ -122,11 +316,15 @@ bool sameName(const String& a, StringView b)
 // docstring is not a declaration.
 void trackTripleQuotes(const String& line, char& open)
 {
+    const char* text = line.c_str();
     const size_t n = line.size();
+    static const ig::detail::CharSet stops("\\#\"'");
     size_t i = 0;
     while (i < n)
     {
-        const char c = line[i];
+        i = stops.next(text, i, n);
+        if (i >= n) return;
+        const char c = text[i];
         if (open)
         {
             if (c == '\\')
@@ -175,6 +373,9 @@ void scanSelfAssignments(const String& line, int lineIndex, int classIndex, ct::
     size_t i = 0;
     while (i + 5 < n)
     {
+        const void* found = memchr(line.c_str() + i, 's', n - i);
+        if (!found) return;
+        i = static_cast<size_t>(static_cast<const char*>(found) - line.c_str());
         if (strncmp(line.c_str() + i, "self.", 5) != 0 || (i > 0 && isIdentChar(line[i - 1])))
         {
             ++i;
@@ -496,6 +697,10 @@ struct LuaState
     };
     ct::Vector<Block> blocks;
     bool longBracket = false; // inside --[[ ]] or [[ ]]
+    // Inside a line only:
+    String previous;          // the identifier or keyword before the current one
+    String beforePrevious;
+    bool lineStart = true;
 
     template<typename V>
     void refs(V& v)
@@ -504,30 +709,35 @@ struct LuaState
     }
     bool same(const LuaState& o) const
     {
-        if (blocks.size() != o.blocks.size() || longBracket != o.longBracket) return false;
+        if (blocks.size() != o.blocks.size() || longBracket != o.longBracket || lineStart != o.lineStart) return false;
+        if (!(previous == o.previous) || !(beforePrevious == o.beforePrevious)) return false;
         for (size_t k = 0; k < blocks.size(); ++k)
             if (blocks[k].symbol != o.blocks[k].symbol) return false;
         return true;
     }
 };
 
-struct LuaScanner : LuaState
+struct LuaScanner : LongLineScanner<LuaScanner, LuaState>
 {
-    using State = LuaState;
-    ct::Vector<Symbol> out;
-
     void line(const ct::Vector<String>& lines, int li)
     {
-        const String& line = lines[static_cast<size_t>(li)];
-        const int current = li;
+        const String& text = lines[static_cast<size_t>(li)];
+        if (!longLine(text, li)) scanLong(text, li, 0);
+    }
+    void scanLong(const String& line, int current, size_t from)
+    {
+        scan(line, current, from);
+        previous.clear();
+        beforePrevious.clear();
+        lineStart = true;
+    }
+    void scan(const String& line, int current, size_t i)
+    {
         const size_t n = line.size();
         const int indent = indentOf(line);
-        size_t i = 0;
-        String previous;      // the identifier or keyword before the current one
-        String beforePrevious;
-        bool lineStart = true;
         while (i < n)
         {
+            if (mark(i, n, current)) return;
             if (longBracket)
             {
                 const size_t close = line.find("]]", i);
@@ -603,6 +813,7 @@ struct LuaScanner : LuaState
             {
                 // "function a.b:c(", "local function f(", "x = function(".
                 size_t j = skipBlanks(line, i);
+                if (read_ < j + 1) read_ = j + 1;
                 String name;
                 if (j < n && isIdentStart(line[j]))
                 {
@@ -624,7 +835,7 @@ struct LuaScanner : LuaState
                         parent = blocks[b - 1].symbol;
                     const bool method = name.find('.') != String::npos || name.find(':') != String::npos;
                     out.push_back(make(method ? SymbolKind::Method : SymbolKind::Function, name, current, indent, parent));
-                    out.back().signature = parenText(line, skipBlanks(line, i));
+                    out.back().signature = parenText(line, skipBlanks(line, i), &read_);
                     symbol = static_cast<int>(out.size()) - 1;
                 }
                 blocks.push_back({symbol});
@@ -645,7 +856,7 @@ struct LuaScanner : LuaState
             }
             if (word == "local" || word == "then" || word == "do")
                 continue; // transparent: "local x = function" keeps x
-            beforePrevious = previous;
+            beforePrevious.swap(previous);
             previous = word;
         }
     }
@@ -712,6 +923,7 @@ bool canPrecedeName(const Token& t)
 
 bool isContainerWord(const String& w, SymbolKind& kind)
 {
+    if (w.size() < 4 || !strchr("csuein@", w[0])) return false;
     if (w == "class") kind = SymbolKind::Class;
     else if (w == "struct" || w == "union") kind = SymbolKind::Struct;
     else if (w == "enum") kind = SymbolKind::Enum;
@@ -723,11 +935,23 @@ bool isContainerWord(const String& w, SymbolKind& kind)
 
 bool isTwoCharPunct(char a, char b)
 {
-    static const char* const pairs[] = {"::", "->", "=>", "&&", "||", "==", "!=", "<=", ">=", "++", "--", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="};
-    for (size_t k = 0; k < sizeof(pairs) / sizeof(pairs[0]); ++k)
-        if (pairs[k][0] == a && pairs[k][1] == b)
-            return true;
-    return false;
+    switch (a)
+    {
+    case ':': return b == ':';
+    case '-': return b == '>' || b == '-' || b == '=';
+    case '=': return b == '>' || b == '=';
+    case '&': return b == '&' || b == '=';
+    case '|': return b == '|' || b == '=';
+    case '<': return b == '=' || b == '<';
+    case '>': return b == '=' || b == '>';
+    case '+': return b == '+' || b == '=';
+    case '!':
+    case '*':
+    case '/':
+    case '%':
+    case '^': return b == '=';
+    default: return false;
+    }
 }
 
 struct BraceState
@@ -805,20 +1029,22 @@ struct BraceState
     }
 };
 
-class BraceScanner : public BraceState
+class BraceScanner : public LongLineScanner<BraceScanner, BraceState>
 {
 public:
-    using State = BraceState;
-    ct::Vector<Symbol> out;
-
     void line(const ct::Vector<String>& lines, int li)
     {
-        scanLine(lines[static_cast<size_t>(li)], li);
+        const String& text = lines[static_cast<size_t>(li)];
+        if (!longLine(text, li)) scanLine(text, li);
     }
     void finish(int lineCount)
     {
         for (const Scope& scope: scopes_)
             if (scope.symbol >= 0) out[static_cast<size_t>(scope.symbol)].endLine = lineCount - 1;
+    }
+    void scanLong(const String& text, int li, size_t from)
+    {
+        scanLine(text, li, from);
     }
 
 private:
@@ -863,7 +1089,7 @@ private:
 
     void startCandidate(const String& name, int line, int indent, bool typed, bool arrow)
     {
-        signatureHead_ = currentLine_ ? parenText(*currentLine_, currentCol_) : String();
+        signatureHead_ = currentLine_ ? parenText(*currentLine_, currentCol_, &read_) : String();
         candidate_ = name;
         candidateLine_ = line;
         candidateIndent_ = indent;
@@ -979,7 +1205,8 @@ private:
         // a ref-qualifier, "throws a.b": they decide nothing.
     }
 
-    void feed(const Token& t, int indent)
+    // (takes the text of the token and leaves another one in its place)
+    void feed(Token& t, int indent)
     {
         if (t.type == TokenType::Punct && t.text == "{")
             openBrace(t);
@@ -1040,20 +1267,24 @@ private:
         }
         if (t.type == TokenType::Punct && t.text == "=" && prev_.type == TokenType::Ident)
             lastAssigned_ = prev_.text;
-        prev2_ = prev_;
-        prev_ = t;
+        prev2_.text.swap(prev_.text);
+        prev2_.type = prev_.type;
+        prev2_.line = prev_.line;
+        prev_.text.swap(t.text);
+        prev_.type = t.type;
+        prev_.line = t.line;
     }
 
     const String* currentLine_ = nullptr; // the line being tokenized, for signatures
     size_t currentCol_ = 0;               // where the token being fed starts
 
-    void scanLine(const String& line, int lineIndex)
+    void scanLine(const String& line, int lineIndex, size_t from = 0)
     {
         const size_t n = line.size();
-        size_t i = 0;
+        size_t i = from;
         const int indent = indentOf(line);
         currentLine_ = &line;
-        if (!blockComment_ && !templateString_)
+        if (from == 0 && !blockComment_ && !templateString_)
         {
             const size_t first = skipBlanks(line, 0);
             const bool directive = lineContinues_ || (first < n && line[first] == '#');
@@ -1065,8 +1296,10 @@ private:
         }
         Token t;
         t.line = lineIndex;
+        bool any = from > 0; // (before the first token a "#" may still come)
         while (i < n)
         {
+            if (any && mark(i, n, lineIndex)) return;
             if (blockComment_)
             {
                 const size_t close = line.find("*/", i);
@@ -1095,6 +1328,7 @@ private:
                 ++i;
                 continue;
             }
+            any = true;
             if (c == '/' && i + 1 < n && line[i + 1] == '/')
                 return;
             if (c == '/' && i + 1 < n && line[i + 1] == '*')
@@ -1134,7 +1368,7 @@ private:
                         ++i;
                 }
                 t.type = TokenType::Ident;
-                t.text = line.substr(start, i - start);
+                t.text.assign(line.c_str() + start, i - start);
                 feed(t, indent);
                 continue;
             }
@@ -1144,7 +1378,7 @@ private:
                 while (i < n && (isIdentChar(line[i]) || line[i] == '.'))
                     ++i;
                 t.type = TokenType::Number;
-                t.text = line.substr(start, i - start);
+                t.text.assign(line.c_str() + start, i - start);
                 feed(t, indent);
                 continue;
             }
@@ -1153,12 +1387,12 @@ private:
             currentCol_ = i;
             if (i + 1 < n && isTwoCharPunct(c, line[i + 1]))
             {
-                t.text = line.substr(i, 2);
+                t.text.assign(line.c_str() + i, 2);
                 i += 2;
             }
             else
             {
-                t.text = String(&c, 1);
+                t.text.assign(&c, 1);
                 ++i;
             }
             feed(t, indent);
@@ -1319,12 +1553,9 @@ struct ManagedState
     }
 };
 
-class ManagedScanner : public ManagedState
+class ManagedScanner : public LongLineScanner<ManagedScanner, ManagedState>
 {
 public:
-    using State = ManagedState;
-    ct::Vector<Symbol> out;
-
     explicit ManagedScanner(bool java)
             : java_(java)
     {
@@ -1335,18 +1566,42 @@ public:
     {
         lines_ = &lines;
         const String& text = lines[static_cast<size_t>(li)];
+        if (!longLine(text, li)) scanLong(text, li, 0);
+    }
+    void scanLong(const String& text, int li, size_t from)
+    {
         collector_.tokens.clear();
         collector_.line = &text;
-        lexState_ = java_ ? javaLexer().lex(text, lexState_, &collector_) : csharpLexer().lex(text, lexState_, &collector_);
-        for (const LexToken& t: collector_.tokens)
+        collector_.scanner = kept && text.size() >= Long::shortest ? this : nullptr;
+        line_ = li;
+        const int end = java_ ? javaLexer().lex(text, lexState_, &collector_, static_cast<int>(from)) : csharpLexer().lex(text, lexState_, &collector_, static_cast<int>(from));
+        if (stopped_)
         {
-            Item item;
-            item.kind = t.kind;
-            item.line = li;
-            item.col = t.col;
-            item.len = t.len;
-            feed(item);
+            stopped_ = false;
+            return;
         }
+        feedAll();
+        lexState_ = end;
+    }
+    // The lexer can start again here: the tokens so far are taken in, and the scan can too when no declaration is half read.
+    bool atRest(int at, int lexState)
+    {
+        feedAll();
+        if (!head_.empty()) return false;
+        lexState_ = lexState;
+        stopped_ = mark(static_cast<size_t>(at), collector_.line->size(), line_);
+        return stopped_;
+    }
+    // (there is none before a mark: a mark has no declaration half read)
+    static void moved(ManagedState& state, int line, int delta)
+    {
+        for (Item& item: state.head_)
+            if (item.line == line) item.col += delta;
+    }
+    // (the lexer looks 512 letters ahead, and past blanks)
+    static bool settled(const String& text, size_t at, size_t head)
+    {
+        return at + 520 < head && skipBlanks(text, at + 520) + 4 <= head;
     }
     void finish(int lineCount)
     {
@@ -1364,10 +1619,33 @@ private:
         Assign,
     };
 
+    // Collects the tokens of a line, and of a long one tells where the lexer rests.
+    struct Collector : LexCollector
+    {
+        ManagedScanner* scanner = nullptr;
+        bool rest(int at, int state) override { return scanner && scanner->atRest(at, state); }
+    };
+
     bool java_;
+    bool stopped_ = false;
+    int line_ = 0;
     const ct::Vector<String>* lines_ = nullptr;
-    LexCollector collector_;
+    Collector collector_;
     ct::Vector<int> view_; // head_ without attributes and modifiers
+
+    void feedAll()
+    {
+        for (const LexToken& t: collector_.tokens)
+        {
+            Item item;
+            item.kind = t.kind;
+            item.line = line_;
+            item.col = t.col;
+            item.len = t.len;
+            feed(item);
+        }
+        collector_.tokens.clear();
+    }
 
     StringView text(const Item& it) const
     {
@@ -1798,7 +2076,7 @@ private:
         const SymbolKind kind = where == Scope::Type ? SymbolKind::Method : SymbolKind::Function;
         const Item paren = v(p);
         const int s = declare(kind, name, nameItem.line);
-        out[static_cast<size_t>(s)].signature = parenText((*lines_)[static_cast<size_t>(paren.line)], static_cast<size_t>(paren.col));
+        out[static_cast<size_t>(s)].signature = parenText((*lines_)[static_cast<size_t>(paren.line)], static_cast<size_t>(paren.col), &read_);
         reset();
         if (term == Term::Brace)
             open(Scope::Body, s);
@@ -1915,14 +2193,6 @@ struct LineChange
     int delta() const { return newEnd - oldEnd; }
 };
 
-// The symbols a state names, in order.
-struct SymbolRefs
-{
-    ct::Vector<int> list;
-    void symbol(int& s) { list.push_back(s); }
-    void line(int&) {}
-};
-
 // What a state of the old scan names, as the new scan counts it.
 struct Mapper
 {
@@ -1968,6 +2238,19 @@ struct SymbolIndex::Tracker
 namespace
 {
 
+// The long line a scanner keeps from one update to the next, for those that can start inside one.
+template<typename Scanner, typename = void>
+struct LineMemory
+{
+    void lend(Scanner&) {}
+};
+template<typename Scanner>
+struct LineMemory<Scanner, decltype(static_cast<void>(sizeof(typename Scanner::Long)))>
+{
+    typename Scanner::Long line;
+    void lend(Scanner& scanner) { scanner.kept = &line; }
+};
+
 // The scanner's state is kept every so many lines: after an edit the scan goes on from the one before it, and stops at the first
 // one after it that finds the scanner as it was.
 template<typename Scanner>
@@ -1982,6 +2265,7 @@ struct ScanTracker : SymbolIndex::Tracker
         State state;
     };
     ct::Vector<Mark> marks;
+    LineMemory<Scanner> memory;
 
     int update(const ct::Vector<String>& lines, const SymbolRange& range, ct::Vector<Symbol>& out) override
     {
@@ -1995,6 +2279,7 @@ struct ScanTracker : SymbolIndex::Tracker
         while (next < old.size() && old[next].line <= change.start) marks.push_back(static_cast<Mark&&>(old[next++]));
 
         Scanner scanner;
+        memory.lend(scanner);
         int from = 0;
         if (!marks.empty())
         {

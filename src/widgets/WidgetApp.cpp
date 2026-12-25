@@ -264,6 +264,19 @@ bool WidgetApp::init()
 //  Per-frame input dispatch
 // ═════════════════════════════════════════════════════════════════════════════
 
+// Every window is given the time since its own last frame: the clock they share advances to the furthest of them, not by the sum.
+// Returns by how much it did.
+static double advanceClock(double& window, double& shared, double seconds)
+{
+    const double before = shared;
+    if (window < 0.0) window = shared; // its first frame
+    const bool furthest = window == shared;
+    window += seconds;
+    if (window < shared) window = shared;
+    shared = window;
+    return furthest ? seconds : shared - before; // (exact with one window)
+}
+
 void WidgetApp::update(ig::retained::IO& io)
 {
     BusyScope busy(*this);
@@ -279,7 +292,9 @@ void WidgetApp::update(ig::retained::IO& io)
     // The time the loop slept is for the clock (a blink, the time between two clicks) and the tooltip delay, not for animations (IO::idleSeconds).
     idle_ = io.idleSeconds > 0.0f ? io.idleSeconds : 0.0f;
     io.idleSeconds = 0.0f;
-    elapsedSeconds_ += (dt_ > 0.0f ? static_cast<double>(dt_) : 0.0) + static_cast<double>(idle_);
+    const double awake = dt_ > 0.0f ? static_cast<double>(dt_) : 0.0;
+    animDt_ = static_cast<float>(advanceClock(s_.awakeClock_, awakeSeconds_, awake));
+    advanceClock(s_.clock_, elapsedSeconds_, awake + static_cast<double>(idle_));
     // Where requestFrameFromAnyThread() wakes the loop (read from other threads: see there).
     __atomic_store_n(&wakeLoop_, io.wakeLoop, __ATOMIC_RELEASE);
     elapsedMs_ = static_cast<uint32_t>(fmod(elapsedSeconds_ * 1000.0, 4294967296.0));
@@ -487,7 +502,7 @@ void WidgetApp::update(ig::retained::IO& io)
     if (s_.dockLayoutPending_) restoreDockLayouts();
 
     // Tick animations
-    Animator::instance().tick(dt_);
+    Animator::instance().tick(animDt_);
 
     // Tick popup animation
     if (s_.popupAnimOpening_)
@@ -1862,8 +1877,14 @@ Widget* WidgetApp::hitTest(Widget* w, float x, float y)
     auto so = w->scrollOffset();
     bool clips = (so.x != 0 || so.y != 0);
 
+    // The point as a child's rectangle has it, for a scrolled child and for one that stays
+    const float px = x - abs.x, py = y - abs.y;
     for (int i = static_cast<int>(ch.size()) - 1; i >= 0; --i)
     {
+        // Far from the point (more than what adding up the origins can round): not worth working out where it is in the window
+        const Rect& r = ch[i]->rect();
+        const float cx = ch[i]->isScrollable() ? px + so.x : px, cy = ch[i]->isScrollable() ? py + so.y : py;
+        if (cx < r.x - 2.0f || cy < r.y - 2.0f || cx > r.x + r.w + 2.0f || cy > r.y + r.h + 2.0f) continue;
         // Skip children outside the viewport when parent scrolls,
         // but never clip non-scrollable children (e.g. scrollbars).
         if (clips && ch[i]->isScrollable())
@@ -2358,7 +2379,7 @@ const char* WidgetApp::frameReason() const
     if (s_.transActive_ || s_.popupAnimOpening_ || s_.popupAnimClosing_) return "transition";
     if (s_.overlay_) return "overlay";
     if (s_.tooltipVisible_ != s_.tooltipPainted_) return "tooltip";
-    if (Toast::hasActive()) return "toast";
+    if (Toast::isFading() || s_.toastsPainted_ != Toast::revision()) return "toast";
     if (const Animator* animator = Animator::existing())
         if (animator->count() > 0) return "animator";
     if (__atomic_load_n(&wakeFromThread_, __ATOMIC_ACQUIRE) != 0) return "wake from a thread";
@@ -2638,9 +2659,13 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
     }
 
     // Toast notifications
-    Toast::tick(dt_);
+    // (by the clock: the frames skipped while none was fading count too)
+    Toast::tick(static_cast<float>(elapsedSeconds_ - toastClock_));
+    toastClock_ = elapsedSeconds_;
+    s_.toastsPainted_ = Toast::revision();
     if (Toast::hasActive())
     {
+        requestFrameIn(Toast::untilFadeOut() + 0.001f);
         ig::retained::DrawList& dlToast = ig::retained::GetDrawList();
         PaintContext tctx{ dlToast, font, icons };
         tctx.swapStacks(paintClipScratch_, paintFontScratch_);
@@ -2657,16 +2682,27 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
         if (!atlas->dynamicDirty()) continue;
         // a one-byte texture takes the coverage until a colour glyph makes the page RGBA; the same
         // texture then takes four bytes a pixel
-        const bool sent = entry.a8 && !atlas->dynamicColor() && updateTexA8_ &&
-                          updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
-                                  atlas->dynamicWidth(), atlas->dynamicHeight());
+        const bool alpha = entry.a8 && !atlas->dynamicColor();
+        bool sent = false;
+        int x = 0, y = 0, width = 0, height = 0;
+        if (alpha && updateTexA8Region_ && atlas->dynamicDirtyRect(x, y, width, height))
+        {
+            const int stride = atlas->dynamicWidth();
+            sent = updateTexA8Region_(atlas->dynamicTexture(),
+                    atlas->dynamicAlpha() + static_cast<size_t>(y) * static_cast<size_t>(stride) + x,
+                    x, y, width, height, stride);
+        }
+        if (!sent)
+            sent = alpha && updateTexA8_ &&
+                   updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
+                           atlas->dynamicWidth(), atlas->dynamicHeight());
         if (!sent)
         {
-            updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(), atlas->dynamicWidth(),
-                    atlas->dynamicHeight());
+            sent = updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(),
+                    atlas->dynamicWidth(), atlas->dynamicHeight());
             atlas->releaseDynamicPixels();
         }
-        atlas->clearDynamicDirty();
+        atlas->clearDynamicDirty(sent);
     }
 }
 
@@ -2765,6 +2801,23 @@ float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, flo
     if (!font && font_) font = font_->atHeight(Theme::instance().fontSize);
     if (!font || !drawList_ || !text) return 0.0f;
     return drawList_->calcTextSize(*font, text, scale).x;
+}
+
+float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, float scale, TextWidthMemo& memo) const
+{
+    const ig::retained::Font* base = font ? font : font_;
+    if (!base || !drawList_ || !text) return 0.0f;
+    const float size = Theme::instance().fontSize;
+    auto stampNow = [&] { return (Font::epoch() + base->atlasGeneration()) * 4u + static_cast<uint32_t>(drawList_->kerning()); };
+    if (memo.font != base || memo.size != size || memo.scale != scale || memo.stamp != stampNow())
+    {
+        memo.width = textWidth(text, font, scale);
+        memo.font = base;
+        memo.size = size;
+        memo.scale = scale;
+        memo.stamp = stampNow(); // (after: measuring may have put a glyph on the atlas's page)
+    }
+    return memo.width;
 }
 
 ig::retained::TextureHandle WidgetApp::loadImageTexture(const char* path, int& outW, int& outH)

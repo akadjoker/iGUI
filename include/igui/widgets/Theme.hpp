@@ -279,6 +279,8 @@ struct PropColors
 /// (its clips and tracks keep the colours of the project; this is what is behind and between them).
 struct EditorColors
 {
+    // NodeEditor, AssetBrowser, ThumbnailGrid, Timeline, CurveEditor, PianoRoll: what is selected, and the box that selects
+    Color selectedAccent = Color(255, 200, 60, 255);
     // NodeEditor
     Color nodeBg = Color(32, 34, 38, 255);
     Color nodeBorder = Color(50, 52, 58, 255);

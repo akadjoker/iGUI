@@ -130,6 +130,8 @@ private:
         // one load per glyph instead of a search. A missing codepoint maps to the
         // replacement glyph. Codepoints at or above the limit use the cache.
         ct::Vector<uint16_t> lookup;
+        // The advance of each of those, beside each other: all that measuring reads.
+        ct::Vector<float> advances;
         uint32_t lookupLimit;
         mutable GlyphCacheEntry glyphCache[256];
 
@@ -142,6 +144,7 @@ private:
                   lineHeight(0.0f),
                   bakedSize(0.0f),
                   lookup(),
+                  advances(),
                   lookupLimit(0u),
                   glyphCache()
         {

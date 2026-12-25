@@ -128,11 +128,16 @@ CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
     const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
     if (!e.valid || e.prevState != prevState || e.text != text)
     {
-        auto result = highlighter_->highlightLine(line, text, prevState);
+        if (!e.valid || e.prevState != prevState || e.text.size() < kLongLine || text.size() < kLongLine ||
+                !highlighter_->highlightEdited(e.text, text, prevState, e.spans, e.state, e.marks))
+        {
+            e.marks.clear();
+            auto result = highlighter_->highlightLine(line, text, prevState);
+            e.state = result.state;
+            e.spans.swap(result.spans);
+        }
         e.text = text;
         e.prevState = prevState;
-        e.state = result.state;
-        e.spans = std::move(result.spans);
         e.valid = true;
         e.converted = false;
     }
@@ -167,12 +172,44 @@ void CodeEditor::installSyntaxCallback()
                     // syntax::Span) while TextEdit slices lines by code point, so a line with
                     // any multi-byte character would otherwise have its spans shifted.
                     e.colorSpans.clear();
-                    for (auto& sp: e.spans)
+                    e.colorSpans.reserve(e.spans.size());
+                    const bool ascii = ig::detail::allAscii(lineText.c_str(), lineText.size());
+                    // (counting goes on from the span before: from the start each time, a line of thousands of letters took seconds)
+                    size_t knownByte = 0;
+                    int knownCol = 0;
+                    auto columnAt = [&](int at)
                     {
-                        const int start = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
-                        const int end = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
+                        const size_t asked = static_cast<size_t>(at > 0 ? at : 0);
+                        const size_t byte = asked < lineText.size() ? asked : lineText.size();
+                        if (ascii) return static_cast<int>(byte);
+                        if (byte < knownByte)
+                        {
+                            knownByte = 0;
+                            knownCol = 0;
+                        }
+                        while (knownByte < byte)
+                        {
+                            const size_t next = knownByte + static_cast<size_t>(utf8CharLen(lineText.c_str() + knownByte));
+                            if (next > byte) break;
+                            knownByte = next;
+                            ++knownCol;
+                        }
+                        return knownCol + static_cast<int>(byte - knownByte); // (a letter cut in two counts a column for each byte)
+                    };
+                    Color colors[SyntaxHighlighter::TokenTypeCount];
+                    for (int k = 0; k < SyntaxHighlighter::TokenTypeCount; ++k)
+                        colors[k] = highlighter_->colorFor(static_cast<SyntaxHighlighter::TokenType>(k), light);
+                    if (ascii && depth < 0)
+                    {
+                        const int size = static_cast<int>(lineText.size());
+                        e.colorSpans.resize(e.spans.size());
+                        TextEdit::ColorSpan* out = e.colorSpans.data();
+                        for (const auto& sp: e.spans) *out++ = { sp.startCol < size ? sp.startCol : size, sp.endCol < size ? sp.endCol : size, colors[static_cast<int>(sp.type)] };
+                    }
+                    else for (auto& sp: e.spans)
+                    {
+                        const int start = columnAt(sp.startCol);
+                        const int end = columnAt(sp.endCol);
                         if (depth >= 0 && (sp.type == SyntaxHighlighter::TokenType::Bracket || sp.type == SyntaxHighlighter::TokenType::MatchedBracket))
                         {
                             // A colour per depth, one span per bracket.
@@ -185,13 +222,13 @@ void CodeEditor::installSyntaxCallback()
                                 const bool open = c == '(' || c == '[' || c == '{';
                                 const bool close = c == ')' || c == ']' || c == '}';
                                 if (close && d > 0) --d;
-                                const int col = static_cast<int>(utf8Length(lineText.substr(0, static_cast<size_t>(b))));
+                                const int col = columnAt(b);
                                 e.colorSpans.push_back({ col, col + 1, (open || close) ? byDepth[d % 3] : highlighter_->colorFor(sp.type, light) });
                                 if (open) ++d;
                             }
                             continue;
                         }
-                        e.colorSpans.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
+                        e.colorSpans.push_back({ start, end, colors[static_cast<int>(sp.type)] });
                     }
                     e.converted = true;
                     e.light = light;
@@ -202,6 +239,23 @@ void CodeEditor::installSyntaxCallback()
             });
 }
 
+// The state a line ends in: from its spans when they were already made for this text (typing asks for them before the paint).
+int CodeEditor::lineEndState(int line, int prevState) const
+{
+    const String& text = lineAt(line);
+    const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+    if (slot < spanCache_.size())
+    {
+        const LineSpans& e = spanCache_[slot];
+        if (e.valid && e.prevState == prevState && e.text == text) return e.state;
+        // A long line that was edited: its spans are read from the edit on
+        if (e.valid && e.prevState == prevState && text.size() >= kLongLine && e.text.size() >= kLongLine &&
+                prevState == (line > 0 ? lineStates_[line - 1] : 0))
+            return lineSpans(line, text).state;
+    }
+    return highlighter_->endState(line, text, prevState);
+}
+
 void CodeEditor::reHighlight() const
 {
     if (!highlighter_) return;
@@ -210,7 +264,7 @@ void CodeEditor::reHighlight() const
     int state = 0;
     for (int i = 0; i < lc; i++)
     {
-        state = highlighter_->endState(i, lineAt(i), state);
+        state = lineEndState(i, state);
         lineStates_[i] = state;
     }
     hlStarts_.clear();
@@ -224,17 +278,24 @@ void CodeEditor::reHighlightStale() const
     std::sort(hlStarts_.begin(), hlStarts_.end());
     const int lc = lineCount();
     int done = -1;
+    // What a line folds depends on the state it starts in
+    const auto measureAgain = [this](int line)
+    {
+        if (line < static_cast<int>(foldDeltas_.size())) foldDeltas_[line] = unknownLine;
+    };
     for (int start: hlStarts_)
     {
         if (start <= done || start >= lc) continue;
         int state = start > 0 ? lineStates_[start - 1] : 0;
         int i = start;
+        measureAgain(start);
         for (; i < lc; ++i)
         {
             const int oldState = lineStates_[i];
-            state = highlighter_->endState(i, lineAt(i), state);
+            state = lineEndState(i, state);
             lineStates_[i] = state;
             if (oldState == state) break;
+            measureAgain(i + 1);
         }
         done = i;
     }
@@ -246,7 +307,17 @@ void CodeEditor::reHighlightStale() const
 int CodeEditor::lineFoldDelta(int line)
 {
     if (foldDeltas_[line] == unknownLine)
-        foldDeltas_[line] = highlighter_->foldDelta(line, lineAt(line));
+    {
+        const String& text = lineAt(line);
+        const int above = line > 0 && line - 1 < static_cast<int>(lineStates_.size()) ? lineStates_[line - 1] : 0;
+        const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+        const LineSpans* e = text.size() >= kLongLine && slot < spanCache_.size() ? &spanCache_[slot] : nullptr;
+        int delta = 0;
+        const bool spans = e && e->valid && above == 0 && e->prevState == 0 && !highlighter_->foldsByIndent() && e->text == text;
+        if (spans && e->marks.folds) delta = e->marks.braces;
+        else if (!(spans && highlighter_->foldDeltaOf(text, e->spans, delta))) delta = highlighter_->foldValue(line, text, above);
+        foldDeltas_[line] = delta;
+    }
     return foldDeltas_[line];
 }
 
@@ -268,8 +339,16 @@ void CodeEditor::rebuildFoldRanges()
             foldDeltas_.resize(lc, unknownLine);
         }
         ct::Vector<int> foldStack; // stack of line indices that opened a fold
+        const bool byIndent = highlighter_->foldsByIndent();
+        if (byIndent)
+        {
+            ig::syntax::IndentFolds folds;
+            const auto add = [this](int first, int last) { foldRanges_.push_back({ first, last, false }); };
+            for (int i = 0; i < lc; ++i) folds.line(i, lineFoldDelta(i), add);
+            folds.end(add);
+        }
 
-        for (int i = 0; i < lc; i++)
+        for (int i = byIndent ? lc : 0; i < lc; i++)
         {
             int delta = lineFoldDelta(i);
             for (int d = 0; d < delta; d++) foldStack.push_back(i);
@@ -3276,14 +3355,7 @@ TextEdit::TextPos CodeEditor::findWordStart(TextPos pos) const
     // Move back over word chars
     while (byte > 0 && isWordChar(line[byte - 1])) byte--;
     // Convert byte offset to codepoint offset
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
@@ -3296,14 +3368,7 @@ TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
     size_t len = line.size();
     // Move forward over word chars
     while (byte < len && isWordChar(line[byte])) byte++;
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

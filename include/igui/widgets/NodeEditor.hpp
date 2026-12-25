@@ -18,6 +18,8 @@ namespace retained
 //  - Pan (middle-drag or left-drag on background) + zoom (scroll wheel)
 //  - Selection with highlight
 //  - Node drag with optional snap-to-grid
+//  - Titled frames around nodes, which move what is inside them
+//  - Optional minimap
 //  - Smooth cubic-Bezier connection lines
 //
 //  Usage:
@@ -77,6 +79,15 @@ struct Link
     int dstNode = -1, dstPin = -1;
 };
 
+/// @brief A titled frame behind the nodes (a comment frame), in graph space.
+struct NodeGroup
+{
+    String title;
+    float x = 0, y = 0, w = 200, h = 120;
+    Color color = Color(90, 110, 160, 255);
+    bool selected = false;
+};
+
 /// @brief The cubic Bezier a link follows between two pins, in screen space, as a polyline.
 /// Starts exactly at (x0, y0) and ends exactly at (x1, y1) with a horizontal tangent at both;
 /// the number of points follows the length on screen and the reach of the handles follows @p zoom.
@@ -96,7 +107,7 @@ public:
     int addNode(const String& title, float x, float y);
     /// @brief Remove a node by ID.
     void removeNode(int nodeId);
-    /// @brief Remove all nodes and links.
+    /// @brief Remove all nodes, links and groups.
     void clearAll();
 
     /// @brief Get the number of nodes.
@@ -114,6 +125,37 @@ public:
     {
         return nodes_[id];
     }
+
+    // ── Groups ───────────────────────────────────────────────────────────
+    // A frame is selected by a click on its title bar. Only one kind is selected at a time: selecting
+    // a frame clears the node selection, and selecting nodes clears the frame.
+
+    /// @brief Add a frame; returns its id (an index, as for nodes).
+    int addGroup(const String& title, float x, float y, float w, float h);
+    /// @brief A frame around these nodes, with a margin and room for the title; -1 when no id is good.
+    int groupAround(const ct::Vector<int>& nodes, const String& title);
+    /// @brief Remove a frame; its nodes stay.
+    void removeGroup(int id);
+    /// @brief Get the number of frames.
+    int groupCount() const
+    {
+        return static_cast<int>(groups_.size());
+    }
+    /// @brief Get a frame; @p id must be a good one.
+    const NodeGroup& group(int id) const
+    {
+        return groups_[id];
+    }
+    void setGroupTitle(int id, const String& title);
+    void setGroupColor(int id, const Color& c);
+    /// @brief Move and size a frame (its nodes stay). A value that is not a number keeps the current one.
+    void setGroupRect(int id, float x, float y, float w, float h);
+    /// @brief The nodes whose whole rectangle is inside the frame; @p out is cleared first.
+    void groupNodes(int id, ct::Vector<int>& out) const;
+    /// @brief The selected frame, -1 when there is none.
+    int selectedGroup() const;
+    /// @brief Select one frame (a bad id: none); no signal.
+    void selectGroup(int id);
 
     /// @brief Set a node's header color.
     void setNodeHeader(int nodeId, const Color& c);
@@ -152,7 +194,7 @@ public:
     void setEditRequests(bool on)
     {
         editRequests_ = on;
-        acceptsFocus_ = on;
+        updateFocusable();
     }
     bool editRequests() const
     {
@@ -161,8 +203,25 @@ public:
     /// @brief Select one node (and no other); no signal.
     void selectNode(int nodeId);
     void clearSelection();
-    /// @brief The selected node, -1 when there is none.
+    /// @brief The selected node (the first one with several), -1 when there is none.
     int selectedNode() const;
+
+    /// @brief Several nodes at once (off by default): Ctrl and Shift clicks, a selection box dragged
+    ///        on the background (the middle button still pans), group moves, Ctrl+A, the arrows and
+    ///        Escape. Turning it off keeps the first selected node.
+    void setMultiSelect(bool on);
+    /// @brief Whether several nodes can be selected.
+    bool multiSelect() const
+    {
+        return multiSelect_;
+    }
+    /// @brief The selected nodes in ascending order; @p out is cleared first.
+    void selectedNodes(ct::Vector<int>& out) const;
+    /// @brief Select these nodes and no other; bad ids are ignored, no signal. Without multi
+    ///        selection only the first good one is taken.
+    void setSelectedNodes(const ct::Vector<int>& ids);
+    /// @brief Select every node (multi selection only); no signal.
+    void selectAll();
     /// @brief Show every node: at the next paint, and again when the editor changes size until it
     /// is panned
     ///        or zoomed by hand.
@@ -178,6 +237,9 @@ public:
     }
     /// @brief Fit all nodes into the view.
     void fitView();
+    /// @brief Set the pan (graph coordinates of the top left corner) and the zoom (0.2 to 4), and
+    ///        stop the automatic fit. A value that is not a number keeps the current one.
+    void setView(float panX, float panY, float zoom);
     /// @brief Get the horizontal pan offset.
     float panX() const
     {
@@ -194,6 +256,17 @@ public:
         return zoom_;
     }
 
+    /// @brief A map of the whole graph in the bottom right corner (off by default): a press or a drag
+    ///        in it centres the view there.
+    void setMinimap(bool on);
+    /// @brief Whether the minimap is shown.
+    bool minimap() const
+    {
+        return minimap_;
+    }
+    /// @brief Set the size of the minimap in pixels (40 to 2000; it never gets larger than the editor).
+    void setMinimapSize(float w, float h);
+
     /// @brief Set the background color.
     void setBgColor(const Color& c)
     {
@@ -201,8 +274,24 @@ public:
         markDirty();
     }
 
+    /// @brief Emitted by a click on the title bar of a frame.
+    Signal<int> onGroupSelected;
+    /// @brief Emitted at the release for each frame a drag moved or resized (the carried nodes emit
+    ///        onNodeMoved).
+    Signal<int> onGroupMoved;
+    /// @brief Emitted after Delete took a frame out (no edit requests); its old index.
+    Signal<int> onGroupRemoved;
+    /// @brief Edit requests: Delete on the selected frame.
+    Signal<int> onGroupDeleteRequested;
+    /// @brief Emitted by a double click on the title bar of a frame.
+    Signal<int> onGroupActivated;
+    /// @brief Right click on the title bar of a frame (frame, screen x and y).
+    Signal<int, float, float> onGroupContextRequested;
+
     /// @brief Emitted when a node is selected.
     Signal<int> onNodeSelected;
+    /// @brief Multi selection: emitted once per user gesture that changed the set of selected nodes.
+    Signal<> selectionSetChanged;
     /// @brief Emitted when a link is created.
     Signal<int, int> onLinkCreated;
     /// @brief Emitted when a link is removed.
@@ -238,6 +327,14 @@ public:
 
 private:
     ct::Vector<Node> nodes_;
+    // What each node was measured with: a hash of its texts, and the width they gave (nodes are changed through node(), by reference)
+    struct Measured
+    {
+        uint64_t texts = 0;
+        float width = 0.0f;
+    };
+    ct::Vector<Measured> measured_;
+    uint64_t measuredWith_ = 0;
     ct::Vector<Link> links_;
     Color bgColor_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's editor.nodeBg
 
@@ -257,7 +354,11 @@ private:
         None,
         Pan,
         MoveNode,
-        ConnectPin
+        ConnectPin,
+        Box,
+        MoveGroup,
+        ResizeGroup,
+        Minimap
     };
     DragMode dragMode_ = DragMode::None;
     void endDrag();
@@ -269,6 +370,74 @@ private:
     int connSrcNode_ = -1, connSrcPin_ = -1;
     float connEndX_ = 0, connEndY_ = 0;
     ct::Vector<Vec2> linkPoints_; // the points of one link curve, kept between paints so a frame does not allocate
+
+    // Multi selection
+    struct DragStart
+    {
+        int node;
+        float x, y;
+    };
+    bool multiSelect_ = false;
+    ct::Vector<DragStart> dragGroup_; // where the selected nodes were at the press, ascending
+    ct::Vector<uint8_t> selBefore_;   // the set at the press of a box
+    bool dragStarted_ = false;        // the pointer went past the threshold
+    bool reduceOnRelease_ = false;
+    bool boxAdd_ = false;
+    float boxAnchorX_ = 0, boxAnchorY_ = 0; // graph space, so that the wheel keeps the corner in place
+    float boxX_ = 0, boxY_ = 0;             // screen
+    static constexpr float kDragThreshold = 3.0f;
+
+    void readSelection(ct::Vector<uint8_t>& out) const;
+    bool selectionDiffers(const ct::Vector<uint8_t>& before) const;
+    void pressNode(int nodeId, MouseEvent& e);
+    void releaseMulti(DragMode mode, int grabbed);
+    void updateBox();
+    void cancelDrag();
+    void keyMulti(KeyEvent& e);
+    void paintBox(PaintContext& ctx);
+
+    // Groups
+    ct::Vector<NodeGroup> groups_;
+    ct::Vector<ElideMemo> groupTitles_;
+    ct::Vector<int> groupOrder_; // paint order: the larger first, so that a nested frame is above
+    bool groupOrderDirty_ = false;
+    int dragGroupId_ = -1;
+    float groupStartX_ = 0, groupStartY_ = 0, groupStartW_ = 0, groupStartH_ = 0;
+    ct::Vector<DragStart> dragFrames_; // the frames carried by the one dragged
+    static constexpr float kGroupMinW = 80;
+    static constexpr float kGroupMinH = 48;
+    static constexpr float kGroupMargin = 20;
+    static constexpr float kGroupCorner = 14;
+
+    void updateFocusable()
+    {
+        acceptsFocus_ = editRequests_ || multiSelect_ || !groups_.empty();
+    }
+    void deselectGroups();
+    void orderGroups();
+    int groupAt(float mx, float my, bool& corner);
+    void pressGroup(int id, bool corner, MouseEvent& e);
+    void moveGroupDrag(float x, float y);
+    void releaseGroup();
+    bool keyGroup(KeyEvent& e);
+    void paintGroups(PaintContext& ctx, const Rect& view);
+
+    // Minimap
+    struct MinimapMap
+    {
+        Rect box;                  // screen
+        float x = 0, y = 0;        // screen position of the graph origin
+        float scale = 1;
+    };
+    bool minimap_ = false;
+    float minimapW_ = 180, minimapH_ = 120;
+    MinimapMap minimapDrag_; // as it was at the press, so that the view does not run away from the pointer
+    static constexpr float kMinimapMargin = 8;
+
+    Rect minimapRect() const;
+    MinimapMap minimapMap() const;
+    void centreFromMinimap(float mx, float my);
+    void paintMinimap(PaintContext& ctx);
 
     // Layout constants
     static constexpr float kNodeHeaderH = 24;

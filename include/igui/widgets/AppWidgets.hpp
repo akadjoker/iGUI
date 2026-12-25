@@ -65,6 +65,7 @@ private:
     mutable ct::Vector<SegmentRect> segRects_;
 
     int hitTestSegment(float localX, float localY) const;
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -185,8 +186,10 @@ public:
     /// @brief Set the primary button text.
     void setText(const String& t)
     {
+        if (text_ == t) return;
         text_ = t;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the primary button text.
     const String& text() const
@@ -213,6 +216,7 @@ private:
     ElideMemo textMemo_; // what paint worked out for a text wider than the main button (cut to its room)
 
     float dropArrowW() const; // width of the arrow area
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -253,7 +257,7 @@ public:
 //      auto* cam  = root->addChild("Camera");
 //      auto* mesh = root->addChild("Cube");
 //      ol->setNodeVisible(mesh, false);
-//      ol->itemRenamed.connect([](TreeNode* n, const String& name) { ... });
+//      ol->visibilityChanged.connect([](TreeNode* n, bool visible) { ... });
 // ═════════════════════════════════════════════════════════════════════════════
 
 class TreeNode;
@@ -283,6 +287,60 @@ public:
 
     /// @brief Get the selected node.
     TreeNode* selectedNode() const;
+    /// @brief Select one node, or none with null. No signal.
+    void setSelectedNode(TreeNode* node);
+    /// @brief Open the parents of the node and scroll to its row.
+    void revealNode(TreeNode* node);
+
+    /// @brief Let Ctrl and Shift clicks, Shift with the keys and Ctrl+A select several nodes; Escape selects none (off by default).
+    void setMultiSelect(bool on);
+    bool multiSelect() const
+    {
+        return multiSelect_;
+    }
+    /// @brief Whether the node is the selected one or one of those added to it.
+    bool isNodeSelected(const TreeNode* node) const;
+    /// @brief The selected node first, then the others in the order of the tree.
+    void selectedNodes(ct::Vector<TreeNode*>& out) const;
+    /// @brief Select these nodes (only the first without multi selection). No signal.
+    void setSelectedNodes(const ct::Vector<TreeNode*>& nodes);
+    /// @brief Emitted when the nodes selected besides selectedNode() change by the mouse or the keys.
+    Signal<> selectionSetChanged;
+
+    /// @brief Show only the nodes whose text holds this (any case), with their parents. Empty shows all.
+    void setFilter(const String& text);
+    const String& filter() const
+    {
+        return filter_;
+    }
+    /// @brief How many nodes the filter found.
+    int filterMatchCount();
+
+    /// @brief Let F2 name a node in its row (off by default).
+    void setRenameEnabled(bool on)
+    {
+        renameEnabled_ = on;
+    }
+    bool renameEnabled() const
+    {
+        return renameEnabled_;
+    }
+    /// @brief Open the name field of a node that has a row. False when it cannot.
+    bool beginRename(TreeNode* node);
+    void cancelRename();
+    bool isRenaming() const
+    {
+        return renaming_ != nullptr;
+    }
+    TreeNode* renamingNode() const
+    {
+        return renaming_;
+    }
+    /// @brief Emitted after a node was renamed in place, with the text it had.
+    Signal<TreeNode*, const String&> nodeRenamed;
+
+    /// @brief Emitted on a right press, after selecting the node it hit (null over empty space), with window coordinates.
+    Signal<TreeNode*, float, float> nodeContextMenu;
 
     /// @brief Emitted when selection changes.
     Signal<TreeNode*> selectionChanged;
@@ -330,6 +388,8 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onMouseRelease(MouseEvent& e) override;
+    void onKeyPress(KeyEvent& e) override;
 
     bool isDragSource() const override;
     DragPayload onDragBegin() override;
@@ -338,10 +398,12 @@ public:
     void onDropReceive(const DragPayload& p) override;
 
 private:
+    friend class TreeNode;
     struct FlatRow
     {
         TreeNode* node;
         int depth;
+        bool open; // its children are shown
     };
     struct DropSpot
     {
@@ -355,12 +417,40 @@ private:
 
     void rebuildFlat();
     void flattenNode(TreeNode* n, int depth);
+    bool flattenMatches(TreeNode* n, int depth);
     float maxScroll() const;
+    int rowOf(const TreeNode* n) const;
+    void scrollToRow(int row);
+    void forgetNode(TreeNode* n);
+    void reportLostSelection();
+    void nodeTextChanged();
+    bool selectRows(int from, int to);
+    void pressSelect(MouseEvent& e, int row, TreeNode* pressed);
+    void moveSelection(TreeNode* node);
+    bool emitSelection(TreeNode* was, bool setChanged); // true when the outliner was taken out of the tree
+
+    class RenameInput;
+    void finishRename(bool keep, bool refocus);
+    void placeRename();
+    void refocusAfterRename();
     int hitTestRow(float localY) const;
 
     ct::Vector<TreeNode*> roots_;
     ct::Vector<FlatRow> flatRows_;
     TreeNode* selected_ = nullptr;
+    ct::HashMap<TreeNode*, bool> extra_; // selected besides selected_
+    bool multiSelect_ = false;
+    bool selectionLost_ = false;
+    bool tearingDown_ = false; // the outliner itself is deleting the nodes
+    TreeNode* lead_ = nullptr; // the end of the rows taken with Shift that moves
+    bool reducePending_ = false; // a press on a selected row: the release selects only it, unless it was a drag
+    float pressX_ = 0, pressY_ = 0;
+    String filter_;
+    int matches_ = 0;
+    bool renameEnabled_ = false;
+    TreeNode* renaming_ = nullptr;
+    RenameInput* renameInput_ = nullptr;
+    unsigned int revisionSeen_ = 0;
     float scrollOffset_ = 0;
     float rowHeight_ = 22.0f;
     float indent_ = 16.0f;
