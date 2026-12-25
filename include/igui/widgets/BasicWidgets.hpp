@@ -51,6 +51,17 @@ public:
     {
         return elide_;
     }
+    /// @brief Where an eliding label is cut (ElideMode::End, the default).
+    void setElideMode(ElideMode mode)
+    {
+        if (elideMode_ == mode) return;
+        elideMode_ = mode;
+        markDirty();
+    }
+    ElideMode elideMode() const
+    {
+        return elideMode_;
+    }
     /// @brief The height of the text (0, the default: the theme's fontSize). A title, a caption.
     void setTextSize(float height);
     float textSize() const
@@ -79,6 +90,7 @@ private:
     Color color_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's text colour
     TextAlign align_ = TextAlign::LEFT;
     bool elide_ = false;
+    ElideMode elideMode_ = ElideMode::End;
     float textSize_ = 0.0f;
     int lines_ = 1;
     mutable HintMemo hint_;               // what sizeHint() was last time: setText asks for a layout only when it changes

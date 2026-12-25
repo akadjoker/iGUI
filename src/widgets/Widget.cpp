@@ -370,7 +370,25 @@ String PaintContext::fitText(const String& text, float room, float width)
     return probe;
 }
 
+String PaintContext::fitText(const String& text, float room, float width, ElideMode mode)
+{
+    if (mode == ElideMode::End) return fitText(text, room, width);
+    if (width >= 0.0f && width <= room) return text;
+    return fitTextTail(text, room, mode == ElideMode::Middle ? 2 : 0);
+}
+
 String PaintContext::fitTextMiddle(const String& text, float room)
+{
+    return fitTextTail(text, room, 2);
+}
+
+String PaintContext::fitTextStart(const String& text, float room)
+{
+    return fitTextTail(text, room, 0);
+}
+
+// Cuts before the end: of what is kept, `headFifths` fifths come from the start of the text.
+String PaintContext::fitTextTail(const String& text, float room, size_t headFifths)
 {
     if (text.empty() || font.GetTextWidth(text.c_str()) <= room) return text;
     const size_t n = text.size();
@@ -379,7 +397,7 @@ String PaintContext::fitTextMiddle(const String& text, float room)
     shown.reserve(n + 3);
     const auto keep = [&](size_t kept)
     {
-        size_t head = kept * 2 / 5;
+        size_t head = kept * headFifths / 5;
         size_t tail = n - (kept - head);
         while (head > 0 && inside(head)) --head;
         while (tail < n && inside(tail)) ++tail;
@@ -413,7 +431,7 @@ void PaintContext::printWithin(const Rect& bounds, const String& text, float x, 
     popClip();
 }
 
-void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender)
+void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMode mode)
 {
     if (text.empty() || bounds.w <= 0.0f) return;
     const float width = font.GetTextWidth(text.c_str());
@@ -422,7 +440,7 @@ void PaintContext::printElided(const Rect& bounds, const String& text, float y, 
         font.Print(text.c_str(), bounds.x, y);
         return;
     }
-    const String shown = fitText(text, bounds.w, width);
+    const String shown = fitText(text, bounds.w, width, mode);
     printWithin(bounds, shown, bounds.x, font.GetTextWidth(shown.c_str()), y, ascender);
 }
 
@@ -480,12 +498,13 @@ void PaintContext::printElided(const Rect& bounds, const String& text, float y, 
     printElided(bounds, text, y, ascender, memo, fontStamp().id);
 }
 
-void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId)
+void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+        ElideMode mode)
 {
     if (text.empty() || !(bounds.w > 0.0f)) return;
-    if (memo.fontId != fontId || memo.room != bounds.w || !detail::sameBytes(memo.text, text))
+    if (!memo.holds(text, bounds.w, fontId, mode))
     {
-        rememberElided(bounds, text, y, ascender, memo, fontId);
+        rememberElided(bounds, text, y, ascender, memo, fontId, mode);
         return;
     }
     if (!memo.elided) font.Print(text.c_str(), bounds.x, y);
@@ -500,16 +519,18 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-void PaintContext::rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId)
+void PaintContext::rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+        ElideMode mode)
 {
     if (text.size() > 512)
     {
-        printElided(bounds, text, y, ascender);
+        printElided(bounds, text, y, ascender, mode);
         return;
     }
     memo.text = text;
     memo.fontId = fontId;
     memo.room = bounds.w;
+    memo.mode = mode;
     const float width = font.GetTextWidth(text.c_str());
     if (width <= bounds.w)
     {
@@ -520,15 +541,15 @@ void PaintContext::rememberElided(const Rect& bounds, const String& text, float 
         return;
     }
     memo.elided = true;
-    memo.shown = fitText(text, bounds.w, width);
+    memo.shown = fitText(text, bounds.w, width, mode);
     memo.shownWidth = font.GetTextWidth(memo.shown.c_str());
     printWithin(bounds, memo.shown, bounds.x, memo.shownWidth, y, ascender);
 }
 
-const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, ElideMemo& memo)
+const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, ElideMemo& memo, ElideMode mode)
 {
     const uint32_t fontId = fontStamp().id;
-    if (memo.holds(whole, room, fontId)) return memo;
+    if (memo.holds(whole, room, fontId, mode)) return memo;
     const float width = font.GetTextWidth(whole.c_str());
     // too long to keep (a document in a label would be copied into the memo): worked out, and kept as nothing
     // that holds, so the next call works it out again
@@ -536,6 +557,7 @@ const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, Elid
     memo.text = keep ? whole : String();
     memo.fontId = keep ? fontId : 0;
     memo.room = room;
+    memo.mode = mode;
     memo.elided = width > room;
     if (!memo.elided)
     {
@@ -543,7 +565,7 @@ const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, Elid
         memo.shownWidth = width;
         return memo;
     }
-    memo.shown = fitText(whole, room, width);
+    memo.shown = fitText(whole, room, width, mode);
     memo.shownWidth = font.GetTextWidth(memo.shown.c_str());
     return memo;
 }

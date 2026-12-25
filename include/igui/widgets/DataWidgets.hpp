@@ -494,6 +494,10 @@ public:
     {
         return stretchLast_;
     }
+    /// @brief Where the texts of a column that do not fit it are cut (ElideMode::End, the default).
+    void setColumnElide(int col, ElideMode mode);
+    /// @brief Where a column cuts its texts; End for a column that does not exist.
+    ElideMode columnElide(int col) const;
 
     // ── Selection ─────────────────────────────────────────────────────────
     /// @brief Deselect all nodes.
@@ -704,6 +708,7 @@ private:
         bool sortable = true;
         bool readOnly = false;
         bool stretch = false;
+        ElideMode elide = ElideMode::End;
     };
     float checkWidth() const // of the box and what is left after it
     {
