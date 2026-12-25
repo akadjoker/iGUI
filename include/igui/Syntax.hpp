@@ -149,6 +149,10 @@ public:
     /// fold, and nothing closes it but a line that is not indented more. See IndentFolds.
     virtual bool foldsByIndent() const { return false; }
 
+    /// @brief What a line folds given the state of the line above: foldDelta() of what comes after a comment or a string that goes on
+    /// from there, or, for a language that folds by indentation, IndentFolds::measure() (-1 for a line that starts inside a string).
+    int foldValue(int lineIndex, const String& text, int prevState) const;
+
     // ── Theme colors ──────────────────────────────────────────────────────
 
     /// @brief Get the color for a token type.
@@ -670,6 +674,12 @@ public:
                                 ? lineStates_[line - 1]
                                 : 0;
         return highlighter_->highlightLine(line, text, prevState);
+    }
+
+    /// @brief The state a line starts in.
+    int stateBefore(int line) const
+    {
+        return line > 0 && line - 1 < static_cast<int>(lineStates_.size()) ? lineStates_[line - 1] : 0;
     }
 
     void markDirty()

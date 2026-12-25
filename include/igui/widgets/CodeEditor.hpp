@@ -815,7 +815,7 @@ private:
         bool collapsed;
     };
     ct::Vector<FoldRange> foldRanges_;
-    ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once
+    mutable ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once for the state it starts in
     bool foldsStale_ = false;
     int lineFoldDelta(int line);
     void rebuildFoldRanges();

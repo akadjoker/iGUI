@@ -278,17 +278,24 @@ void CodeEditor::reHighlightStale() const
     std::sort(hlStarts_.begin(), hlStarts_.end());
     const int lc = lineCount();
     int done = -1;
+    // What a line folds depends on the state it starts in
+    const auto measureAgain = [this](int line)
+    {
+        if (line < static_cast<int>(foldDeltas_.size())) foldDeltas_[line] = unknownLine;
+    };
     for (int start: hlStarts_)
     {
         if (start <= done || start >= lc) continue;
         int state = start > 0 ? lineStates_[start - 1] : 0;
         int i = start;
+        measureAgain(start);
         for (; i < lc; ++i)
         {
             const int oldState = lineStates_[i];
             state = lineEndState(i, state);
             lineStates_[i] = state;
             if (oldState == state) break;
+            measureAgain(i + 1);
         }
         done = i;
     }
@@ -302,13 +309,14 @@ int CodeEditor::lineFoldDelta(int line)
     if (foldDeltas_[line] == unknownLine)
     {
         const String& text = lineAt(line);
+        const int above = line > 0 && line - 1 < static_cast<int>(lineStates_.size()) ? lineStates_[line - 1] : 0;
         const size_t slot = static_cast<size_t>(line) % kSpanSlots;
         const LineSpans* e = text.size() >= kLongLine && slot < spanCache_.size() ? &spanCache_[slot] : nullptr;
         int delta = 0;
-        const bool spans = e && e->valid && e->text == text;
+        const bool spans = e && e->valid && above == 0 && e->prevState == 0 && !highlighter_->foldsByIndent() && e->text == text;
         if (spans && e->marks.folds) delta = e->marks.braces;
-        else if (!(spans && e->prevState == 0 && highlighter_->foldDeltaOf(text, e->spans, delta))) delta = highlighter_->foldDelta(line, text);
-        foldDeltas_[line] = highlighter_->foldsByIndent() ? ig::syntax::IndentFolds::measure(text, delta > 0) : delta;
+        else if (!(spans && highlighter_->foldDeltaOf(text, e->spans, delta))) delta = highlighter_->foldValue(line, text, above);
+        foldDeltas_[line] = delta;
     }
     return foldDeltas_[line];
 }

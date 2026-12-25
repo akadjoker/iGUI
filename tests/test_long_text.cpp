@@ -740,6 +740,53 @@ void testFolds()
     const char* blitz = "Function A()\nIf x Then Print 1\nIf y\nPrint 2\nElse If z\nPrint 3\nEnd If\nEnd Function\nPrint 4";
     check(hidden("a.bb", blitz, 0) == 7 && hidden("a.bb", blitz, 2) == 4, "Blitz folds a block to its own End");
 
+    // What is in a comment or a string that goes on over lines folds nothing
+    const char* cpp = "void a()\n{\n    /* {\n    { and {{\n    } */ if (x) {\n        y = 1'000;\n    } /* } */\n}\nint z;\nint w;";
+    check(hidden("a.cpp", cpp, 1) == 6 && hidden("a.cpp", cpp, 4) == 2, "a brace in a comment of several lines is not counted");
+    const char* cs = "class A\n{\n    string s = @\"{\n{{ }\n\"; void F() {\n        x();\n    }\n}\nend";
+    check(hidden("a.cs", cs, 1) == 6 && hidden("a.cs", cs, 4) == 2, "nor one in a string of several lines");
+    const char* doc = "def a():\n    \"\"\"One:\nTwo:\n  three\n    \"\"\"\n    return 1\nend = 1";
+    check(hidden("a.py", doc, 0) == 5 && hidden("a.py", doc, 2) == 0, "a Python docstring does not end its block, nor opens one");
+
+    // The folds after edits that open and close comments are those of the file read anew
+    Rng rng(21);
+    bool same = true;
+    const char* const files[] = { "a.cpp", "a.cs", "a.py", "a.js", "a.lua" };
+    const char* const bits[] = { "/*", "*/", "{\n", "}\n", "\"\"\"", "\n", "if x:\n    ", "x = 1;", "--[[", "]]", "do\n", "end\n" };
+    RowsEditor* anew = h.root()->createChild<RowsEditor>();
+    anew->setRect({ 0, 0, 900, 600 });
+    for (const char* file: files)
+    {
+        e->setHighlighterForFile(file);
+        anew->setHighlighterForFile(file);
+        e->setText("a {\n b\n}\nc:\n  d\ne");
+        for (int step = 0; step < 60; ++step)
+        {
+            const int line = rng.below(e->lineCount());
+            const int col = rng.below(static_cast<int>(e->lineAt(line).size()) + 1);
+            if (rng.chance(70)) e->insertTextAt({ line, col }, bits[rng.below(12)]);
+            else
+            {
+                e->setSelection({ line, col }, { Math::min2(line + rng.below(3), e->lineCount() - 1), 0 });
+                e->clipReplaceSelection("");
+            }
+            h.frame();
+            anew->setText(e->text());
+            h.frame();
+            for (int i = 0; i < e->lineCount(); ++i)
+            {
+                e->foldAt(i);
+                anew->foldAt(i);
+                h.frame();
+                same = same && e->isFolded(i) == anew->isFolded(i) && e->logicalToVisualRow(e->lineCount() - 1) == anew->logicalToVisualRow(e->lineCount() - 1);
+                e->unfoldAt(i);
+                anew->unfoldAt(i);
+            }
+        }
+    }
+    check(same, "the folds after an edit are those of the text read anew");
+    h.root()->removeChild(anew);
+
     // Typing in the middle keeps the folds of a file read anew
     e->setHighlighterForFile("a.py");
     e->setText(python);

@@ -365,6 +365,7 @@ int braceDelta(const String& text)
         }
         if (c == '"' || c == '\'')
         {
+            if (c == '\'' && i > 0 && isDigit(p[i - 1]) && !(i > 1 && p[i - 2] == 'u')) continue; // 1'000
             inStr = true;
             strCh = c;
             continue;
@@ -374,9 +375,11 @@ int braceDelta(const String& text)
             if (p[i + 1] == '/') break; // line comment — stop
             if (p[i + 1] == '*')
             {
-                i++;
+                const size_t close = text.find("*/", static_cast<size_t>(i) + 2);
+                if (close == String::npos) break; // the comment goes on in the next line
+                i = static_cast<int>(close) + 1;
                 continue;
-            } // block comment start
+            }
         }
         if (c == '{') delta++;
         if (c == '}') delta--;
@@ -986,6 +989,27 @@ int PythonHighlighter::foldDelta(int /*lineIndex*/, const String& text) const
     }
     while (n > 0 && isBlankByte(p[n - 1])) --n;
     return n > 0 && p[n - 1] == ':' ? 1 : 0;
+}
+
+int SyntaxHighlighter::foldValue(int lineIndex, const String& text, int prevState) const
+{
+    if (foldsByIndent())
+    {
+        if (prevState != 0) return -1;
+        // (a line that ends inside a string opens nothing, whatever its last letter)
+        return IndentFolds::measure(text, foldDelta(lineIndex, text) > 0 && endState(lineIndex, text, 0) == 0);
+    }
+    if (prevState == 0) return foldDelta(lineIndex, text);
+    const HighlightResult whole = highlightLine(lineIndex, text, prevState);
+    int delta = 0;
+    if (foldDeltaOf(text, whole.spans, delta)) return delta;
+    size_t from = 0;
+    for (const Span& span: whole.spans)
+    {
+        if (span.type != TokenType::Comment && span.type != TokenType::CommentTag && span.type != TokenType::String) break;
+        from = static_cast<size_t>(span.endCol);
+    }
+    return from >= text.size() ? 0 : foldDelta(lineIndex, text.substr(from));
 }
 
 int IndentFolds::measure(const String& text, bool opens)

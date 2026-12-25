@@ -268,12 +268,12 @@ void CodeEditorState::rebuildFoldRanges()
     {
         syntax::IndentFolds folds;
         const auto add = [this](int first, int last) { foldRanges_.push_back({ first, last, false }); };
-        for (int i = 0; i < lc; ++i) folds.line(i, syntax::IndentFolds::measure(lineAt(i), hl->foldDelta(i, lineAt(i)) > 0), add);
+        for (int i = 0; i < lc; ++i) folds.line(i, hl->foldValue(i, lineAt(i), highlight_.stateBefore(i)), add);
         folds.end(add);
     }
     for (int i = byIndent ? lc : 0; i < lc; ++i)
     {
-        int delta = hl->foldDelta(i, lineAt(i));
+        int delta = hl->foldValue(i, lineAt(i), highlight_.stateBefore(i));
         for (int d = 0; d < delta; ++d) openStack.push_back(i);
         for (int d = 0; d > delta; --d)
         {
