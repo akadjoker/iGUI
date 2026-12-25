@@ -260,6 +260,125 @@ void testRing()
     check(countOf(s.context, Kind::FocusChanged) == 0, "what was focused is not news");
 }
 
+void testConfigDefaults()
+{
+    ig::TestBackend backend;
+    ig::Context context(backend);
+    const ig::ContextConfig fresh;
+    const ig::ContextConfig now = context.config();
+    check(now.doubleClickTime == fresh.doubleClickTime &&
+                    now.doubleClickDistance == fresh.doubleClickDistance &&
+                    now.dragThreshold == fresh.dragThreshold &&
+                    now.buttonRepeatDelay == fresh.buttonRepeatDelay &&
+                    now.buttonRepeatInterval == fresh.buttonRepeatInterval &&
+                    now.hoverDelay == fresh.hoverDelay && now.tooltipDelay == fresh.tooltipDelay &&
+                    now.keyboardNavigation == fresh.keyboardNavigation &&
+                    now.clickEffect == fresh.clickEffect &&
+                    now.clickEffectSeconds == fresh.clickEffectSeconds &&
+                    now.debugLog == fresh.debugLog && now.windowStatePath.empty(),
+            "a new context has the defaults of the struct");
+
+    context.setDoubleClickInterval(0.5f);
+    context.setDoubleClickDistance(9.0f);
+    context.setHoverDelay(1.0f);
+    context.setTooltipDelay(2.0f);
+    context.setKeyboardNavigation(true);
+    context.setClickEffect(true, 0.25f);
+    context.setDebugLog(true);
+    const ig::ContextConfig set = context.config();
+    check(set.doubleClickTime == 0.5f && set.doubleClickDistance == 9.0f &&
+                    set.hoverDelay == 1.0f && set.tooltipDelay == 2.0f && set.keyboardNavigation &&
+                    set.clickEffect && set.clickEffectSeconds == 0.25f && set.debugLog,
+            "config() reads what the setters wrote");
+
+    context.setConfig(ig::ContextConfig());
+    check(context.doubleClickInterval() == 0.30f && context.doubleClickDistance() == 6.0f &&
+                    context.hoverDelay() == 0.45f && context.tooltipDelay() == 0.45f &&
+                    !context.keyboardNavigation() && !context.clickEffect() && !context.debugLog(),
+            "setConfig() reaches the getters");
+
+    ig::ContextConfig bad;
+    const float notNumber = NAN;
+    bad.doubleClickTime = notNumber;
+    bad.doubleClickDistance = -1.0f;
+    bad.dragThreshold = notNumber;
+    bad.buttonRepeatDelay = -5.0f;
+    bad.buttonRepeatInterval = notNumber;
+    bad.hoverDelay = -1.0f;
+    bad.tooltipDelay = notNumber;
+    bad.clickEffectSeconds = notNumber;
+    context.setConfig(bad);
+    const ig::ContextConfig kept = context.config();
+    check(kept.doubleClickTime == 0.0f && kept.doubleClickDistance == 0.0f &&
+                    kept.dragThreshold == 0.0f && kept.buttonRepeatDelay == 0.0f &&
+                    kept.buttonRepeatInterval == 0.0f && kept.hoverDelay == 0.0f &&
+                    kept.tooltipDelay == 0.0f && kept.clickEffectSeconds > 0.0f,
+            "bad values are tolerated");
+}
+
+// The drag threshold and the key repeat of a button, seen through the mouse.
+void testConfigUsed()
+{
+    for (int far = 0; far < 2; ++far)
+    {
+        ig::TestBackend backend;
+        ig::Context context(backend);
+        ig::Harness harness(context);
+        ig::ContextConfig config;
+        if (far) config.dragThreshold = 40.0f;
+        context.setConfig(config);
+        ig::Rect source;
+        bool dragging = false;
+        auto build = [&](ig::Context& c)
+        {
+            if (!c.beginWindow("drag", ig::Rect(0.0f, 0.0f, 300.0f, 200.0f))) return;
+            const ig::Rect local(0.0f, 0.0f, 100.0f, 24.0f);
+            c.button("source", local);
+            source = c.itemRect();
+            dragging = c.beginDragSource(c.itemId(), 1u, 0u, "x", local);
+            c.endWindow();
+        };
+        harness.frame(build);
+        const float x = source.x + 5.0f, y = source.y + 5.0f;
+        harness.queue(ig::Event::pointerDown(ig::PointerButton::Left, x, y));
+        harness.frame(build);
+        harness.queue(ig::Event::pointerMove(x + 10.0f, y));
+        harness.frame(build);
+        check(dragging == (far == 0), "drag threshold");
+    }
+    for (int slow = 0; slow < 2; ++slow)
+    {
+        ig::TestBackend backend;
+        ig::Context context(backend);
+        ig::ContextConfig config;
+        config.buttonRepeatDelay = slow ? 10.0f : 0.1f;
+        config.buttonRepeatInterval = 0.1f;
+        context.setConfig(config);
+        ig::Rect button;
+        int clicks = 0;
+        auto frame = [&]()
+        {
+            ig::FrameInfo info(400.0f, 300.0f);
+            info.deltaSeconds = 0.11f;
+            context.beginFrame(info);
+            if (context.beginWindow("repeat", ig::Rect(0.0f, 0.0f, 300.0f, 200.0f)))
+            {
+                context.pushButtonRepeat(true);
+                if (context.button("more")) ++clicks;
+                button = context.itemRect();
+                context.popButtonRepeat();
+                context.endWindow();
+            }
+            context.endFrame();
+        };
+        frame();
+        context.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, button.x + 5.0f,
+                button.y + 5.0f));
+        for (int i = 0; i < 8; ++i) frame();
+        check(slow ? clicks <= 1 : clicks >= 5, "button repeat delay");
+    }
+}
+
 } // namespace
 
 int main()
@@ -269,6 +388,8 @@ int main()
     testClash();
     testActions();
     testRing();
+    testConfigDefaults();
+    testConfigUsed();
     if (gFailures == 0) printf("context debug tests passed\n");
     return gFailures == 0 ? 0 : 1;
 }

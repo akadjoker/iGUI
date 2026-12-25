@@ -576,6 +576,28 @@ struct DebugEntry
     char label[24] = {};
 };
 
+/// @brief The behaviour settings of a Context as one value (see Context::config()).
+struct ContextConfig
+{
+    /// @brief Seconds and pixels between two presses that make a double click.
+    float doubleClickTime = 0.30f;
+    float doubleClickDistance = 6.0f;
+    /// @brief Pixels a held press moves before it drags an item or a docked tab;
+    ///        reordering tabs takes 1.5 times that and table columns 1.25 times.
+    float dragThreshold = 4.0f;
+    /// @brief Seconds a held repeating button waits, then between its clicks.
+    float buttonRepeatDelay = 0.35f;
+    float buttonRepeatInterval = 0.05f;
+    float hoverDelay = 0.45f;
+    float tooltipDelay = 0.45f;
+    bool keyboardNavigation = false;
+    bool clickEffect = false;
+    float clickEffectSeconds = 0.5f;
+    bool debugLog = false;
+    /// @brief The file window geometry is kept in; empty keeps none.
+    String windowStatePath;
+};
+
 class Context
 {
 public:
@@ -784,6 +806,12 @@ public:
     static int debugLogCapacity() { return 256; }
     /// @brief Entry 0 is the oldest; a bad index gives an entry of kind None.
     DebugEntry debugLogEntry(int index) const;
+
+    /// @brief The settings in use, the ones the setters below change included.
+    ContextConfig config() const;
+    /// @brief Applies them all, as the setter of each would; a new state file path
+    ///        is loaded. NaN and negative times and distances become zero.
+    void setConfig(const ContextConfig& config);
 
     // Turns the whole interface off: beginWindow() and messageBox() show
     // nothing, pushEvent() drops its events, and the widget state that was
@@ -3088,6 +3116,9 @@ private:
     void debugLabel(StringView text) const;
     void debugEndFrame();
     int debugPopups(WidgetId* out) const;
+    float dragThreshold_ = 4.0f;
+    float buttonRepeatDelay_ = 0.35f;
+    float buttonRepeatInterval_ = 0.05f;
     bool clickEffect_ = false;
     float clickEffectSeconds_ = 0.5f;
     ct::Vector<ClickRipple> clickRipples_;

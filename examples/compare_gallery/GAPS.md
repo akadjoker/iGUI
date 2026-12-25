@@ -789,9 +789,14 @@ Continua em falta neste nível:
 - [ ] **Protocolo de texturas dinâmicas** no backend (como o
       `ImGuiBackendFlags_RendererHasTextures` do ImGui 1.92): atualizações
       incrementais do atlas e texturas de ícones, em vez do upload inteiro.
-- [ ] **`imGuiIO` equivalente**: um objeto de configuração e estado global
-      (escala de fonte, cursor, limites de ini, flags de comportamento) em vez
-      de setters espalhados pelo `Context`.
+- [x] **`imGuiIO` equivalente** (a parte de configuração): `ig::ContextConfig`
+      com `config()`/`setConfig()` — duplo clique, limiar de arrasto, repetição
+      dos botões, atrasos de hover e tooltip, navegação por teclado, efeito do
+      clique, log de debug e ficheiro de estado. Os setters de antes continuam e
+      os valores são os mesmos. *O que falta:* escala de fonte; o estado global
+      (ponteiro, teclas, `wants*`) continua nos métodos do `Context`, e o
+      `setEnabled` e o `setTheme` ficam de fora.
+      *Onde:* `src/Gui.cpp` (`config`/`setConfig`), `tests/test_context_debug.cpp`.
 
 ## Notas
 

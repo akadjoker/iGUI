@@ -2691,13 +2691,13 @@ bool Context::repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool 
     {
         // A press and its release inside one frame count once.
         fires = activeWidget_ == id || clicked;
-        repeatAt_ = elapsedSeconds_ + 0.35;
+        repeatAt_ = elapsedSeconds_ + buttonRepeatDelay_;
     }
     else if (activeWidget_ == id && pointer_.down[left] && elapsedSeconds_ >= repeatAt_ &&
              contains(visible, pointer_.position))
     {
         fires = true;
-        repeatAt_ = elapsedSeconds_ + 0.05;
+        repeatAt_ = elapsedSeconds_ + buttonRepeatInterval_;
     }
     item_.clicked = fires;
     return fires;
@@ -3168,7 +3168,7 @@ bool Context::treeItem(WidgetId nodeId, StringView labelText, bool& expanded,
     {
         const float deltaX = pointer_.position.x - dragDrop_.pressedPosition.x;
         const float deltaY = pointer_.position.y - dragDrop_.pressedPosition.y;
-        if (pointer_.down[left] && deltaX * deltaX + deltaY * deltaY >= 16.0f)
+        if (pointer_.down[left] && deltaX * deltaX + deltaY * deltaY >= dragThreshold_ * dragThreshold_)
             dragDrop_.active = true;
     }
     const bool rowHovered = !style.disabled && itemHovered(rect, clip, id);
@@ -3673,7 +3673,7 @@ bool Context::beginTabItem(StringView labelText, bool* open, unsigned flags)
             state->dragStartX = pointer_.position.x;
         }
         if (state->dragTab == tabId && activeWidget_ == tabId && pointer_.down[left] &&
-                fabsf(pointer_.position.x - state->dragStartX) > 6.0f)
+                fabsf(pointer_.position.x - state->dragStartX) > dragThreshold_ * 1.5f)
         {
             activeWidget_ = dragId;
             focusedWidget_ = dragId;
@@ -9981,7 +9981,7 @@ bool Context::beginDragSource(WidgetId source, WidgetId type, uint64_t data, Str
         dragDrop_.sourceFrame = frameNumber_;
         const float deltaX = pointer_.position.x - dragDrop_.pressedPosition.x;
         const float deltaY = pointer_.position.y - dragDrop_.pressedPosition.y;
-        if (pointer_.down[left] && deltaX * deltaX + deltaY * deltaY >= 16.0f)
+        if (pointer_.down[left] && deltaX * deltaX + deltaY * deltaY >= dragThreshold_ * dragThreshold_)
             dragDrop_.active = true;
         return dragDrop_.active;
     }
@@ -10243,6 +10243,41 @@ bool Context::isPointerDoubleClicked(PointerButton button) const
 void Context::setDoubleClickInterval(float seconds)
 {
     doubleClickInterval_ = seconds > 0.0f ? seconds : 0.0f;
+}
+
+ContextConfig Context::config() const
+{
+    ContextConfig config;
+    config.doubleClickTime = doubleClickInterval_;
+    config.doubleClickDistance = doubleClickDistance_;
+    config.dragThreshold = dragThreshold_;
+    config.buttonRepeatDelay = buttonRepeatDelay_;
+    config.buttonRepeatInterval = buttonRepeatInterval_;
+    config.hoverDelay = hoverDelay_;
+    config.tooltipDelay = tooltipDelay_;
+    config.keyboardNavigation = navEnabled_;
+    config.clickEffect = clickEffect_;
+    config.clickEffectSeconds = clickEffectSeconds_;
+    config.debugLog = debug_ != nullptr;
+    config.windowStatePath = windowState_.path();
+    return config;
+}
+
+void Context::setConfig(const ContextConfig& config)
+{
+    setDoubleClickInterval(config.doubleClickTime);
+    setDoubleClickDistance(config.doubleClickDistance);
+    dragThreshold_ = config.dragThreshold > 0.0f ? config.dragThreshold : 0.0f;
+    buttonRepeatDelay_ = config.buttonRepeatDelay > 0.0f ? config.buttonRepeatDelay : 0.0f;
+    buttonRepeatInterval_ =
+            config.buttonRepeatInterval > 0.0f ? config.buttonRepeatInterval : 0.0f;
+    setHoverDelay(config.hoverDelay);
+    setTooltipDelay(config.tooltipDelay);
+    setKeyboardNavigation(config.keyboardNavigation);
+    setClickEffect(config.clickEffect, config.clickEffectSeconds);
+    setDebugLog(config.debugLog);
+    if (!(config.windowStatePath == windowState_.path()))
+        setWindowStatePath(config.windowStatePath);
 }
 
 void Context::setClickEffect(bool enabled, float seconds)
@@ -12213,7 +12248,7 @@ bool Context::beginDockPanel(StringView title, DockSlot slot, bool* open)
                 const float dragY = pointer_.position.y - dockDragStart_.y;
                 const bool draggingTab =
                         dockDragSpace_ == activeDockSpace_ && dockDragTab_ == candidate.id &&
-                        activeWidget_ == candidate.id && (dragX * dragX + dragY * dragY >= 16.0f);
+                        activeWidget_ == candidate.id && (dragX * dragX + dragY * dragY >= dragThreshold_ * dragThreshold_);
                 if (draggingTab)
                 {
                     DockSlot target = candidate.slot;
@@ -13505,7 +13540,7 @@ bool Context::tableHeaderCell(StringView labelText, int* sortColumn, bool* sortA
             // O press perdeu-se quando a tabela não foi submetida no frame do largar.
             const bool stale = !pointer_.down[left] && !pointer_.released[left] &&
                                tableOrder_->reorderFrame + 1u < frameNumber_;
-            const float threshold = 5.0f;
+            const float threshold = dragThreshold_ * 1.25f;
             if ((pointer_.down[left] || pointer_.released[left]) &&
                     (moved > threshold || moved < -threshold))
             {
