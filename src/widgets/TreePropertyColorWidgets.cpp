@@ -713,6 +713,7 @@ void TreeView::paint(PaintContext& ctx)
 
     ctx.pushClip(abs);
     rebuildFlat();
+    scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll()); // (it may have been scrolled while it was not so high)
 
     int first = static_cast<int>(scrollOffset_ / rowHeight_);
     int last = first + static_cast<int>(abs.h / rowHeight_) + 2;

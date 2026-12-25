@@ -672,6 +672,24 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
             return;
         }
     }
+    // Left and Right go from button to button; Enter or Space presses the one that has the keys. The first move is from the
+    // one Enter or Escape would press.
+    const int way = e.ctrl || e.alt || e.super ? 0 : e.key == ig::retained::Key::Left ? -1 : e.key == ig::retained::Key::Right ? 1 : 0;
+    const auto& all = buttons_->children();
+    const int count = static_cast<int>(all.size());
+    if (way && count)
+    {
+        e.consumed = true;
+        int at = -1;
+        for (int i = 0; i < count; ++i)
+            if (all[i]->isFocused()) at = i;
+        if (at < 0) at = firstWithRole(Role::Default);
+        if (at < 0) at = firstWithRole(Role::Cancel);
+        if (at < 0) at = way > 0 ? -1 : count;
+        at += way;
+        WidgetApp::instance().setFocused(all[at < 0 ? 0 : at >= count ? count - 1 : at]);
+        return;
+    }
     FloatWindow::onKeyPress(e);
 }
 
