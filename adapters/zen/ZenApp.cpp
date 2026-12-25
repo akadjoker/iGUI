@@ -1128,6 +1128,12 @@ bool App::frameWindow(Window *w, bool driven)
     if (atlas_.dynamicDirty())
     {
         // A glyph was rasterised while painting: the page goes up before the frame is drawn.
+        // Into the context everything is drawn with, the main window's: a window that was just opened has its own current.
+        if (useGl_ && !external_)
+        {
+            if (w == main_) window_make_current(w->platform);
+            else window_make_current_on(w->platform, main_->platform);
+        }
         // (RGBA once a colour glyph is on it: the same texture takes the four bytes a pixel, see FontAtlas::dynamicColor)
         if (atlas_.dynamicColor())
             updateTexture(atlas_.dynamicTexture(), atlas_.dynamicPixels(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
