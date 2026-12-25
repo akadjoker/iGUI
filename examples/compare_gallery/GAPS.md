@@ -769,7 +769,7 @@ Fechado depois, no mesmo nível:
 ## P3 — ferramentas e infraestrutura
 
 - [x] **Painel de métricas** (tempos, itens, vértices, draw calls e as lacunas) —
-      é a janela `metricsWindow` do espelho, no menu Tools do demo. Cada
+      é a `Context::metricsWindow`, no menu Tools do espelho. Cada
       janela aparece com os triângulos e os comandos que desenhou.
 - [x] **Editor de tema** em runtime (cores, paddings, raio) por cima de
       `setTheme`, sem recompilar: a janela `styleEditorWindow` edita o `Theme` em

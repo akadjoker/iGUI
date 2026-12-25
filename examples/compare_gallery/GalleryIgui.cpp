@@ -3121,57 +3121,6 @@ void styleEditorWindow(ig::Context& ui)
     ui.endWindow();
 }
 
-// O Metrics/Debugger do demo. O que se mostra é o que o iGUI já mede (os tempos e os
-// vertices do frame, que estão na faixa de cima) e, em vez de uma lista de janelas que
-// ele não sabe fazer, o relatório das lacunas face ao demo.
-void metricsWindow(ig::Context& ui)
-{
-    ig::Context::WindowOptions options;
-    options.saveSettings = false;
-    // Só o "x" (o minimize/maximize de uma janela de ferramentas não faz sentido);
-    // com o p_open em baixo, fechá-la desliga o item do menu Tools.
-    ui.setWindowButtons("Metrics/Debugger###metrics", false, false);
-    const ig::Rect bounds(326.0f, 130.0f, 306.0f, 430.0f);
-    if (!ui.beginWindow("Metrics/Debugger###metrics", bounds, options, &g_panel.showMetrics))
-        return;
-    const gallery::Readout& info = gallery::readout();
-    char line[256];
-    snprintf(line, sizeof(line), "submit %.2f ms   render %.2f ms   gpu %.2f ms",
-            static_cast<double>(info.submitMs), static_cast<double>(info.renderMs),
-            static_cast<double>(info.gpuMs));
-    ui.label(line);
-    item();
-    snprintf(line, sizeof(line), "%d itens   %d vertices   %d draw calls   %d lacunas", info.items,
-            info.vertices, info.drawCalls, info.gaps);
-    ui.label(line);
-    item();
-    ui.separatorText("O QUE O DEMO MOSTRA AQUI E O iGUI NAO EXPOE");
-    ui.bulletText("a lista das janelas com o que cada uma desenhou, as draw lists do frame\n"
-                  "e o item picker: o iGUI conta os vertices e as draw calls do frame todo\n"
-                  "(e o que a faixa de cima mostra), nao por janela");
-    item();
-    ui.bulletText("os caminhos e os numeros do layout (o retangulo de cada widget, o que o\n"
-                  "rato apanhou): existem por dentro, mas nao ha API que os contem");
-    item();
-    ui.separatorText("LACUNAS FACE AO DEMO NESTE FRAME");
-    const int gaps = gallery::gapCount();
-    if (gaps == 0)
-    {
-        ui.label("(nenhuma: so as seccoes desenhadas neste frame contam, e");
-        item();
-        ui.label("estao todas fechadas - abre-as no menu para as ver)");
-        item();
-    }
-    for (int i = 0; i < gaps; ++i)
-    {
-        const gallery::Gap& entry = gallery::gap(i);
-        snprintf(line, sizeof(line), "%s: %s", entry.section, entry.widget);
-        ui.bulletText(line);
-        item();
-    }
-    ui.endWindow();
-}
-
 void aboutWindow(ig::Context& ui)
 {
     ig::Context::WindowOptions options;
@@ -3402,7 +3351,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     // Levam um frame a pegar no tema, tal como no demo, porque o que o Style Editor
     // escreve so vale para o que for submetido a seguir.
     if (g_panel.showStyleEditor) styleEditorWindow(ui);
-    if (g_panel.showMetrics) metricsWindow(ui);
+    if (g_panel.showMetrics) ui.metricsWindow(&g_panel.showMetrics);
     if (g_panel.showDebugLog) ui.debugLogWindow(&g_panel.showDebugLog);
     ui.idStackWindow(&g_panel.showIdStack);
     if (g_panel.showFontInspector && g_atlas)

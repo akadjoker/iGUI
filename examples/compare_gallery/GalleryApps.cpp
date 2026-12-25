@@ -177,7 +177,8 @@ void customRendering(ig::Context& ui, bool* open)
             for (int i = 0; i + 1 < count; i += 2)
                 draw.addLine(ig::Vec2(box.x + lines[i].x, box.y + lines[i].y),
                         ig::Vec2(box.x + lines[i + 1].x, box.y + lines[i + 1].y), color, box, 2.0f);
-            draw.addRect(box, ig::Color(255u, 255u, 255u, 255u), box);
+            const ig::Rect frame(box.x + 0.5f, box.y + 0.5f, box.width - 1.0f, box.height - 1.0f);
+            draw.addRect(frame, ig::Color(255u, 255u, 255u, 255u), box);
             ui.dummy(width, height);
             ui.endTabItem();
         }
