@@ -660,9 +660,15 @@ Continua em falta neste nível:
       *Onde:* `src/Gui.cpp` (`configureTable`, `tableColumnWidth`,
       `measureTableCellWidth`), `tests/test_item_status.cpp`
       (`test_table_sizing_fixed_fit`).
-- [ ] **O resto das tabelas**: `NoPad`/`ContextMenuInBody`, os `TableColumnFlags`
-      por coluna e as tabelas aninhadas (uma tabela dentro de uma célula).
-      *Onde:* `src/Gui.cpp` (`tableColumnX`, `tableColumnWidth`, `beginTable`).
+- [x] **O resto das tabelas**: `TableStyle::columnFlags` dá os `TableColumnFlags` por
+      coluna do modelo (`NoResize`, `NoReorder`, `NoHide`, `NoSort`,
+      `PreferSortDescending`, `NoClip`, `IndentEnable`, `DefaultHide`, `DefaultSort`), com
+      `noPadding` e `contextMenuInBody`; o `DefaultHide` precisa do
+      `tableColumnVisibility`. Uma tabela abre dentro de uma célula de outra, até
+      `kMaxTableDepth` (4) abertas, e a linha de fora cresce para a conter. *O que falta:*
+      a faixa das linhas alternadas só cobre a altura mínima de uma linha alta.
+      *Onde:* `src/Gui.cpp` (`beginTable`, `endTable`, `tableColumnVisibility`),
+      `tests/test_table_options.cpp`.
 - [x] **Um menu que é contentor de layout**: o corpo de um menu aberto tem o seu
       `layout_` (cursor, largura e clip do popup), o `currentDrawList` devolve a
       sobreposição da janela (é onde os itens do menu estão) e o `contentClip` passa

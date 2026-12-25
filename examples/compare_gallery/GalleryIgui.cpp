@@ -1784,12 +1784,12 @@ void sectionPopupsAndModalWindows(ig::Context& ui, gallery::State& s)
 void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
 {
     gap(ui, gallery::Section::TablesAndColumns,
-            "BeginTable com TableSetupColumn/TableHeadersRow/SortableFlags/ContextMenuInBody e "
-            "as tabelas aninhadas (uma tabela dentro de uma celula) - o iGUI tem beginTable/"
-            "tableHeader/tableNextColumn com pesos mutaveis (redimensionamento pelo grip do "
-            "cabecalho), ordenacao pelo cabecalho, colunas escondidas, colunas reordenaveis, "
-            "rolagem propria nos dois eixos (ScrollX/ScrollY) com linhas e colunas presas, e "
-            "as colunas do tamanho do conteudo (SizingFixedFit)");
+            "BeginTable com TableSetupColumn/TableHeadersRow/SortableFlags - o iGUI tem "
+            "beginTable/tableHeader/tableNextColumn com pesos mutaveis (redimensionamento pelo "
+            "grip do cabecalho), ordenacao pelo cabecalho, colunas escondidas, colunas "
+            "reordenaveis, rolagem propria nos dois eixos (ScrollX/ScrollY) com linhas e colunas "
+            "presas, as colunas do tamanho do conteudo (SizingFixedFit), os TableColumnFlags por "
+            "coluna, noPadding, contextMenuInBody e as tabelas aninhadas");
     // A tabela do demo ("Hideable"): o cabeçalho tem um menu de contexto com um
     // checkbox por coluna, e a coluna escondida não ocupa largura (as seguintes
     // fecham o espaço dela). O menu é do chamador, com o openPopup.
@@ -1804,6 +1804,12 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
     // tableColumnIndex diz qual desenhar em cada posição, e é com ele que as
     // células têm de escolher o dado).
     style.reorderable = true;
+    // Flags por coluna do modelo: "Name" não se esconde, "Value" começa a ordenar ao
+    // contrário. O menu das colunas também abre no corpo da tabela.
+    static const unsigned kColumnFlags[3] = { ig::TableColumnFlags::NoHide,
+        ig::TableColumnFlags::PreferSortDescending, ig::TableColumnFlags::None };
+    style.columnFlags = ig::Span<const unsigned>(kColumnFlags, 3);
+    style.contextMenuInBody = true;
     if (ui.beginTable("table", ig::Span<const float>(weights, 3),
                 ig::Span<const bool>(g_panel.tableColumns, 3), style, tableBounds.width))
     {
@@ -1815,14 +1821,6 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
             const int model = ui.tableColumnIndex();
             ui.tableHeader(kColumnNames[model], g_panel.sortColumn, g_panel.sortAscending);
         }
-        // Um clique com o botão direito num cabeçalho abre o menu das colunas (é o
-        // que o tableHoveredColumn diz: qual delas está debaixo do ponteiro).
-        // Um clique com o botão direito no cabeçalho abre o menu: o iGUI não tem um
-        // "foi este botão que desceu?", mas o isPointerButtonDown diz que está
-        // premido e o isKeyPressed-like test do press vem do próprio menu - por isso
-        // abre com o botão direito premido sobre o cabeçalho.
-        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
-            ui.openPopup("table columns");
         item();
         for (int row = 0; row < 4; ++row)
         {
@@ -1838,15 +1836,30 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
                 else
                     snprintf(label, sizeof(label), "nota");
                 ui.label(ig::StringView(label, strlen(label)));
+                // Uma tabela dentro de uma célula: a linha de fora cresce para a conter.
+                if (row == 0 && model == 2 && ui.beginTable("inner", 2))
+                {
+                    for (int cell = 0; cell < 4; ++cell)
+                    {
+                        if (!ui.tableNextColumn()) continue;
+                        ui.label(cell % 2 == 0 ? "chave" : "valor");
+                    }
+                    ui.endTable();
+                }
             }
             item();
         }
+        // Com o botão direito sobre a tabela abre o menu das colunas. No corpo, o
+        // tableHoveredColumn só responde depois da última célula.
+        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
+            ui.openPopup("table columns");
         ui.endTable();
     }
     if (ui.beginPopup("table columns"))
     {
         ui.separatorText("Colunas");
-        for (int column = 0; column < 3; ++column)
+        // A primeira coluna tem NoHide: não vale a pena oferecê-la.
+        for (int column = 1; column < 3; ++column)
         {
             bool shown = g_panel.tableColumns[column];
             if (ui.menuCheckbox(kColumnNames[column], shown)) g_panel.tableColumns[column] = shown;
