@@ -9555,9 +9555,25 @@ bool Context::colorEdit(StringView labelText, Color& value, const Rect& bounds, 
     {
         placeCorners(hue);
         drawHueRing(*drawList, centre, inner, outer, clip);
-        drawList->addTriangleGradient(corner[0], corner[1], corner[2],
-                colorFromHsv(hue, 1.0f, 1.0f, 255u), Color(255u, 255u, 255u, 255u),
-                Color(0u, 0u, 0u, 255u), clip);
+        const Color cornerColor[3] = { colorFromHsv(hue, 1.0f, 1.0f, 255u),
+            Color(255u, 255u, 255u, 255u), Color(0u, 0u, 0u, 255u) };
+        drawList->addTriangleGradient(corner[0], corner[1], corner[2], cornerColor[0],
+                cornerColor[1], cornerColor[2], clip);
+        // A one pixel fade outside each edge.
+        for (int i = 0; i < 3; ++i)
+        {
+            const int j = (i + 1) % 3, opposite = (i + 2) % 3;
+            const Vec2 out((centre.x - corner[opposite].x) / corners,
+                    (centre.y - corner[opposite].y) / corners);
+            Color fadeI = cornerColor[i], fadeJ = cornerColor[j];
+            fadeI.a = fadeJ.a = 0u;
+            const Vec2 outerI(corner[i].x + out.x, corner[i].y + out.y);
+            const Vec2 outerJ(corner[j].x + out.x, corner[j].y + out.y);
+            drawList->addTriangleGradient(corner[i], corner[j], outerJ, cornerColor[i],
+                    cornerColor[j], fadeJ, clip);
+            drawList->addTriangleGradient(corner[i], outerJ, outerI, cornerColor[i], fadeJ, fadeI,
+                    clip);
+        }
         const float colored = saturation * brightness, white = brightness * (1.0f - saturation);
         const float black = 1.0f - brightness;
         saturationValueCursor = Vec2(
@@ -11835,6 +11851,7 @@ bool Context::dragFloatRange2(StringView labelText, float& minimumValue, float& 
     popId();
     // O rótulo fecha a linha (é o TextEx do ImGui).
     sameLine();
+    alignTextToFramePadding();
     label(labelText);
     if (changed) item_.edited = true;
     return changed;
@@ -11865,6 +11882,7 @@ bool Context::dragIntRange2(StringView labelText, int& minimumValue, int& maximu
               changed;
     popId();
     sameLine();
+    alignTextToFramePadding();
     label(labelText);
     if (changed) item_.edited = true;
     return changed;
