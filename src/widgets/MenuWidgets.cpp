@@ -187,7 +187,8 @@ void Menu::refreshActions()
         {
             const Vec2f size = sizeHint();
             rect_.w = size.x;
-            rect_.h = size.y;
+            rect_.h = std::min(size.y, static_cast<float>(app->height()));
+            scrollTo_(scroll_);
         }
     }
     markDirty();
@@ -253,7 +254,7 @@ MenuAction* Menu::action(int idx) const
 float Menu::rowY_(int idx) const
 {
     const auto& t = Theme::instance();
-    float y = rect_.y + 4.0f;
+    float y = rect_.y + 4.0f - scroll_;
     for (int i = 0; i < idx; ++i) y += actions_[i].action->isSeparator() ? kSepH : t.menuItemHeight;
     return y;
 }
@@ -269,7 +270,7 @@ Rect Menu::actionRect(int idx) const
 int Menu::hitItem_(float screenY) const
 {
     const auto& t = Theme::instance();
-    float y = rect_.y + 4.0f;
+    float y = rect_.y + 4.0f - scroll_;
     for (int i = 0; i < static_cast<int>(actions_.size()); ++i)
     {
         float h = actions_[i].action->isSeparator() ? kSepH : t.menuItemHeight;
@@ -302,10 +303,31 @@ float Menu::computeWidth_() const
 
 Widget::Vec2f Menu::sizeHint() const
 {
+    return { computeWidth_(), fullHeight_() };
+}
+
+float Menu::fullHeight_() const
+{
     const auto& t = Theme::instance();
     float h = 8.0f;
     for (const auto& entry : actions_) h += entry.action->isSeparator() ? kSepH : t.menuItemHeight;
-    return { computeWidth_(), h };
+    return h;
+}
+
+void Menu::scrollTo_(float to)
+{
+    const float most = std::max(0.0f, fullHeight_() - rect_.h);
+    to = std::max(0.0f, std::min(to, most));
+    if (to == scroll_) return;
+    scroll_ = to;
+    markDirty();
+}
+
+void Menu::showItem_(int idx)
+{
+    const Rect r = actionRect(idx);
+    if (r.y < rect_.y + 4.0f) scrollTo_(scroll_ - (rect_.y + 4.0f - r.y));
+    else if (r.y + r.h > rect_.y + rect_.h - 4.0f) scrollTo_(scroll_ + r.y + r.h - (rect_.y + rect_.h - 4.0f));
 }
 
 void Menu::exec(float x, float y, Widget* owner)
@@ -330,6 +352,8 @@ void Menu::place_(float x, float y, Widget* owner, bool owned)
     Vec2f sz = sizeHint();
     float sw = static_cast<float>(WidgetApp::instance().width());
     float sh = static_cast<float>(WidgetApp::instance().height());
+    sz.y = std::min(sz.y, sh); // (what does not fit is scrolled to)
+    scroll_ = 0.0f;
     if (x + sz.x > sw) x = sw - sz.x;
     if (y + sz.y > sh) y = sh - sz.y;
     if (x < 0) x = 0;
@@ -370,6 +394,8 @@ void Menu::showSubmenu_(int idx)
     float sw = static_cast<float>(WidgetApp::instance().width());
     float sh = static_cast<float>(WidgetApp::instance().height());
 
+    sz.y = std::min(sz.y, sh);
+    sub->scroll_ = 0.0f;
     float sx = abs.x + abs.w;
     float sy = rowY_(idx);
     if (sx + sz.x > sw) sx = abs.x - sz.x; // flip left
@@ -413,7 +439,7 @@ void Menu::paint(PaintContext& ctx)
     ctx.font.SetBatch(&ctx.text);
     float asc = ctx.font.GetAscender();
 
-    float y = abs.y + 4.0f;
+    float y = abs.y + 4.0f - scroll_;
     for (int i = 0; i < static_cast<int>(actions_.size()); ++i)
     {
         MenuAction* a = actions_[i].action;
@@ -496,6 +522,19 @@ void Menu::paint(PaintContext& ctx)
         y += itemH;
     }
 
+    // An arrow at the end where there is more.
+    const float rest = fullHeight_() - rect_.h - scroll_;
+    for (int end = 0; end < 2; ++end)
+    {
+        if (end ? rest < 0.5f : scroll_ < 0.5f) continue;
+        const float h = 14.0f, top = end ? abs.y + abs.h - h : abs.y, cx = abs.x + abs.w * 0.5f, cy = top + h * 0.5f, d = end ? 3.0f : -3.0f;
+        ctx.fill.SetColor(t.menuBg.r, t.menuBg.g, t.menuBg.b, 255);
+        ctx.fill.Rectangle(abs.x, top, abs.w, h, true);
+        ctx.line.SetColor(t.menuSubmenuArrow.r, t.menuSubmenuArrow.g, t.menuSubmenuArrow.b, 255);
+        ctx.line.Line2D(cx - 5.0f, cy - d, cx, cy + d);
+        ctx.line.Line2D(cx, cy + d, cx + 5.0f, cy - d);
+    }
+
     ctx.popClip();
 
     // Border — outside clip so it draws cleanly over the content
@@ -562,7 +601,7 @@ void Menu::onMouseMove(MouseEvent& e)
     if (idx >= 0 && idx < static_cast<int>(actions_.size()))
     {
         MenuAction* a = actions_[idx].action;
-        if (a->submenu()) showSubmenu_(idx); // open/switch submenu on hover
+        if (a->submenu() && a->isEnabled()) showSubmenu_(idx); // open/switch submenu on hover
         else if (idx != activeSubmenuIdx_)
             hideSubmenu_(); // close submenu when on a non-submenu item
     }
@@ -572,6 +611,101 @@ void Menu::onMouseLeave()
 {
     hoveredIdx_ = -1;
     markDirty();
+}
+
+void Menu::onMouseScroll(MouseEvent& e)
+{
+    if (activeSubmenu_ && activeSubmenu_->popupContains(e.x, e.y))
+    {
+        activeSubmenu_->onMouseScroll(e);
+        return;
+    }
+    e.consumed = true;
+    const float was = scroll_;
+    scrollTo_(scroll_ - e.scrollY * Theme::instance().menuItemHeight * 2.0f);
+    if (scroll_ == was) return;
+    hideSubmenu_();
+    hoveredIdx_ = hitItem_(e.y);
+}
+
+void Menu::choose_(int from, int way)
+{
+    const int n = static_cast<int>(actions_.size());
+    for (int step = 0, i = from; step < n; ++step, i += way)
+    {
+        i = (i + n) % n;
+        if (actions_[i].action->isSeparator() || !actions_[i].action->isEnabled()) continue;
+        hideSubmenu_();
+        hoveredIdx_ = i;
+        showItem_(i);
+        markDirty();
+        return;
+    }
+}
+
+void Menu::onKeyPress(KeyEvent& e)
+{
+    namespace Key = ig::retained::Key;
+    if (e.ctrl || e.alt || e.super || actions_.empty()) return;
+    // The deepest one that is open and has something chosen; Escape and Left close it.
+    if (activeSubmenu_ && activeSubmenu_->hoveredIdx_ >= 0)
+    {
+        activeSubmenu_->onKeyPress(e);
+        if (e.consumed) return;
+        if (e.key == Key::Left || e.key == Key::Escape)
+        {
+            const int at = activeSubmenuIdx_;
+            hideSubmenu_();
+            hoveredIdx_ = at;
+            markDirty();
+            e.consumed = true;
+            return;
+        }
+    }
+    const int n = static_cast<int>(actions_.size());
+    const auto top = [this] { return WidgetApp::instance().popup() == this; };
+    const auto beside = [&](int way)
+    {
+        auto* bar = widget_cast<MenuBar>(WidgetApp::instance().popupOwner());
+        if (bar) bar->openBeside(way);
+    };
+    switch (e.key)
+    {
+    case Key::Down: choose_(hoveredIdx_ < 0 ? 0 : hoveredIdx_ + 1, 1); break;
+    case Key::Up: choose_(hoveredIdx_ < 0 ? n - 1 : hoveredIdx_ - 1, -1); break;
+    case Key::Home: choose_(0, 1); break;
+    case Key::End: choose_(n - 1, -1); break;
+    case Key::Left:
+        if (!top()) return; // (the menu that holds this one closes it)
+        beside(-1);
+        break;
+    case Key::Right:
+    case Key::Return:
+    case Key::KPEnter:
+    case Key::Space:
+    {
+        MenuAction* a = hoveredIdx_ >= 0 && hoveredIdx_ < n ? actions_[hoveredIdx_].action : nullptr;
+        const bool usable = a && a->isEnabled() && !a->isSeparator();
+        if (usable && a->submenu())
+        {
+            showSubmenu_(hoveredIdx_);
+            if (activeSubmenu_) activeSubmenu_->choose_(0, 1);
+            break;
+        }
+        if (e.key == Key::Right)
+        {
+            beside(1);
+            break;
+        }
+        if (!usable) break;
+        e.consumed = true;
+        WidgetApp::instance().closePopup();
+        a->trigger(); // (last: what it does may delete the menu)
+        return;
+    }
+    default: return;
+    }
+    e.consumed = true;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -654,6 +788,13 @@ void MenuBar::openMenu_(int idx)
     auto& e = entries_[idx];
     Rect abs = absoluteRect();
     e.menu->exec(abs.x + e.x, abs.y + abs.h, this);
+}
+
+void MenuBar::openBeside(int way)
+{
+    const int n = static_cast<int>(entries_.size()), open = openMenuIdx_();
+    if (n < 2 || open < 0) return;
+    openMenu_((open + way + n) % n);
 }
 
 void MenuBar::closeMenu_()

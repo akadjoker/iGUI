@@ -275,6 +275,13 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    void onMouseScroll(MouseEvent& e) override;
+    /// Up, Down, Home, End, Enter or Space; Right and Left into and out of a submenu, or to the next menu of the bar.
+    void onKeyPress(KeyEvent& e) override;
+    bool popupTakesKeys() const override
+    {
+        return true;
+    }
 
 private:
     static constexpr float kSepH = 9.0f;
@@ -302,6 +309,11 @@ private:
 
     float rowY_(int idx) const;
     int hitItem_(float screenY) const;
+    float fullHeight_() const;
+    void scrollTo_(float to);
+    void showItem_(int idx);
+    void choose_(int from, int way); // the next one that can be used
+    float scroll_ = 0.0f; // of a menu taller than the window
     float computeWidth_() const;
     void showSubmenu_(int idx);
     void hideSubmenu_();
@@ -432,6 +444,12 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
     void onMouseLeave() override;
+    bool hoveredWithPopup() const override
+    {
+        return true;
+    }
+    /// @brief With a menu open, the one beside it (-1 or 1), round the ends.
+    void openBeside(int way);
 
 private:
     struct Entry

@@ -87,8 +87,9 @@ static void collectFocusable(Widget* w, ct::Vector<Widget*>& out, const Widget* 
 static bool shownForKeyboard(const Widget* w)
 {
     if (!w) return false;
-    for (const Widget* child = w; child->parent(); child = child->parent())
-        if (!child->parent()->childShown(child)) return false;
+    // (a window that was closed and is still in the list is not shown: its fields take no keys)
+    for (const Widget* child = w; child; child = child->parent())
+        if (!child->isVisible() || (child->parent() && !child->parent()->childShown(child))) return false;
     return true;
 }
 
@@ -755,6 +756,35 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
         if (!ownerToggle) closePopup();
     }
 
+    // The menu set on the widget, or on the nearest one it is in: true when one opened.
+    const auto openContextMenu = [&](Widget* from)
+    {
+        for (Widget* w = btn == 1 ? from : nullptr; w; w = w->parent())
+        {
+            if (w->contextMenu())
+            {
+                ContextMenu::show(w->contextMenu(), x, y, w);
+                return true;
+            }
+            // a widget with a menu of its own (a text field's Cut, Copy, Paste...) gets the press, which opens it: a menu of one of its parents does not
+            if (w->ownsContextMenu()) break;
+        }
+        return false;
+    };
+    const auto beginDrag = [&](Widget* from)
+    {
+        if (btn != 0 || s_.dragPending_) return;
+        for (Widget* ds = from; ds; ds = ds->parent())
+        {
+            if (!ds->isDragSource()) continue;
+            s_.dragPending_ = true;
+            s_.dragSource_ = ds;
+            s_.dragStartX_ = x;
+            s_.dragStartY_ = y;
+            break;
+        }
+    };
+
     for (int i = static_cast<int>(s_.floats_.size()) - 1; i >= 0; --i)
     {
         auto* fw = s_.floats_[i];
@@ -763,8 +793,10 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
         if (fwHit)
         {
             bringToFront(fw);
+            if (openContextMenu(fwHit)) return;
             if (fwHit->acceptsFocus() && fwHit->isEnabledInTree() && fwHit != s_.focused_)
                 setFocused(fwHit);
+            beginDrag(fwHit);
             MouseEvent me = makeMouseEvent(x, y, btn);
             bubble(fwHit, me, &Widget::onMousePress);
             // fw may have been removed (and queued for deletion) during the event —
@@ -778,41 +810,10 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
     Widget* hit = hitTest(s_.root_, x, y);
     if (hit)
     {
-        if (btn == 1)
-        {
-            Widget* w = hit;
-            while (w)
-            {
-                if (w->contextMenu())
-                {
-                    ContextMenu::show(w->contextMenu(), x, y, w);
-                    return;
-                }
-                // a widget with a menu of its own (a text field's Cut, Copy, Paste...) gets the press, which opens it: a menu of one of its parents does not
-                if (w->ownsContextMenu()) break;
-                w = w->parent();
-            }
-        }
+        if (openContextMenu(hit)) return;
         if (hit->acceptsFocus() && hit->isEnabledInTree() && hit != s_.focused_) setFocused(hit);
 
-        // Check for drag source on left-button press
-        if (btn == 0 && !s_.dragPending_)
-        {
-            Widget* ds = hit;
-            while (ds)
-            {
-                if (ds->isDragSource())
-                {
-                    s_.dragPending_ = true;
-                    s_.dragSource_ = ds;
-                    s_.dragStartX_ = x;
-                    s_.dragStartY_ = y;
-                    break;
-                }
-                ds = ds->parent();
-            }
-        }
-
+        beginDrag(hit);
         MouseEvent me = makeMouseEvent(x, y, btn);
         bubble(hit, me, &Widget::onMousePress);
         // The handler may have removed the widget, or the window that holds it.
@@ -1040,6 +1041,9 @@ void WidgetApp::warpMouse(float x, float y)
 
 void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
 {
+    // What is under the pointer now: a popup may have opened or closed since it moved.
+    if (!s_.pressedButtons_ && !s_.dragPayload_)
+        if (Widget* hit = topWidgetAt(x, y); hit != s_.hovered_) updateHover(hit);
     if (!s_.hovered_) return;
     MouseEvent me = makeMouseEvent(x, y);
     me.scrollX = sx;
@@ -1129,6 +1133,18 @@ bool WidgetApp::dispatchShortcut(const KeyEvent& e)
 
 void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
 {
+    if (ke.down && s_.popup_ && s_.popup_->popupTakesKeys())
+    {
+        KeyEvent we;
+        we.key = ke.key;
+        we.scancode = ke.scancode;
+        we.shift = ke.shift;
+        we.ctrl = ke.ctrl;
+        we.alt = ke.alt;
+        we.super = ke.super;
+        s_.popup_->onKeyPress(we);
+        if (we.consumed) return;
+    }
     const bool focusedShown = shownForKeyboard(s_.focused_);
     // ── Tab / Shift+Tab focus cycling ────────────────────────────────────
     if (ke.down && ke.key == ig::retained::Key::Tab && !ke.ctrl && !ke.alt)
@@ -1333,6 +1349,9 @@ bool WidgetApp::setStage(const String& name, TransitionType transition, EaseType
     // that is not on screen.
     dropMouseFocus();
     closePopup();
+    // (told to them: a field that comes back with its stage would go on looking as if it had the keys)
+    setFocused(nullptr);
+    updateHover(nullptr);
     s_.focused_ = nullptr;
     s_.hovered_ = nullptr;
     s_.hoverChain_.clear();
@@ -1889,6 +1908,8 @@ Widget* WidgetApp::topWidgetAt(float x, float y)
     {
         Widget* hit = hitTest(s_.popup_, x, y);
         if (!hit && s_.popup_->popupContains(x, y)) hit = s_.popup_;
+        // (the bar of an open menu: over another title that one opens)
+        if (!hit && s_.popupOwner_ && s_.popupOwner_->hoveredWithPopup()) hit = hitTest(s_.popupOwner_, x, y);
         return hit;
     }
     for (int i = static_cast<int>(s_.floats_.size()) - 1; i >= 0; --i)

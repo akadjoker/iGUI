@@ -1000,12 +1000,19 @@ void DataGrid::onMousePress(MouseEvent& e)
         {
             selectedRows_.clear();
             selectedSet_.clear();
-            int lo = std::min(selectedRow_, dataIdx);
-            int hi = std::max(selectedRow_, dataIdx);
-            for (int i = lo; i <= hi; ++i)
+            // The rows between them on the screen, which a sorted column reorders.
+            int anchor = visIdx;
+            for (int v = 0, count = modelRowCount(); v < count; ++v)
+                if (displayRow(v) == selectedRow_)
+                {
+                    anchor = v;
+                    break;
+                }
+            for (int v = std::min(anchor, visIdx); v <= std::max(anchor, visIdx); ++v)
             {
-                selectedRows_.push_back(i);
-                selectedSet_.insert(i);
+                const int row = displayRow(v);
+                selectedRows_.push_back(row);
+                selectedSet_.insert(row);
             }
         }
         else
@@ -2089,6 +2096,11 @@ void TreeGrid::sortChildren(Node* parent)
         std::stable_sort(parent->children.begin(), parent->children.end(), cmp);
         for (auto* c: parent->children) sortChildren(c);
     }
+    else
+    {
+        std::stable_sort(roots_.begin(), roots_.end(), cmp);
+        for (auto* r: roots_) sortChildren(r);
+    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2233,7 +2245,9 @@ void TreeGrid::commitEdit()
     editNode_ = nullptr;
     editCol_ = -1;
     markDirty();
-    if (col < 0 || col >= static_cast<int>(node->cells.size()) || !acceptEdit(node, col, text)) return;
+    if (col < 0 || col >= static_cast<int>(columns_.size())) return;
+    if (col >= static_cast<int>(node->cells.size())) node->cells.resize(static_cast<size_t>(col) + 1); // (a row with fewer cells than columns)
+    if (!acceptEdit(node, col, text)) return;
     node->cells[col] = text;
     cellEdited.emit(node, col); // (last: a handler may take the grid out of the tree)
 }
@@ -2677,7 +2691,7 @@ void TreeGrid::onMousePress(MouseEvent& e)
                 sortCol_ = col;
                 sortOrder_ = DataGrid::SortOrder::Ascending;
             }
-            for (auto* r: roots_) sortChildren(r);
+            sortChildren(nullptr);
             rebuildFlatList();
             markDirty();
             columnSorted.emit(col); // (last: a handler may take the grid out of the tree)

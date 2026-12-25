@@ -124,6 +124,8 @@ void testPythonValues()
         "    def hit(self):\n"
         "        left = self.lives == 1\n"
         "        self.lives = 2\n"
+        "        self.friends: list[Player] = []\n"
+        "        if self.other: pass\n"
         "if speed == 3:\n"
         "    inside = 1\n"
         "else:\n"
@@ -135,7 +137,8 @@ void testPythonValues()
     const Symbol* speed = find(symbols, "speed", SymbolKind::Variable);
     check(speed && speed->parent == -1 && speed->line == 0 && has(symbols, "names"), "python: what the file gives a value, where it is first");
     check(lives && lives->parent == indexOf(symbols, player) && lives->line == 6 && name && name->parent == lives->parent, "python: the fields of a class body");
-    check(symbols.size() == 6 && !has(symbols, "left") && !has(symbols, "else") && !has(symbols, "inside"), "python: once each, and no locals");
+    check(has(symbols, "friends") && !has(symbols, "other"), "python: a field with its type");
+    check(symbols.size() == 7 && !has(symbols, "left") && !has(symbols, "else") && !has(symbols, "inside"), "python: once each, and no locals");
 }
 
 void testCpp()

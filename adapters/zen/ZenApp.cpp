@@ -1062,11 +1062,6 @@ void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
     }
     else if (e.type == EVENT_KEY)
     {
-        if (e.data.key.down && e.data.key.key == KEY_F2 && !accelerated())
-        {
-            raster_.setSamples(raster_.samples() % 4 + 1);
-            return;
-        }
         const int key = sdlKey(e.data.key.key);
         if (key == 0) return;
         const int scancode = key == rt::Key::F1 ? 58 : e.data.key.scancode;

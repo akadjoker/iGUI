@@ -77,6 +77,11 @@ public:
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
+    /// Tab stays in it: what is behind is not worked in while it is open.
+    bool popupHoldsWidgets() const override
+    {
+        return true;
+    }
     void onKeyPress(KeyEvent& e) override;
 
     static constexpr float kWidth = 360.0f;

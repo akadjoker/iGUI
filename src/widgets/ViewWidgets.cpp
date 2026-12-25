@@ -49,7 +49,8 @@ Rect FloatWindow::titleBarRect() const
 
 Rect FloatWindow::contentRect() const
 {
-    return { floatX_, floatY_ + titleBarH_, floatW_, floatH_ - titleBarH_ };
+    const float top = titleBarHeight();
+    return { floatX_, floatY_ + top, floatW_, floatH_ - top };
 }
 
 Rect FloatWindow::closeButtonRect() const
@@ -78,6 +79,17 @@ Widget::Vec2f FloatWindow::sizeHint() const
 
 // ── Layout ───────────────────────────────────────────────────────────────────
 
+void FloatWindow::setDocked(bool docked)
+{
+    if (docked_ == docked) return;
+    docked_ = docked;
+    dragging_ = resizing_ = false;
+    hoveredBtn_ = 0;
+    if (docked) setMinimized(false);
+    layout();
+    markDirty();
+}
+
 void FloatWindow::layout()
 {
     float fh = minimized_ ? titleBarH_ : floatH_;
@@ -87,7 +99,7 @@ void FloatWindow::layout()
     {
         const float pad = 2.0f;
         content_->setRect(
-                { pad, titleBarH_ + pad, floatW_ - pad * 2.0f, floatH_ - titleBarH_ - pad * 2.0f });
+                { pad, titleBarHeight() + pad, floatW_ - pad * 2.0f, floatH_ - titleBarHeight() - pad * 2.0f });
         content_->layout();
     }
 }
@@ -99,6 +111,18 @@ void FloatWindow::paint(PaintContext& ctx)
     if (!visible_) return;
 
     const auto& t = Theme::instance();
+    if (docked_)
+    {
+        ctx.fill.SetColor(t.floatBg.r, t.floatBg.g, t.floatBg.b, t.floatBg.a);
+        ctx.fillRect(floatX_, floatY_, floatW_, floatH_);
+        if (content_)
+        {
+            ctx.pushClip(contentRect());
+            content_->paint(ctx);
+            ctx.popClip();
+        }
+        return;
+    }
     float fh = minimized_ ? titleBarH_ : floatH_;
 
     // ── Window background + rounded border ──────────────────────────────
@@ -198,7 +222,8 @@ void FloatWindow::paint(PaintContext& ctx)
 
 void FloatWindow::onMousePress(MouseEvent& e)
 {
-    if (e.button != 0) return;
+    // (the content is a child: what is over it got the event before this window did)
+    if (docked_ || e.button != 0) return;
 
     // Close button
     if (closable_ && closeButtonRect().contains(e.x, e.y))
@@ -237,11 +262,7 @@ void FloatWindow::onMousePress(MouseEvent& e)
         dragOffX_ = e.x - floatX_;
         dragOffY_ = e.y - floatY_;
         e.consumed = true;
-        return;
     }
-
-    // Forward to content
-    if (content_ && !minimized_) content_->onMousePress(e);
 }
 
 void FloatWindow::onMouseRelease(MouseEvent& e)
@@ -256,9 +277,7 @@ void FloatWindow::onMouseRelease(MouseEvent& e)
     {
         resizing_ = false;
         e.consumed = true;
-        return;
     }
-    if (content_ && !minimized_) content_->onMouseRelease(e);
 }
 
 void FloatWindow::onMouseMove(MouseEvent& e)
@@ -283,6 +302,8 @@ void FloatWindow::onMouseMove(MouseEvent& e)
         return;
     }
 
+    if (docked_) return;
+
     // Button hover tracking
     int old = hoveredBtn_;
     hoveredBtn_ = 0;
@@ -290,8 +311,6 @@ void FloatWindow::onMouseMove(MouseEvent& e)
     else if (minimizable_ && minimizeButtonRect().contains(e.x, e.y))
         hoveredBtn_ = 2;
     if (hoveredBtn_ != old) markDirty();
-
-    if (content_ && !minimized_) content_->onMouseMove(e);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

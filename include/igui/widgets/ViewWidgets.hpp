@@ -139,7 +139,20 @@ public:
     /// @brief Get the title bar height.
     float titleBarHeight() const
     {
-        return titleBarH_;
+        return docked_ ? 0.0f : titleBarH_;
+    }
+
+    /// @brief A docked window is only its content: no title bar, buttons, border or resize grip. Whoever docks it gives it its
+    ///        rectangle (setFloatPos, setFloatSize) and shows its title elsewhere.
+    void setDocked(bool docked);
+    bool isDocked() const
+    {
+        return docked_;
+    }
+    /// @brief True while the user drags the window by its title bar.
+    bool isDragged() const
+    {
+        return dragging_;
     }
 
     // ── Signals ──────────────────────────────────────────────────────────
@@ -170,6 +183,7 @@ private:
     bool minimizable_ = true;
     bool resizable_ = true;
     bool minimized_ = false;
+    bool docked_ = false;
 
     // Drag state
     bool dragging_ = false;

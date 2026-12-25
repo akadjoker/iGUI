@@ -365,7 +365,7 @@ void trackTripleQuotes(const String& line, char& open)
     }
 }
 
-// "self.name =" (also "+=" and friends, not "=="): a field of the class the
+// "self.name =" (also "+=" and friends, not "=="), or a statement "self.name: type": a field of the class the
 // method belongs to, listed once.
 void scanSelfAssignments(const String& line, int lineIndex, int classIndex, ct::Vector<Symbol>& out)
 {
@@ -382,14 +382,17 @@ void scanSelfAssignments(const String& line, int lineIndex, int classIndex, ct::
             continue;
         }
         size_t j = i + 5;
+        const bool statement = skipBlanks(line, 0) == i;
         const String name = identifierAt(line, j);
         i = j;
         if (name.empty())
             continue;
         size_t k = skipBlanks(line, j);
+        const size_t typed = k < n && line[k] == ':' ? skipBlanks(line, k + 1) : n;
+        const bool annotated = statement && typed < n && line[typed] != '#';
         if (k < n && (line[k] == '+' || line[k] == '-' || line[k] == '*' || line[k] == '/'))
             ++k;
-        if (k >= n || line[k] != '=' || (k + 1 < n && line[k + 1] == '='))
+        if (!annotated && (k >= n || line[k] != '=' || (k + 1 < n && line[k + 1] == '=')))
             continue;
         bool seen = false;
         for (size_t s = 0; s < out.size() && !seen; ++s)

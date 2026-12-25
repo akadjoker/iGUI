@@ -197,7 +197,7 @@ void Dialog::onKeyPress(KeyEvent& e)
         e.consumed = true;
     }
     // Enter → accept
-    else if (e.key == ig::retained::Key::Return)
+    else if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         for (auto& b: buttons_)
             if (b.role == Role::Accept)
@@ -530,6 +530,8 @@ MessageBox::MessageBox(const String& title, const String& message, Buttons butto
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    // The window's close button answers as Escape does.
+    closed.connect([this] { close(buttons_ == Ok ? ResultOk : ResultCancel); });
 
     float fw = 400, fh = 180;
     setFloatSize(fw, fh);
@@ -689,6 +691,17 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
         choose(firstWithRole(Role::Cancel));
         return;
     }
+    if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter || e.key == ig::retained::Key::Space)
+    {
+        const auto& them = buttons_->children(); // a plain button leaves these keys to its window
+        for (int i = 0; i < static_cast<int>(them.size()); ++i)
+        {
+            if (!them[i]->isFocused()) continue;
+            e.consumed = true;
+            choose(i);
+            return;
+        }
+    }
     if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         const int answer = firstWithRole(Role::Default);
@@ -698,6 +711,24 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
             choose(answer);
             return;
         }
+    }
+    // Left and Right go from button to button; Enter or Space presses the one that has the keys. The first move is from the
+    // one Enter or Escape would press.
+    const int way = e.ctrl || e.alt || e.super ? 0 : e.key == ig::retained::Key::Left ? -1 : e.key == ig::retained::Key::Right ? 1 : 0;
+    const auto& all = buttons_->children();
+    const int count = static_cast<int>(all.size());
+    if (way && count)
+    {
+        e.consumed = true;
+        int at = -1;
+        for (int i = 0; i < count; ++i)
+            if (all[i]->isFocused()) at = i;
+        if (at < 0) at = firstWithRole(Role::Default);
+        if (at < 0) at = firstWithRole(Role::Cancel);
+        if (at < 0) at = way > 0 ? -1 : count;
+        at += way;
+        WidgetApp::instance().setFocused(all[at < 0 ? 0 : at >= count ? count - 1 : at]);
+        return;
     }
     FloatWindow::onKeyPress(e);
 }
@@ -713,6 +744,7 @@ InputBox::InputBox(const String& title, const String& prompt)
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    closed.connect([this] { onCancel(); });
 
     float fw = 440, fh = 236;
     setFloatSize(fw, fh);
