@@ -83,6 +83,86 @@ static void dynamicText()
     }
 }
 
+// Text of the two rows of a window of 320 x 96. With `late` the second row changes to it after the first frames.
+static bool rowsOfText(const char* second, const char* late, ct::Vector<uint32_t>& out)
+{
+    ig::zen::App::Config config;
+    config.title = "iGUI late glyph test";
+    config.width = 320;
+    config.height = 96;
+    config.preferOpenGL = false;
+    config.vsync = false;
+    config.showStats = false;
+    config.defaultDynamicPage = true;
+
+    ig::zen::App zen;
+    zen.setMaxIdleWait(4);
+    if (!zen.create(config)) return false;
+    Theme::instance().fontSize = 22.0f;
+    Widget* root = zen.widgets().addStage("late");
+    auto* column = root->createChild<BoxLayout>(LayoutDir::Vertical);
+    column->setStretch(1);
+    column->setSpacing(4);
+    column->setPadding(6);
+    column->createChild<Label>(String("Hamburgefonstiv"));
+    auto* row = column->createChild<Label>(String(second));
+    zen.widgets().setTransition(TransitionType::None, 0.0f);
+    zen.widgets().setStage("late");
+    TextureHandle page;
+    zen.setAfterRenderCallback([&page]() {
+        const DrawData* data = GetDrawData();
+        for (size_t i = 0; i < data->passes.size(); ++i)
+            for (size_t k = 0; k < data->passes[i].list->commands().size(); ++k)
+                if (data->passes[i].list->commands()[k].indexCount > 0)
+                    page = data->passes[i].list->commands()[k].texture;
+    });
+    for (int frame = 0; frame < 10 && zen.pump(); ++frame)
+    {
+    }
+    if (late)
+    {
+        // The page is wiped behind the atlas's back, but for the white texel in its corner: what shows after this was sent after it.
+        const int side = 1024, corner = 1;
+        unsigned char* blank = static_cast<unsigned char*>(calloc(static_cast<size_t>(side), static_cast<size_t>(side)));
+        check(blank && zen.gl().updateTextureA8Region(page, blank, corner, 0, side - corner, side, side), "the page of glyphs is wiped");
+        free(blank);
+        row->setText(String(late));
+        for (int frame = 0; frame < 10 && zen.pump(); ++frame)
+        {
+        }
+    }
+    int width = 0, height = 0;
+    const bool read = zen.readWindowPixels(out, width, height) && width == 320 && height == 96;
+    check(read, "the window of the late glyphs is read back");
+    zen.setAfterRenderCallback(ct::Function<void()>());
+    return read;
+}
+
+// A glyph first used in a later frame: only its part of the page is sent, and it looks as it does when it is there from the start.
+static void lateGlyphs()
+{
+    const char* text = "\xd0\xa9 \xd0\xae W 789";
+    ct::Vector<uint32_t> whole, late;
+    if (!rowsOfText(text, nullptr, whole) || !rowsOfText("xyz", text, late))
+    {
+        fprintf(stderr, "test_zen_screenshot_gl: no window for the late glyphs, skipped\n");
+        return;
+    }
+    const int split = 36; // under the tail of the g of the first row
+    int oldRow = 0, newRow = 0, different = 0;
+    for (int y = 0; y < 96; ++y)
+        for (int x = 0; x < 320; ++x)
+        {
+            const size_t i = static_cast<size_t>(y) * 320 + x;
+            if (late[i] != late[0]) (y < split ? oldRow : newRow) += 1;
+            if (y >= split && late[i] != whole[i]) ++different;
+        }
+    check(newRow > 80, "glyphs first used in a later frame are drawn");
+    check(different == 0, "and are the same pixels as when they were there from the first frame");
+    check(oldRow == 0, "only the part of the page that changed was sent (the wiped glyphs stay wiped)");
+    if (failures) fprintf(stderr, "old row %d, new row %d, different %d\n", oldRow, newRow, different);
+}
+
 int main()
 {
     // first of all: no window on a display that is not a throwaway one
@@ -175,6 +255,7 @@ int main()
         return 1;
     }
     dynamicText();
+    lateGlyphs();
     if (failures)
     {
         fprintf(stderr, "%d failure(s)\n", failures);
