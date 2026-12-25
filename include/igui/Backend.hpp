@@ -10,7 +10,11 @@ enum class PointerCursor : uint8_t
     Arrow,
     Hand,
     ResizeHorizontal,
-    ResizeVertical
+    ResizeVertical,
+    TextInput,
+    Move,
+    Crosshair,
+    NotAllowed
 };
 
 struct TextMetrics

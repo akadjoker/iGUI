@@ -260,6 +260,51 @@ void testRing()
     check(countOf(s.context, Kind::FocusChanged) == 0, "what was focused is not news");
 }
 
+struct ClipBackend : ig::TestBackend
+{
+    ig::String copied;
+    bool setClipboardText(ig::StringView text) override
+    {
+        copied = ig::String(text.data(), text.size());
+        return true;
+    }
+};
+
+void testWindow()
+{
+    ClipBackend backend;
+    ig::Context context(backend);
+    ig::Harness harness(context);
+    bool open = true;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("main", ig::Rect(700.0f, 0.0f, 300.0f, 300.0f)))
+        {
+            c.button("same");
+            c.button("same");
+        }
+        c.endWindow();
+        c.debugLogWindow(&open);
+    };
+    harness.frame(build);
+    check(!context.debugLog(), "the window alone does not record");
+    const size_t empty = harness.frame(build).vertices.size();
+    context.setDebugLog(true);
+    for (int i = 0; i < 4; ++i) harness.frame(build);
+    check(countOf(context, Kind::IdClash, "same") == 1, "the window has no clashes of its own");
+    check(countOf(context, Kind::IdClash) == 1, "... whatever their label");
+    check(harness.frame(build).vertices.size() > empty, "the entries are drawn");
+
+    // Copy is the last control of its row: from the right, it is the first one hit.
+    for (float y = 116.0f; y < 140.0f && backend.copied.size() == 0u; y += 6.0f)
+        for (float x = 495.0f; x > 330.0f && backend.copied.size() == 0u; x -= 10.0f)
+            harness.click(x, y, build);
+    check(backend.copied.size() > 0u, "Copy sends the log to the clipboard");
+    open = false;
+    harness.frame(build);
+    check(context.frameStats().windows == 1u, "closed: not submitted");
+}
+
 void testConfigDefaults()
 {
     ig::TestBackend backend;
@@ -388,6 +433,7 @@ int main()
     testClash();
     testActions();
     testRing();
+    testWindow();
     testConfigDefaults();
     testConfigUsed();
     if (gFailures == 0) printf("context debug tests passed\n");

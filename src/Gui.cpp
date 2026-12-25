@@ -1916,6 +1916,8 @@ bool Context::beginWindow(StringView title, const Rect& initialBounds, const Win
     const WidgetId id = hashText(title);
     WindowState* window = getOrCreateWindow(id, title, initialBounds);
     if (!window) return false;
+    if (window->title.size() != title.size() || memcmp(window->title.data(), title.data(), title.size()) != 0)
+        window->title = String(title.data(), title.size());
     // The buttons of the title bar have no label of their own.
     if (debug_) debugLabel(title);
 
@@ -5953,13 +5955,49 @@ bool Context::beginContextMenu(StringView idText, const Rect& bounds)
 {
     WindowState* window = currentWindow();
     if (!window) return false;
-    const WidgetId id = combineIds(makeWidgetId(idText), 0x434f4e54455854ull);
+    return contextMenu(combineIds(makeWidgetId(idText), 0x434f4e54455854ull), contentRect(bounds), true, false);
+}
+
+bool Context::beginItemContextMenu(StringView idText)
+{
+    if (!currentWindow()) return false;
+    const WidgetId id = idText.empty() ? item_.id : makeWidgetId(idText);
+    if (id == InvalidWidgetId) return false;
+    return contextMenu(combineIds(id, 0x4954454d435458ull), item_.bounds, true, true);
+}
+
+bool Context::beginWindowContextMenu(StringView idText, bool overItems)
+{
+    if (!currentWindow()) return false;
+    // A menu submitted this frame and still open belongs to an item, or has the press inside it.
+    const bool taken = openContextMenu_ != InvalidWidgetId && openMenuFrame_ == frameNumber_;
+    return contextMenu(combineIds(makeWidgetId(idText), 0x57494e435458ull), contentClip(),
+            !taken && (overItems || (!menuWasOpenAtFrameStart_ && !isAnyItemHovered())), true);
+}
+
+// A press outside an open menu, with nothing else open: it closes that menu and may open another.
+bool Context::pressedPastMenu(const Rect& visible, uint32_t button) const
+{
+    if (!pointer_.pressed[button] || inputBlockedByModal() || !menuWasOpenAtFrameStart_) return false;
+    if (comboWasOpenAtFrameStart_ || dockTabListWasOpenAtFrameStart_) return false;
+    for (int i = 0; i < popupDepth_; ++i)
+        if (popups_[i].wasOpenAtFrameStart) return false;
+    const Vec2& position = pointer_.pressedPosition[button];
+    return contains(visible, position) && currentWindow_ != WindowHandle() &&
+           currentWindow_ == topWindowAt(position) && !contains(menuBarBounds_, position) &&
+           !contains(menuPopupBoundsAtFrameStart_, position) && !insideSubMenus(position);
+}
+
+// target in absolute coordinates; canOpen false only keeps a menu already open; pastMenus also
+// opens on the press that closes another menu.
+bool Context::contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus)
+{
     const float popupWidth = menuWidthId_ == id ? menuPopupWidth_ : theme_.menuMinWidth;
-    const Rect target = contentRect(bounds);
     const Rect visible = intersect(target, contentClip());
     const uint32_t right = buttonIndex(PointerButton::Right);
     const uint32_t left = buttonIndex(PointerButton::Left);
-    const bool openedNow = pointerPressedIn(visible, right);
+    const bool openedNow = canOpen && (pointerPressedIn(visible, right) ||
+                                              (pastMenus && pressedPastMenu(visible, right)));
     if (openedNow)
     {
         openContextMenu_ = id;
@@ -11428,6 +11466,88 @@ void Context::metricsWindow(bool* open)
     endWindow();
 }
 
+namespace
+{
+const char* debugEventName(DebugEvent kind)
+{
+    switch (kind)
+    {
+        case DebugEvent::Pressed: return "pressed";
+        case DebugEvent::Clicked: return "clicked";
+        case DebugEvent::Activated: return "activated";
+        case DebugEvent::Deactivated: return "deactivated";
+        case DebugEvent::FocusChanged: return "focus";
+        case DebugEvent::PopupOpened: return "popup opened";
+        case DebugEvent::PopupClosed: return "popup closed";
+        case DebugEvent::WindowRaised: return "window raised";
+        case DebugEvent::IdClash: return "ID CLASH";
+        case DebugEvent::None: break;
+    }
+    return "";
+}
+
+int debugEntryText(const DebugEntry& entry, char* out, size_t size)
+{
+    return snprintf(out, size, "%llu  %s  %llx  %s", static_cast<unsigned long long>(entry.frame),
+            debugEventName(entry.kind), static_cast<unsigned long long>(entry.id), entry.label);
+}
+} // namespace
+
+void Context::debugLogWindow(bool* open)
+{
+    if (open && !*open) return;
+    WindowOptions options;
+    options.minimumSize = Vec2(260.0f, 160.0f);
+    if (beginWindow("Debug Log", Rect(80.0f, 80.0f, 420.0f, 320.0f), options, open))
+    {
+        bool record = debugLog();
+        if (checkbox("Record", record)) setDebugLog(record);
+        sameLine();
+        checkbox("Only ID clashes", debugClashesOnly_);
+        sameLine();
+        if (smallButton("Clear")) clearDebugLog();
+        sameLine();
+        const bool copy = smallButton("Copy");
+
+        int shown[DebugState::kCapacity];
+        int count = 0;
+        for (int i = 0; i < debugLogCount(); ++i)
+            if (!debugClashesOnly_ || debugLogEntry(i).kind == DebugEvent::IdClash) shown[count++] = i;
+
+        char text[128];
+        if (copy)
+        {
+            String all;
+            for (int i = 0; i < count; ++i)
+            {
+                debugEntryText(debugLogEntry(shown[i]), text, sizeof(text));
+                all.append(text);
+                all.append("\n");
+            }
+            backend_.setClipboardText(all);
+        }
+
+        const float rowHeight = theme_.fontSize + 6.0f;
+        const Rect area = contentClip();
+        const float height = area.y + area.height - layout_.cursor.y - theme_.padding;
+        int first = 0, last = 0;
+        if (beginVirtualList("entries", count, rowHeight, height, first, last))
+        {
+            if (scrollY() >= maximumScrollY() - 1.0f) setScrollY(static_cast<float>(count) * rowHeight);
+            for (int i = first; i < last; ++i)
+            {
+                const DebugEntry entry = debugLogEntry(shown[i]);
+                debugEntryText(entry, text, sizeof(text));
+                const Rect row = virtualListItemRect(i);
+                textItem(text, entry.kind == DebugEvent::IdClash ? theme_.msgBoxWarning : theme_.textColor,
+                        Vec2(row.x + 4.0f, row.y + 3.0f));
+            }
+            endVirtualList();
+        }
+    }
+    endWindow();
+}
+
 bool Context::inputText(StringView labelText, String& value, float width, unsigned flags)
 {
     return inputTextWithHint(labelText, StringView(), value, width, flags);
@@ -11808,13 +11928,18 @@ bool Context::beginDockSpaceInternal(StringView idText, const Rect& outer, const
     if (!dockSpace)
     {
         DockSpaceState state;
-        state.name = window->title;
+        state.name = window->key;
         state.name.push_back('/');
         state.name.append(idText.data(), idText.size());
         const String section = dockStateSection(state.name);
-        const String legacy = dockStateSection(idText);
-        if (!section.empty() && !legacy.empty())
+        // Names of older files: with the whole title of a "###id" window, and without the window.
+        String titled = window->title;
+        titled.push_back('/');
+        titled.append(idText.data(), idText.size());
+        const String legacies[] = { dockStateSection(titled), dockStateSection(idText) };
+        for (const String& legacy: legacies)
         {
+            if (section.empty() || legacy.empty()) continue;
             const char* keys[] = { "left_width", "right_width", "bottom_height" };
             for (const char* key: keys)
                 if (windowState_.get(section, key).empty() &&
@@ -15025,6 +15150,8 @@ WindowState* Context::getOrCreateWindow(WidgetId id, StringView title, const Rec
     WindowState state;
     state.id = id;
     state.title = String(title.data(), title.size());
+    const StringView key = idLabel(title);
+    state.key = String(key.data(), key.size());
     state.bounds = bounds;
     state.zOrder = nextZOrder_++;
     // Uma janela nova está por cima de tudo: quem está debaixo do ponteiro mudou.
@@ -15053,7 +15180,9 @@ WindowState* Context::getOrCreateWindow(WidgetId id, StringView title, const Rec
     saved.y = bounds.y;
     saved.w = bounds.width;
     saved.h = bounds.height;
-    if (created && windowState_.getWindow(created->title, saved))
+    // By the whole title is how files of before kept a "###id" window.
+    if (created && (windowState_.getWindow(created->key, saved) ||
+                           windowState_.getWindow(created->title, saved)))
         applyWindowGeometry(*created, saved);
     return created;
 }
@@ -15128,7 +15257,8 @@ bool Context::loadWindowState()
     {
         if (!window.saveSettings) continue;
         WindowGeometry geometry;
-        if (windowState_.getWindow(window.title, geometry)) applyWindowGeometry(window, geometry);
+        if (windowState_.getWindow(window.key, geometry) || windowState_.getWindow(window.title, geometry))
+            applyWindowGeometry(window, geometry);
     }
     return loaded;
 }
@@ -15140,7 +15270,7 @@ bool Context::saveWindowState()
         if (!window.saveSettings) continue;
         WindowGeometry geometry;
         windowGeometryOf(window, geometry);
-        windowState_.putWindow(window.title, geometry);
+        windowState_.putWindow(window.key, geometry);
     }
     // A dock space keeps the sizes its regions were dragged to and which panel
     // sits in which of them.
@@ -15165,6 +15295,7 @@ bool Context::removeWindow(StringView title)
     windowsById_.erase(id);
     windowButtons_.erase(id);
     windowState_.removeWindow(title);
+    windowState_.removeWindow(idLabel(title));
     for (ct::Vector<WindowHandle>::size_type i = 0u; i < windowOrder_.size(); ++i)
     {
         if (windowOrder_[i] == removed)

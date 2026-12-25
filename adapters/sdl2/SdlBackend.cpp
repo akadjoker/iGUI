@@ -569,8 +569,9 @@ void Backend::setPointerCursor(PointerCursor cursor)
     }
     const int index = static_cast<int>(cursor) - 1;
     const SDL_SystemCursor shapes[] = {SDL_SYSTEM_CURSOR_HAND, SDL_SYSTEM_CURSOR_SIZEWE,
-        SDL_SYSTEM_CURSOR_SIZENS};
-    if (index < 0 || index >= 3) return;
+        SDL_SYSTEM_CURSOR_SIZENS, SDL_SYSTEM_CURSOR_IBEAM, SDL_SYSTEM_CURSOR_SIZEALL,
+        SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_NO};
+    if (index < 0 || index >= 7) return;
     if (!cursors_[index]) cursors_[index] = SDL_CreateSystemCursor(shapes[index]);
     if (cursors_[index]) SDL_SetCursor(cursors_[index]);
 }

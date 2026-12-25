@@ -90,6 +90,7 @@ struct Panel
     // As janelas do menu Tools (são janelas como as do demo: o Tools abre-as por
     // fora da janela do demo).
     bool showMetrics;
+    bool showDebugLog;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -140,6 +141,7 @@ struct Panel
               showLeadingTabButton(true),
               showTrailingTabButton(true),
               showMetrics(false),
+              showDebugLog(false),
               showStyleEditor(false),
               showAbout(false),
               styleBackup(),
@@ -2640,6 +2642,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             // Abrir é isto; fechar é o "x" da própria janela (como no demo, em que
             // o p_open é que manda): por isso um item não é um interruptor.
             if (ui.menuItem("Metrics/Debugger")) g_panel.showMetrics = true;
+            if (ui.menuItem("Debug Log")) g_panel.showDebugLog = true;
             if (ui.menuItem("Style Editor")) g_panel.showStyleEditor = true;
             if (ui.menuItem("About Dear iGUI")) g_panel.showAbout = true;
             item();
@@ -2721,6 +2724,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     // escreve so vale para o que for submetido a seguir.
     if (g_panel.showStyleEditor) styleEditorWindow(ui);
     if (g_panel.showMetrics) metricsWindow(ui);
+    if (g_panel.showDebugLog) ui.debugLogWindow(&g_panel.showDebugLog);
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

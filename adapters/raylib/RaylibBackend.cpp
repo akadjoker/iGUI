@@ -552,6 +552,10 @@ void Backend::setPointerCursor(PointerCursor cursor)
         case PointerCursor::Hand: ::SetMouseCursor(MOUSE_CURSOR_POINTING_HAND); break;
         case PointerCursor::ResizeHorizontal: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_EW); break;
         case PointerCursor::ResizeVertical: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_NS); break;
+        case PointerCursor::TextInput: ::SetMouseCursor(MOUSE_CURSOR_IBEAM); break;
+        case PointerCursor::Move: ::SetMouseCursor(MOUSE_CURSOR_RESIZE_ALL); break;
+        case PointerCursor::Crosshair: ::SetMouseCursor(MOUSE_CURSOR_CROSSHAIR); break;
+        case PointerCursor::NotAllowed: ::SetMouseCursor(MOUSE_CURSOR_NOT_ALLOWED); break;
         case PointerCursor::Arrow: ::SetMouseCursor(MOUSE_CURSOR_ARROW); break;
     }
 }

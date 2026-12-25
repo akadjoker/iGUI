@@ -30,7 +30,10 @@ namespace ig
 struct WindowState
 {
     WidgetId id;
+    // As beginWindow gave it this frame, and the part that names the window in the
+    // state file (the "###id" when there is one).
     String title;
+    String key;
     Rect bounds;
     Rect restoreBounds;
     bool maximized = false;
@@ -1101,6 +1104,13 @@ public:
     // Opens a popup at the pointer on a right click over bounds. Use menuItem()
     // and menuSeparator(), then close it with endContextMenu().
     bool beginContextMenu(StringView id, const Rect& bounds);
+    /// @brief The context menu of the last item, after its widget. Without an id it
+    ///        takes the item's own; a label has none, so give it one.
+    bool beginItemContextMenu(StringView id = StringView());
+    /// @brief The context menu of the current window, at the end of its content. It
+    ///        gives way to the menus of the items; overItems false also leaves out
+    ///        the widgets that have none, so it is the menu of the empty space.
+    bool beginWindowContextMenu(StringView id = "window", bool overItems = true);
     void endContextMenu();
     // ── Popups ───────────────────────────────────────────────────────────────
     // Um popup de conteúdo livre, preso a um id (o OpenPopup/BeginPopup do ImGui):
@@ -1235,6 +1245,9 @@ public:
             SplitterSide side = SplitterSide::First);
     // The cursor requested by the widgets submitted for the current frame.
     PointerCursor pointerCursor() const { return pointerCursor_; }
+    /// @brief The cursor for this frame, for a widget of the application: call it in
+    ///        every frame the pointer is over it. The last call of the frame wins.
+    void setPointerCursor(PointerCursor cursor) { pointerCursor_ = cursor; }
     // Transparent editor overlay for a 2D transform inside bounds.
     bool gizmo2D(StringView id, Transform2D& transform, Gizmo2DMode mode, const Rect& bounds,
             const Gizmo2DOptions& options = Gizmo2DOptions());
@@ -1651,6 +1664,10 @@ public:
     }
     // A window with the frame's cost, the state of the input and the windows.
     void metricsWindow(bool* open = nullptr);
+    /// @brief A window with the debug log (see setDebugLog): recording on and off,
+    ///        only the clashing ids, clear and copy. The list follows its end while
+    ///        it is scrolled there. Opening it records nothing by itself.
+    void debugLogWindow(bool* open = nullptr);
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
@@ -3114,7 +3131,10 @@ private:
     };
     struct DebugState;
     DebugState* debug_ = nullptr;
+    bool debugClashesOnly_ = false;
     void debugNote(DebugEvent kind, WidgetId id);
+    bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus);
+    bool pressedPastMenu(const Rect& visible, uint32_t button) const;
     void debugSubmit(WidgetId id, unsigned role);
     void debugLabel(StringView text) const;
     void debugEndFrame();

@@ -199,7 +199,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `MenuItem`/`BeginMenu` dentro de um popup ou de uma janela | `menuItem`/`menuCheckbox`/`menuSeparator`/`beginSubMenu` | existe: num popup os itens são linhas do layout dele (uma faixa da altura do item, com o mesmo realce e o atalho à direita), e num menu continuam a ser as faixas encostadas às bordas; o submenu abre ao lado do item, com a caixa por cima do popup |
 | `BeginPopup(..., ImGuiWindowFlags_MenuBar)` (um popup com barra de menus) | `beginMenuBar(rect)` dentro do `beginPopup` | existe (a barra leva o rect do chamador, como em todo o iGUI), e um clique nos itens desse menu não fecha o popup: o menu é dele, e os itens saem fora da caixa do popup |
 | `BeginPopupModal`/`EndPopup`/`CloseCurrentPopup` | `beginPopupModal(titulo, p_open)`/`endPopup`/`closeCurrentPopup` | existe: abre-se com o `openPopup` do título, sai centrado, com barra de título própria (e um X quando o chamador dá o `bool *open`), desenhado por cima de todas as janelas e com o resto da interface atrás de um véu; fecha com o Escape, o X ou o `closeCurrentPopup` - e **não** fecha com um clique fora (é o que o distingue de um popup, e o que trava os atalhos enquanto está aberto). A `messageBox` e a `beginDialog` continuam a ser as caixas de OK/Cancelar |
-| `BeginPopupContextItem`/`Window`/`Void` | `beginContextMenu(id, rect)` | parcial: precisa do rect à mão; não há as variantes do último item, da janela ou do vazio |
+| `BeginPopupContextItem`/`Window`/`Void` | `beginItemContextMenu(id)`, `beginWindowContextMenu(id, overItems)`, `beginContextMenu(id, rect)` | parcial: falta a variante fora de todas as janelas (`Void`) |
 | `BeginTooltip` como popup | — | **não existe** |
 
 ## Menus
@@ -300,7 +300,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | Demo do ImGui | iGUI | Estado |
 | --- | --- | --- |
 | `IsKeyPressed/IsKeyDown/IsKeyReleased/IsKeyChordPressed`, `GetKeyPressedAmount` | `isKeyPressed`/`isKeyDown`/`isKeyReleased`/`shortcut` | existe para letras, algarismos, F1 a F12, modificadores e a pontuação comum; falta o `GetKeyPressedAmount` |
-| `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `isPointerDoubleClicked`, `pointerPosition`, `pointerPressedPosition`, `pointerCursor` (só lê) | parcial: o arrasto é a diferença das posições; não há clique/largada sem rect nem `SetMouseCursor` |
+| `IsMouseDown/Clicked/DoubleClicked/Dragging/Hovered`, `GetMouseDragDelta`, `SetMouseCursor` | `isPointerButtonDown`, `isPointerDoubleClicked`, `pointerPosition`, `pointerPressedPosition`, `setPointerCursor` | parcial: o arrasto é a diferença das posições; não há clique/largada sem rect |
 | `NavEnableKeyboard/Gamepad`, `SetKeyboardFocusHere` | `setKeyboardNavigation`, `setKeyboardFocusHere` | existe: as setas andam entre os widgets da janela com foco, o Enter usa-os e a esquerda/direita mexe num slider ou num drag. O comando entra como setas/Enter/Escape. Ctrl+Tab troca de janela |
 | `WantCaptureMouse/Keyboard` | `capturesPointer`/`wantsKeyboard`/`wantsTextInput` | existe (o `wantsPointer` responde só pelos widgets) |
 | `SetNextFrameWantCaptureKeyboard/Mouse`, `Shortcut`, `SetKeyOwner` | `shortcut(key, control, shift)` | parcial: o `Shortcut` é só Control/Shift, sem Alt/Super nem encaminhamento; não há `SetNextFrameWantCapture*` nem `SetKeyOwner` |
@@ -314,7 +314,7 @@ este documento é o levantamento exaustivo, independente do que está aberto.
 | `ShowStyleEditor` | a janela `styleEditorWindow` do espelho (menu Tools) | existe: os 15 tamanhos e as 20 cores do `Theme` por slider/botão de cor, com picker, mais o "Revert" |
 | `ShowAboutWindow` | a janela `aboutWindow` do espelho (menu Tools) | existe |
 | `ShowUserGuide` (tabelas de atalhos) | — | **não existe** |
-| `ShowDebugLogWindow` | — | **não existe** |
+| `ShowDebugLogWindow` | `debugLogWindow(&open)` sobre o `setDebugLog` | existe |
 | `ShowIDStackToolWindow` | — | **não existe** |
 | `ShowStyleSelector` / `ShowFontSelector` | o combo é da aplicação (`setTheme`, `pushFont`) | parcial: não há seletores prontos |
 | Style vars (`PushStyleColor/Var`, `PopStyleColor/Var`) | `pushStyleColor(&Theme::campo)`, `pushStyleVar(&Theme::campo)` | existe (ponteiro para membro: qualquer campo do tema) |
@@ -340,7 +340,7 @@ resolvem o mesmo problema, mas não como exemplos prontos:
 | Simple overlay | `beginWindow` com `WindowOptions` (`titleBar`, `inputs`, `pivot`, `backgroundAlpha`, `autoResize`) | existe |
 | Auto-resizing window / Constrained-resizing / Fullscreen | `WindowOptions` (`autoResize`, `minimumSize`, `maximumSize`), `beginMainWindow` | existe: os limites são mínimo/máximo, sem callback de constraint |
 | Long text display | `textWrapped`, `beginVirtualList` | existe |
-| Manipulating window titles | `beginWindow` com `##`/`###` | parcial: o `###` mantém o id, mas o título desenhado é o da criação da janela |
+| Manipulating window titles | `beginWindow` com `##`/`###` | existe: com `###` o título muda e o id e a posição guardada ficam |
 
 ## E o que o iGUI tem que o demo do ImGui não tem
 
@@ -774,7 +774,8 @@ Continua em falta neste nível:
       `debugLogEntry`, `clearDebugLog`): um anel de 256 entradas (carregado, clicado,
       ativado, desativado, foco, popup aberto e fechado, janela levantada) e o aviso
       de dois itens diferentes com o mesmo id no frame. Desligado não guarda nada.
-      *O que falta:* uma janela que o mostre; o choque de ids não se vê nos itens
+      A janela é a `debugLogWindow` (gravar, só os choques, limpar, copiar).
+      *O que falta:* o choque de ids não se vê nos itens
       que não passam por `itemHovered`/`itemClicked` (barras de rolagem, pegas de
       tabelas e do dock), e um popup aberto e fechado no mesmo frame não aparece.
       *Onde:* `src/Gui.cpp` (`debugSubmit`/`debugEndFrame`),
