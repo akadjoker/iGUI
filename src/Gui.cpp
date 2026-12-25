@@ -1168,7 +1168,7 @@ struct Context::DebugState
         char label[24] = {};
     };
     static const int kCapacity = 256;
-    static const int kPopups = 11;
+    static const int kPopups = kPopupStackSize + 3; // and the combo, the menu, the context menu
 
     DebugEntry ring[kCapacity];
     int head = 0;

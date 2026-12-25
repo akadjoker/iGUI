@@ -537,6 +537,12 @@ bool FontAtlas::enableDynamic(TextureHandle texture)
     impl_->texture = texture;
     impl_->enabled = true;
     ++impl_->generation;
+    // fonts made for an earlier page point at its texture and at places this one has not filled
+    for (Font* f: impl_->sized)
+    {
+        f->texture_ = texture;
+        f->clearGlyphs();
+    }
     return true;
 }
 

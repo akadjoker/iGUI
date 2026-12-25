@@ -146,6 +146,29 @@ int main()
         app.removeDynamicAtlas(a);
     }
 
+    created = 0;
+
+    // The same atlas taken out and added again: its fonts move to the new texture and are baked again.
+    {
+        FontAtlas a;
+        a.buildDefault();
+        check(app.addDynamicAtlas(a) && created == 1, "first page");
+        const Font* f = a.defaultFont().atHeight(18.0f);
+        bake(a, 18.0f, "abc");
+        frame(app);
+        app.removeDynamicAtlas(a);
+        check(app.addDynamicAtlas(a) && created == 2, "second page");
+        check(a.defaultFont().atHeight(18.0f) == f && f->texture().value == a.dynamicTexture().value,
+                "the font has the new texture");
+        fulls = 0;
+        bake(a, 18.0f, "abc");
+        frame(app);
+        size_t ink = 0;
+        for (unsigned char v: textureOf(a.dynamicTexture()).bytes) ink += v != 0;
+        check(fulls == 1 && ink > 30 && samePage(a), "the glyphs are on the new page");
+        app.removeDynamicAtlas(a);
+    }
+
     regionHook(app);
     created = 0;
 

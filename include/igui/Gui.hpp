@@ -607,6 +607,9 @@ public:
     ///        setWindowStatePath).
     ~Context();
 
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
     void pushEvent(const Event& event);
     void beginFrame(const FrameInfo& frame);
     const DrawData& endFrame();
