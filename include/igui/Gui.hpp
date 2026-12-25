@@ -852,6 +852,15 @@ public:
     void popId();
 
     void setTheme(const Theme& theme);
+    /// @brief Scales text, on top of the theme's and pushFont()'s size: measuring,
+    ///        drawing and the heights of title bars, menus and framed widgets
+    ///        follow it. Padding, spacing, widths and rects given by the caller do
+    ///        not. Values outside 0.1 to 10 are ignored. Set it between frames.
+    void setFontScale(float scale);
+    float fontScale() const
+    {
+        return fontScale_;
+    }
     // ── Style vars ───────────────────────────────────────────────────────────
     // Muda um campo do tema dentro de um bloco, sem tocar no tema global. O campo é
     // um ponteiro para membro, por isso vale para qualquer um deles (cor ou medida)
@@ -3959,6 +3968,32 @@ private:
     DrawList modalPopupDrawList_;
     DrawList dialogScrimDrawList_;
     ct::Function<void(StringView)> openUrl_;
+    float fontScale_ = 1.0f;
+    float scaledFontSize() const
+    {
+        return theme_.fontSize * fontScale_;
+    }
+    // A height of the theme, grown by what the text grew.
+    float scaledHeight(float height) const
+    {
+        return fontScale_ > 1.0f ? height + theme_.fontSize * (fontScale_ - 1.0f) : height;
+    }
+    float scaledWidgetHeight() const
+    {
+        return scaledHeight(theme_.widgetHeight);
+    }
+    float scaledTitleBarHeight() const
+    {
+        return scaledHeight(theme_.titleBarHeight);
+    }
+    float scaledMenuItemHeight() const
+    {
+        return scaledHeight(theme_.menuItemHeight);
+    }
+    float scaledMenuBarHeight() const
+    {
+        return scaledHeight(theme_.menuBarHeight);
+    }
     int8_t nextCollapsed_ = -1; // -1: nothing asked
     Condition nextCollapsedCondition_ = Condition::Always;
     bool lastBegunCollapsed_ = false;

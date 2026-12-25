@@ -441,6 +441,110 @@ void testShortcutRoutes()
     check(lone == 1, "a global route nobody else wants");
 }
 
+// Every text command fits inside its clip from top to bottom.
+bool textFits(const ig::DrawData& data, const char* what)
+{
+    bool fits = true;
+    for (size_t i = 0u; i < data.commands.size(); ++i)
+    {
+        if (data.commands[i].type != ig::DrawCommandType::Text) continue;
+        const ig::TextCommand& text = data.commands[i].payload.text;
+        if (text.position.y >= text.clip.y - 0.5f &&
+                text.position.y + text.logicalSize <= text.clip.bottom() + 0.5f)
+            continue;
+        fits = false;
+        printf("%s: \"%.*s\" y %.1f size %.1f clip %.1f..%.1f\n", what, int(text.textSize),
+                reinterpret_cast<const char*>(data.textBytes.data() + text.textOffset),
+                double(text.position.y), double(text.logicalSize), double(text.clip.y),
+                double(text.clip.bottom()));
+    }
+    return fits;
+}
+
+void testFontScale()
+{
+    Scene s;
+    bool checked = true, header = true, node = true;
+    float value = 0.5f;
+    int current = 0;
+    ig::String text("typed");
+    const ig::StringView items[] = { "first", "second" };
+    bool modal = false;
+    const auto build = [&](ig::Context& c)
+    {
+        if (c.beginWindow("title", ig::Rect(10.0f, 10.0f, 600.0f, 780.0f)))
+        {
+            if (c.beginMenuBar(ig::Rect(0.0f, 0.0f, 500.0f, c.theme().menuBarHeight + 16.0f)))
+            {
+                if (c.beginMenu("File")) c.endMenu();
+                c.endMenuBar();
+            }
+            c.spacing(40.0f);
+            c.label("plain");
+            c.button("button");
+            c.smallButton("small");
+            c.checkbox("check", checked);
+            c.radioButton("radio", true);
+            c.sliderFloat("slider", value, 0.0f, 1.0f);
+            c.inputText("input", text);
+            c.comboBox("combo", current, ig::Span<const ig::StringView>(items, 2u));
+            c.selectable("selectable", false);
+            c.collapsingHeader("header", header);
+            c.treeNode("node", node);
+            if (c.beginTabBar("tabs"))
+            {
+                if (c.beginTabItem("one")) c.endTabItem();
+                c.endTabBar();
+            }
+            c.endWindow();
+        }
+        if (modal)
+        {
+            bool open = true;
+            ig::MessageBoxOptions options;
+            options.showCancel = true;
+            options.showDiscard = true;
+            c.messageBox("Question", "Keep it?", open, options);
+        }
+    };
+
+    const float plainSize = drawn(s.frame(build), "plain")->logicalSize;
+    const size_t plainVertices = s.frame(build).vertices.size();
+    const float barHeight = drawn(s.frame(build), "button")->position.y -
+                            drawn(s.frame(build), "plain")->position.y;
+    s.context.setFontScale(0.0f);
+    s.context.setFontScale(-2.0f);
+    s.context.setFontScale(nanf(""));
+    s.context.setFontScale(HUGE_VALF);
+    s.context.setFontScale(1000.0f);
+    check(s.context.fontScale() == 1.0f, "invalid scales are ignored");
+    s.context.setFontScale(1.0f);
+    check(s.frame(build).vertices.size() == plainVertices &&
+                    near(drawn(s.frame(build), "plain")->logicalSize, plainSize),
+            "scale 1 changes nothing");
+
+    const float scales[] = { 1.5f, 2.0f };
+    for (const float scale: scales)
+    {
+        modal = false;
+        s.context.setFontScale(scale);
+        s.frame(build);
+        const ig::DrawData& data = s.frame(build);
+        check(near(drawn(data, "plain")->logicalSize, plainSize * scale), "drawing follows");
+        check(near(s.context.textMetrics("ab", 0.0f).width, plainSize * scale), "measuring follows");
+        check(drawn(data, "button")->position.y - drawn(data, "plain")->position.y > barHeight,
+                "rows grow");
+        check(textFits(data, "widgets"), "no text is cut in the widgets");
+        modal = true;
+        s.frame(build);
+        check(textFits(s.frame(build), "message box"), "nor in a message box");
+    }
+    s.context.setFontScale(1.0f);
+    modal = false;
+    s.frame(build);
+    check(s.frame(build).vertices.size() == plainVertices, "and back");
+}
+
 } // namespace
 
 int main()
@@ -451,6 +555,7 @@ int main()
     testWantCapture();
     testKeyOwner();
     testShortcutRoutes();
+    testFontScale();
     if (gFailures == 0) printf("window/input gaps: ok\n");
     return gFailures == 0 ? 0 : 1;
 }

@@ -261,9 +261,9 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     }
     const Rect resizeHandle(dialog.right() - 18.0f, dialog.bottom() - 18.0f, 18.0f, 18.0f);
     const float padding = theme_.windowPadding;
-    const Rect titleBar(dialog.x, dialog.y, dialog.width, theme_.widgetHeight + padding);
+    const Rect titleBar(dialog.x, dialog.y, dialog.width, scaledWidgetHeight() + padding);
     const float toolY = titleBar.bottom() + padding;
-    const float toolHeight = theme_.widgetHeight;
+    const float toolHeight = scaledWidgetHeight();
     const Rect backButton(dialog.x + padding, toolY, toolHeight, toolHeight);
     const Rect forwardButton(backButton.right() + theme_.itemSpacing, toolY, toolHeight,
             toolHeight);
@@ -279,7 +279,7 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
             toolHeight);
     const Rect content(dialog.x + padding, toolY + toolHeight + padding,
             dialog.width - padding * 2.0f,
-            dialog.height - titleBar.height - toolHeight - theme_.widgetHeight - padding * 4.0f);
+            dialog.height - titleBar.height - toolHeight - scaledWidgetHeight() - padding * 4.0f);
     const bool imageDialog = options.mode == FileDialogMode::OpenImage;
     const float requestedPreviewWidth = content.width * 0.34f;
     const float previewWidth = imageDialog ? clamp(requestedPreviewWidth, 180.0f, 300.0f) : 0.0f;
@@ -294,11 +294,11 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
             fileContent.right() - sizeHeader.right(), toolHeight);
     const float buttonsWidth = 88.0f;
     const Rect acceptButton(dialog.right() - padding - buttonsWidth,
-            dialog.bottom() - padding - theme_.widgetHeight, buttonsWidth, theme_.widgetHeight);
+            dialog.bottom() - padding - scaledWidgetHeight(), buttonsWidth, scaledWidgetHeight());
     const Rect cancelButton(acceptButton.x - theme_.itemSpacing - buttonsWidth, acceptButton.y,
-            buttonsWidth, theme_.widgetHeight);
+            buttonsWidth, scaledWidgetHeight());
     const Rect newFolderInput(dialog.x + padding, acceptButton.y,
-            cancelButton.x - theme_.itemSpacing - (dialog.x + padding), theme_.widgetHeight);
+            cancelButton.x - theme_.itemSpacing - (dialog.x + padding), scaledWidgetHeight());
     const Rect searchClearButton(newFolderInput.right() - newFolderInput.height, newFolderInput.y,
             newFolderInput.height, newFolderInput.height);
     const WidgetId backId = combineIds(id, 0x4241434bull);
@@ -328,7 +328,7 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     if (!state.path.empty() && state.path[0] == '/')
     {
         accumulatedPath = "/";
-        const TextMetrics rootMetrics = measureText(theme_.font, "/", theme_.fontSize * 0.85f);
+        const TextMetrics rootMetrics = measureText(theme_.font, "/", scaledFontSize() * 0.85f);
         const float rootWidth = rootMetrics.width + 14.0f;
         if (breadcrumbX + rootWidth <= pathBox.right() - 4.0f)
         {
@@ -356,7 +356,7 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 accumulatedPath += label;
             }
             const TextMetrics labelMetrics =
-                    measureText(theme_.font, label, theme_.fontSize * 0.85f);
+                    measureText(theme_.font, label, scaledFontSize() * 0.85f);
             const float labelWidth = labelMetrics.width + 18.0f;
             if (breadcrumbX + labelWidth <= pathBox.right() - 4.0f)
             {
@@ -628,11 +628,11 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     }
     else if (contains(fileContent, pointer_.position) && pointer_.wheelY != 0.0f)
     {
-        state.scrollOffset -= pointer_.wheelY * theme_.widgetHeight * 2.0f;
+        state.scrollOffset -= pointer_.wheelY * scaledWidgetHeight() * 2.0f;
         if (state.scrollOffset < 0.0f) state.scrollOffset = 0.0f;
     }
 
-    const float rowHeight = theme_.widgetHeight;
+    const float rowHeight = scaledWidgetHeight();
     const float headerHeight = state.view == FileDialogView::Details ? rowHeight : 0.0f;
     const Rect entriesArea(fileContent.x, fileContent.y + headerHeight, fileContent.width,
             fileContent.height - headerHeight);
@@ -901,14 +901,14 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     const Color iconColor = theme_.buttonText;
     const Color selection = theme_.selectableSelected;
     const Color hover = theme_.buttonHovered;
-    const TextMetrics titleMetrics = measureText(theme_.font, options.title, theme_.fontSize);
+    const TextMetrics titleMetrics = measureText(theme_.font, options.title, scaledFontSize());
     modalDrawList_.addRectFilled(viewport, theme_.dialogScrim, viewport);
     modalDrawList_.addRectFilled(dialog, theme_.dialogBg, viewport);
     modalDrawList_.addRect(dialog, theme_.dialogBorder, viewport);
     modalDrawList_.addRectFilled(titleBar, theme_.floatTitleBg, viewport);
     drawText(modalDrawList_, theme_.font, options.title,
             Vec2(titleBar.x + padding, titleBar.y + (titleBar.height - titleMetrics.height) * 0.5f),
-            theme_.fontSize, theme_.dialogTitleText, viewport);
+            scaledFontSize(), theme_.dialogTitleText, viewport);
 
     const bool hoverBack = contains(backButton, pointer_.position) && !state.backHistory.empty();
     const bool hoverForward =
@@ -972,12 +972,12 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                                   : (hoveredBreadcrumb ? theme_.buttonHovered : theme_.inputBg);
         modalDrawList_.addRectFilled(breadcrumbButtons[i], background, pathBox);
         const TextMetrics metrics =
-                measureText(theme_.font, breadcrumbLabels[i], theme_.fontSize * 0.85f);
+                measureText(theme_.font, breadcrumbLabels[i], scaledFontSize() * 0.85f);
         drawText(modalDrawList_, theme_.font, breadcrumbLabels[i],
                 Vec2(breadcrumbButtons[i].x + 7.0f,
                         breadcrumbButtons[i].y +
                                 (breadcrumbButtons[i].height - metrics.height) * 0.5f),
-                theme_.fontSize * 0.85f, theme_.dialogText, pathBox);
+                scaledFontSize() * 0.85f, theme_.dialogText, pathBox);
         if (i + 1u < breadcrumbButtons.size())
         {
             const float arrowX = breadcrumbButtons[i].right() + 1.0f;
@@ -1052,13 +1052,13 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 Vec2(sizeHeader.right(), sizeHeader.bottom() - 4.0f), theme_.dialogBorder,
                 viewport);
         drawText(modalDrawList_, theme_.font, "Name",
-                Vec2(nameHeader.x + 8.0f, nameHeader.y + 4.0f), theme_.fontSize * 0.85f, iconColor,
+                Vec2(nameHeader.x + 8.0f, nameHeader.y + 4.0f), scaledFontSize() * 0.85f, iconColor,
                 viewport);
         drawText(modalDrawList_, theme_.font, "Size",
-                Vec2(sizeHeader.x + 8.0f, sizeHeader.y + 4.0f), theme_.fontSize * 0.85f, iconColor,
+                Vec2(sizeHeader.x + 8.0f, sizeHeader.y + 4.0f), scaledFontSize() * 0.85f, iconColor,
                 viewport);
         drawText(modalDrawList_, theme_.font, "Modified",
-                Vec2(modifiedHeader.x + 8.0f, modifiedHeader.y + 4.0f), theme_.fontSize * 0.85f,
+                Vec2(modifiedHeader.x + 8.0f, modifiedHeader.y + 4.0f), scaledFontSize() * 0.85f,
                 iconColor, viewport);
         const Rect activeHeader =
                 state.sortField == FileDialogSortField::Size
@@ -1131,10 +1131,10 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
             modalDrawList_.addRectFilled(glyph, entryColor, entriesClip);
             const StringView name(entryName.data(),
                     entryName.size() > 13u ? 13u : entryName.size());
-            const TextMetrics metrics = measureText(theme_.font, name, theme_.fontSize * 0.75f);
+            const TextMetrics metrics = measureText(theme_.font, name, scaledFontSize() * 0.75f);
             drawText(modalDrawList_, theme_.font, name,
                     Vec2(item.x + (item.width - metrics.width) * 0.5f, item.y + 52.0f),
-                    theme_.fontSize * 0.75f, theme_.dialogText, entriesClip);
+                    scaledFontSize() * 0.75f, theme_.dialogText, entriesClip);
         }
         else
         {
@@ -1142,8 +1142,8 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                     entryDirectory ? 15.0f : 10.0f, 12.0f);
             modalDrawList_.addRectFilled(glyph, entryColor, entriesClip);
             drawText(modalDrawList_, theme_.font, entryName,
-                    Vec2(item.x + 29.0f, item.y + (item.height - theme_.fontSize) * 0.5f),
-                    theme_.fontSize, theme_.dialogText, entriesClip);
+                    Vec2(item.x + 29.0f, item.y + (item.height - scaledFontSize()) * 0.5f),
+                    scaledFontSize(), theme_.dialogText, entriesClip);
             if (state.view == FileDialogView::Details)
             {
                 const String size = entryDirectory ? String("Folder") : fileDialogSize(entry->size);
@@ -1151,12 +1151,12 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                         navigationEntry ? String() : fileDialogTime(entry->modifiedTime);
                 drawText(modalDrawList_, theme_.font, size,
                         Vec2(item.x + item.width * 0.66f,
-                                item.y + (item.height - theme_.fontSize) * 0.5f),
-                        theme_.fontSize * 0.85f, theme_.dialogText, entriesClip);
+                                item.y + (item.height - scaledFontSize()) * 0.5f),
+                        scaledFontSize() * 0.85f, theme_.dialogText, entriesClip);
                 drawText(modalDrawList_, theme_.font, modified,
                         Vec2(item.x + item.width * 0.80f,
-                                item.y + (item.height - theme_.fontSize) * 0.5f),
-                        theme_.fontSize * 0.85f, theme_.dialogText, entriesClip);
+                                item.y + (item.height - scaledFontSize()) * 0.5f),
+                        scaledFontSize() * 0.85f, theme_.dialogText, entriesClip);
             }
         }
     }
@@ -1167,9 +1167,9 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
         modalDrawList_.addRect(previewPanel, theme_.dialogBorder, viewport);
         const StringView previewTitle("Preview");
         const TextMetrics previewTitleMetrics =
-                measureText(theme_.font, previewTitle, theme_.fontSize * 0.85f);
+                measureText(theme_.font, previewTitle, scaledFontSize() * 0.85f);
         drawText(modalDrawList_, theme_.font, previewTitle,
-                Vec2(previewPanel.x + 8.0f, previewPanel.y + 7.0f), theme_.fontSize * 0.85f,
+                Vec2(previewPanel.x + 8.0f, previewPanel.y + 7.0f), scaledFontSize() * 0.85f,
                 theme_.dialogText, previewPanel);
         const Rect imageArea(previewPanel.x + 8.0f,
                 previewPanel.y + previewTitleMetrics.height + 16.0f, previewPanel.width - 16.0f,
@@ -1198,31 +1198,31 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 char zoomText[24];
                 snprintf(zoomText, sizeof(zoomText), "%.0f%%", state.previewZoom * 100.0f);
                 const TextMetrics zoomMetrics =
-                        measureText(theme_.font, zoomText, theme_.fontSize * 0.8f);
+                        measureText(theme_.font, zoomText, scaledFontSize() * 0.8f);
                 drawText(modalDrawList_, theme_.font, zoomText,
                         Vec2(previewPanel.right() - zoomMetrics.width - 8.0f,
                                 previewPanel.bottom() - zoomMetrics.height - 7.0f),
-                        theme_.fontSize * 0.8f, theme_.textDisabled, previewPanel);
+                        scaledFontSize() * 0.8f, theme_.textDisabled, previewPanel);
             }
             else
             {
                 const StringView unavailable("Preview unavailable");
                 const TextMetrics metrics =
-                        measureText(theme_.font, unavailable, theme_.fontSize * 0.85f);
+                        measureText(theme_.font, unavailable, scaledFontSize() * 0.85f);
                 drawText(modalDrawList_, theme_.font, unavailable,
                         Vec2(imageArea.x + (imageArea.width - metrics.width) * 0.5f,
                                 imageArea.y + (imageArea.height - metrics.height) * 0.5f),
-                        theme_.fontSize * 0.85f, theme_.textDisabled, imageArea);
+                        scaledFontSize() * 0.85f, theme_.textDisabled, imageArea);
             }
         }
         else
         {
             const StringView hint("Select an image");
-            const TextMetrics metrics = measureText(theme_.font, hint, theme_.fontSize * 0.85f);
+            const TextMetrics metrics = measureText(theme_.font, hint, scaledFontSize() * 0.85f);
             drawText(modalDrawList_, theme_.font, hint,
                     Vec2(imageArea.x + (imageArea.width - metrics.width) * 0.5f,
                             imageArea.y + (imageArea.height - metrics.height) * 0.5f),
-                    theme_.fontSize * 0.85f, theme_.textDisabled, imageArea);
+                    scaledFontSize() * 0.85f, theme_.textDisabled, imageArea);
         }
     }
 
@@ -1237,8 +1237,8 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                     (options.mode == FileDialogMode::SaveFile && !state.fileName.empty()));
     if (!state.directoryError.empty())
         drawText(modalDrawList_, theme_.font, state.directoryError,
-                Vec2(newFolderInput.x, newFolderInput.y - theme_.fontSize - 3.0f),
-                theme_.fontSize * 0.8f, theme_.dialogBtnDanger, viewport);
+                Vec2(newFolderInput.x, newFolderInput.y - scaledFontSize() - 3.0f),
+                scaledFontSize() * 0.8f, theme_.dialogBtnDanger, viewport);
     const auto drawField = [&](WidgetId field, const String& value, size_t cursor,
                                    StringView hint, float left, float right) {
         const bool focused = open && textInputWidget_ == field && focusedWidget_ == field;
@@ -1253,19 +1253,19 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
             composed.append(value.data() + cursor, value.size() - cursor);
             shown = composed;
         }
-        const float prefix = focused ? measureText(theme_.font, StringView(value.data(), cursor), theme_.fontSize).width : 0.0f;
-        const float advance = composing ? measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), theme_.fontSize).width : 0.0f;
+        const float prefix = focused ? measureText(theme_.font, StringView(value.data(), cursor), scaledFontSize()).width : 0.0f;
+        const float advance = composing ? measureText(theme_.font, StringView(preEdit_.data(), preEditCursor_), scaledFontSize()).width : 0.0f;
         const float available = right > left ? right - left : 0.0f;
         const float offset = prefix + advance > available ? prefix + advance - available : 0.0f;
         const float y = newFolderInput.y + 5.0f;
         const Rect textClip = intersect(newFolderInput, {left, newFolderInput.y, available + 1.0f, newFolderInput.h});
         drawText(modalDrawList_, theme_.font, shown.empty() ? hint : shown, {left - offset, y},
-                theme_.fontSize, shown.empty() ? theme_.textDisabled : theme_.dialogText, textClip);
+                scaledFontSize(), shown.empty() ? theme_.textDisabled : theme_.dialogText, textClip);
         if (!focused) return;
         if (composing)
         {
-            const float width = measureText(theme_.font, preEdit_, theme_.fontSize).width;
-            modalDrawList_.addRectFilled({left - offset + prefix, y + theme_.fontSize - 1.0f, width, 1.0f},
+            const float width = measureText(theme_.font, preEdit_, scaledFontSize()).width;
+            modalDrawList_.addRectFilled({left - offset + prefix, y + scaledFontSize() - 1.0f, width, 1.0f},
                     theme_.dialogText, textClip);
         }
         textInputRect_ = {left - offset + prefix + advance, y, 1.0f, newFolderInput.h - 10.0f};
@@ -1279,8 +1279,8 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
                 newFolderInput.x + 8.0f, newFolderInput.right() - 8.0f);
         if (!state.fileError.empty())
             drawText(modalDrawList_, theme_.font, state.fileError,
-                    Vec2(newFolderInput.x, newFolderInput.y - theme_.fontSize - 3.0f),
-                    theme_.fontSize * 0.8f, theme_.dialogBtnDanger, viewport);
+                    Vec2(newFolderInput.x, newFolderInput.y - scaledFontSize() - 3.0f),
+                    scaledFontSize() * 0.8f, theme_.dialogBtnDanger, viewport);
     }
     else if (!state.creatingFolder)
     {
@@ -1309,11 +1309,11 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
         modalDrawList_.addRectFilled(newFolderInput, theme_.inputBg, viewport);
         modalDrawList_.addRect(newFolderInput, theme_.inputBorderHover, viewport);
         const StringView prompt("New folder");
-        const TextMetrics promptMetrics = measureText(theme_.font, prompt, theme_.fontSize * 0.85f);
+        const TextMetrics promptMetrics = measureText(theme_.font, prompt, scaledFontSize() * 0.85f);
         drawText(modalDrawList_, theme_.font, prompt,
                 Vec2(newFolderInput.x + 8.0f,
                         newFolderInput.y + (newFolderInput.height - promptMetrics.height) * 0.5f),
-                theme_.fontSize * 0.85f, theme_.dialogText, newFolderInput);
+                scaledFontSize() * 0.85f, theme_.dialogText, newFolderInput);
         const float textX = newFolderInput.x + promptMetrics.width + 18.0f;
         drawField(folderFieldId, state.newFolderName, state.newFolderCursor, "Type a name and press Enter",
                 textX, newFolderInput.right() - 8.0f);
@@ -1326,17 +1326,17 @@ FileDialogResult Context::fileDialog(StringView idText, bool& open, FileDialogSt
     modalDrawList_.addRectFilled(cancelButton,
             contains(cancelButton, pointer_.position) ? theme_.dialogBtnHover : theme_.dialogBtnBg,
             viewport);
-    const TextMetrics acceptMetrics = measureText(theme_.font, acceptText, theme_.fontSize);
+    const TextMetrics acceptMetrics = measureText(theme_.font, acceptText, scaledFontSize());
     const StringView cancelText("Cancel");
-    const TextMetrics cancelMetrics = measureText(theme_.font, cancelText, theme_.fontSize);
+    const TextMetrics cancelMetrics = measureText(theme_.font, cancelText, scaledFontSize());
     drawText(modalDrawList_, theme_.font, acceptText,
             Vec2(acceptButton.x + (acceptButton.width - acceptMetrics.width) * 0.5f,
                     acceptButton.y + (acceptButton.height - acceptMetrics.height) * 0.5f),
-            theme_.fontSize, iconColor, viewport);
+            scaledFontSize(), iconColor, viewport);
     drawText(modalDrawList_, theme_.font, cancelText,
             Vec2(cancelButton.x + (cancelButton.width - cancelMetrics.width) * 0.5f,
                     cancelButton.y + (cancelButton.height - cancelMetrics.height) * 0.5f),
-            theme_.fontSize, iconColor, viewport);
+            scaledFontSize(), iconColor, viewport);
     const Color resizeColor = contains(resizeHandle, pointer_.position) || state.resizing
                                       ? iconColor
                                       : theme_.dialogBorder;

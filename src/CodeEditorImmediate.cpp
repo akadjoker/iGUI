@@ -1763,9 +1763,9 @@ bool Context::codeEditor(StringView labelText, CodeEditorState& state, const Rec
     // fontSize is this editor's effective size: the theme's size scaled by
     // this state's zoom (see CodeEditorState::zoomIn/Out/Reset). Every
     // measurement, draw call, and click/caret calculation below must use
-    // this instead of theme_.fontSize directly, or zooming would desync the
+    // this instead of scaledFontSize() directly, or zooming would desync the
     // math from what's actually drawn.
-    const float fontSize = theme_.fontSize * state.fontScale();
+    const float fontSize = scaledFontSize() * state.fontScale();
 
     // Only line height comes from a fixed-glyph measurement; horizontal
     // positions always go through codeEditorColumnX/codeEditorColumnAt,
