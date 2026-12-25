@@ -644,8 +644,9 @@ void testRename()
     b.ed->setCursorPos(1, 2);
     b.key(Key::F2);
     check(b.ed->renameActive() && b.ed->renameText() == "count", "F2 opens the field with the word");
-    for (int i = 0; i < 5; ++i) b.key(Key::Backspace);
+    check(b.ed->renameSelection() == "count", "all of it selected");
     b.type("total");
+    check(b.ed->renameText() == "total" && b.ed->renameSelection().empty(), "what is typed takes its place");
     b.key(Key::Return);
     check(!b.ed->renameActive(), "Return applies it");
     check(b.line(0) == "int total = 0;" && b.line(1) == "total += 1;" && b.line(2) == "print(total, recount);",
@@ -656,6 +657,47 @@ void testRename()
     b.key(Key::F2);
     b.key(Key::Escape);
     check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "Escape cancels");
+
+    // The field is a line like others.
+    b.key(Key::F2);
+    b.key(Key::Right);
+    b.type("er");
+    check(b.ed->renameText() == "counter", "Right keeps the name and goes to its end");
+    b.key(Key::Home);
+    b.type("\xC3\xA9");
+    b.key(Key::Delete);
+    check(b.ed->renameText() == "\xC3\xA9ounter", "Home, a letter of two bytes, Delete");
+    b.key(Key::Backspace);
+    check(b.ed->renameText() == "ounter", "Backspace takes the whole letter");
+    b.key(Key::Right, true);
+    b.key(Key::Right, true);
+    check(b.ed->renameSelection() == "ou", "Shift and an arrow select");
+    b.key(Key::X, false, true);
+    check(b.ed->renameText() == "nter" && b.line(0) == "int count = 0;", "Ctrl+X takes it from the field, not from the text");
+    b.key(Key::End);
+    b.key(Key::V, false, true);
+    check(b.ed->renameText() == "nterou", "Ctrl+V puts it at the cursor");
+    b.key(Key::A, false, true);
+    b.key(Key::Backspace);
+    check(b.ed->renameText().empty(), "Ctrl+A and Backspace empty it");
+    b.key(Key::Return);
+    check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "no name changes nothing");
+
+    // The mouse in the field; outside it the field goes.
+    b.key(Key::F2);
+    b.key(Key::Home);
+    b.h.frame();
+    const Rect start = b.ed->textInputRect();
+    b.key(Key::End);
+    b.h.frame();
+    const Rect end = b.ed->textInputRect();
+    check(end.x > start.x, "the caret is where the cursor is");
+    b.h.click(start.x + 1.0f, start.y + start.h * 0.5f);
+    check(b.ed->renameActive(), "a click in the field leaves it open");
+    b.type("re");
+    check(b.ed->renameText() == "recount", "and puts the cursor there");
+    b.h.click(end.x + 200.0f, end.y + 200.0f);
+    check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "a click outside closes it");
 }
 
 void testNavigation()

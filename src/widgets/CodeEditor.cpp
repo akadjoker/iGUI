@@ -2642,6 +2642,12 @@ void CodeEditor::onMousePress(MouseEvent& e)
     WidgetApp::DeletionHold hold; // (see WidgetApp::DeletionHold)
     if (!isEnabledInTree()) return;
     dismissHover();
+    if (renameActive_ && renameRect_.contains(e.x, e.y))
+    {
+        renameMouse(e);
+        e.consumed = true;
+        return;
+    }
     cancelRename();
     closePeek();
     if (referencesVisible_)

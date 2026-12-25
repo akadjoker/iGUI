@@ -4,6 +4,7 @@
 
 #include "CodeEditor.hpp"
 #include "DiagnosticsList.hpp"
+#include "TextClip.hpp"
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
@@ -1862,8 +1863,112 @@ bool CodeEditor::startRename()
     renameWord_ = word;
     renameText_ = word;
     renameAt_ = start;
+    renameAnchor_ = 0;
+    renameCursor_ = word.size();
+    renameRect_ = {};
     markDirty();
     return true;
+}
+
+String CodeEditor::renameSelection() const
+{
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const size_t to = renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_;
+    return renameText_.substr(from, to - from);
+}
+
+void CodeEditor::renameInsert(const char* text)
+{
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const size_t to = renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_;
+    String now = renameText_.substr(0, from);
+    now.append(text);
+    renameCursor_ = renameAnchor_ = now.size();
+    now.append(renameText_.c_str() + to);
+    renameText_ = now;
+    markDirty();
+}
+
+// The field is a line of its own: a cursor, a selection and the clipboard. A name is one word, so with Ctrl a step goes to its start or its end.
+void CodeEditor::renameKey(KeyEvent& e)
+{
+    namespace Key = ig::retained::Key;
+    e.consumed = true;
+    const bool selected = renameCursor_ != renameAnchor_;
+    const size_t size = renameText_.size();
+    switch (textclip::keyAction(e))
+    {
+        case textclip::Action::SelectAll:
+            renameAnchor_ = 0;
+            renameCursor_ = size;
+            markDirty();
+            return;
+        case textclip::Action::Paste: renameInsert(textclip::clipboardLine().c_str()); return;
+        case textclip::Action::Copy:
+        case textclip::Action::Cut:
+            if (!selected) return;
+            WidgetApp::instance().setClipboardText(renameSelection().c_str());
+            if (textclip::keyAction(e) == textclip::Action::Cut) renameInsert("");
+            return;
+        case textclip::Action::None: break;
+    }
+    const size_t back = e.ctrl ? 0 : utf8PrevOffset(renameText_, renameCursor_);
+    const size_t on = e.ctrl ? size : utf8NextOffset(renameText_, renameCursor_);
+    size_t to = renameCursor_;
+    switch (e.key)
+    {
+        case Key::Escape: cancelRename(); return;
+        case Key::Return:
+        case Key::KPEnter:
+        {
+            const String name = renameText_;
+            commitRename(name);
+            return;
+        }
+        case Key::Backspace:
+        case Key::Delete:
+            if (!selected) renameAnchor_ = e.key == Key::Backspace ? back : on;
+            renameInsert("");
+            return;
+        case Key::Left: to = selected && !e.shift && !e.ctrl ? (renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_) : back; break;
+        case Key::Right: to = selected && !e.shift && !e.ctrl ? (renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_) : on; break;
+        case Key::Home: to = 0; break;
+        case Key::End: to = size; break;
+        default: return;
+    }
+    renameCursor_ = to;
+    if (!e.shift) renameAnchor_ = to;
+    markDirty();
+}
+
+// A click puts the cursor, with Shift it selects up to there, two clicks select the name.
+void CodeEditor::renameMouse(const MouseEvent& e)
+{
+    if (e.button != 0) return;
+    if (e.clickCount >= 2)
+    {
+        renameAnchor_ = 0;
+        renameCursor_ = renameText_.size();
+        markDirty();
+        return;
+    }
+    if (!lastPaintFont_) return;
+    const float at = e.x - renameRect_.x - 3.0f;
+    float pen = 0.0f;
+    size_t byte = 0;
+    while (byte < renameText_.size())
+    {
+        int length = 1;
+        const uint32_t cp = utf8Decode(renameText_.c_str() + byte, length);
+        const ig::retained::FontGlyph* glyph = lastPaintFont_->findGlyph(cp);
+        const float advance = glyph ? glyph->advanceX * fontScale_ : 0.0f;
+        if (at < pen + advance * 0.5f) break;
+        pen += advance;
+        byte = utf8NextOffset(renameText_, byte);
+    }
+    renameCursor_ = byte;
+    if (!e.shift) renameAnchor_ = byte;
+    markDirty();
 }
 
 void CodeEditor::cancelRename()
@@ -1940,16 +2045,7 @@ bool CodeEditor::navigationKey(KeyEvent& e)
     namespace Key = ig::retained::Key;
     if (renameActive_)
     {
-        e.consumed = true;
-        if (e.key == Key::Escape) cancelRename();
-        else if (e.key == Key::Return || e.key == Key::KPEnter) commitRename(renameText_);
-        else if (e.key == Key::Backspace && !renameText_.empty())
-        {
-            size_t n = renameText_.size() - 1;
-            while (n > 0 && (static_cast<unsigned char>(renameText_[n]) & 0xC0) == 0x80) --n;
-            renameText_.resize(n);
-            markDirty();
-        }
+        renameKey(e);
         return true;
     }
     if (referencesVisible_)
@@ -2101,14 +2197,23 @@ void CodeEditor::paintRename(PaintContext& ctx, const Rect& abs)
     ctx.pushClip(abs);
     ctx.fill.SetColor(t.inputBg);
     ctx.fill.Rectangle(x, y - 1.0f, width, lh + 2.0f, true);
+    renameRect_ = { x, y - 1.0f, width, lh + 2.0f };
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const float before = from ? ctx.font.GetTextWidth(renameText_.substr(0, from).c_str()) : 0.0f;
+    if (renameCursor_ != renameAnchor_)
+    {
+        ctx.fill.SetColor(t.selectionColor);
+        ctx.fill.Rectangle(x + 3.0f + before, y, ctx.font.GetTextWidth(renameSelection().c_str()), lh, true);
+    }
     ctx.line.SetColor(t.editor.smAccent);
     ctx.line.Rectangle(x, y - 1.0f, width, lh + 2.0f, false);
     const float baseline = y + (lh - ctx.font.GetFontSize()) * 0.5f + ctx.font.GetAscender();
     ctx.font.SetColor(t.textColor);
     ctx.font.Print(renameText_.c_str(), x + 3.0f, baseline);
-    const float cx = x + 3.0f + ctx.font.GetTextWidth(renameText_.c_str()) + 1.0f;
+    const float cx = x + 3.0f + (renameCursor_ ? ctx.font.GetTextWidth(renameText_.substr(0, renameCursor_).c_str()) : 0.0f) + 1.0f;
     ctx.line.SetColor(t.textColor);
     ctx.line.Line2D(cx, y + 1.0f, cx, y + lh - 1.0f);
+    caretRect_ = { cx, y, 1.0f, lh }; // where an input method opens
     ctx.popClip();
 }
 
@@ -2419,9 +2524,8 @@ void CodeEditor::onTextInput(KeyEvent& e)
     }
     if (renameActive_)
     {
-        renameText_.append(e.text);
+        renameInsert(e.text);
         e.consumed = true;
-        markDirty();
         return;
     }
     closePeek();
