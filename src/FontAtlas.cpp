@@ -606,6 +606,48 @@ TextMetrics FontAtlas::measureText(FontId font, StringView text, float logicalSi
     return result;
 }
 
+bool FontAtlas::appendTextRotated(DrawList& drawList, FontId font, StringView text,
+        const Vec2& origin, const Vec2& direction, float logicalSize, const Color& color,
+        const Rect& clip) const
+{
+    if (!valid_ || texture_.value == 0u || !(logicalSize > 0.0f)) return false;
+    const uint32_t faceIndexValue = faceIndex(font);
+    if (faceIndexValue == 0xFFFFFFFFu) return true;
+    const Face& face = faces_[faceIndexValue];
+    const float scale = logicalSize / face.bakedSize;
+    const Vec2 down(-direction.y, direction.x);
+    const float baseline = face.ascent * scale;
+    float pen = 0.0f;
+    StringView::size_type offset = 0u;
+    while (offset < text.size())
+    {
+        uint32_t codepoint = static_cast<uint8_t>(text[offset]);
+        if (codepoint < 0x80u) ++offset;
+        else
+            decodeUtf8(text, offset, codepoint);
+        if (codepoint == static_cast<uint32_t>('\n')) break;
+        const FontGlyph* info = lookupGlyph(face, codepoint);
+        if (!info) continue;
+        if (info->width != 0u && info->height != 0u)
+        {
+            const float x0 = pen + info->offsetX * scale;
+            const float y0 = baseline + info->offsetY * scale;
+            const float x1 = x0 + static_cast<float>(info->width) * scale;
+            const float y1 = y0 + static_cast<float>(info->height) * scale;
+            const float local[4][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+            Vec2 corners[4];
+            for (int i = 0; i < 4; ++i)
+                corners[i] = Vec2(origin.x + direction.x * local[i][0] + down.x * local[i][1],
+                        origin.y + direction.y * local[i][0] + down.y * local[i][1]);
+            const Vec2 uvs[4] = { Vec2(info->u0, info->v0), Vec2(info->u1, info->v0),
+                Vec2(info->u1, info->v1), Vec2(info->u0, info->v1) };
+            drawList.addImageQuad(texture_, corners, uvs, color, clip);
+        }
+        pen += info->advance * scale;
+    }
+    return true;
+}
+
 bool FontAtlas::appendText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
         float logicalSize, const Color& color, const Rect& bounds) const
 {
