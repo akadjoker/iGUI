@@ -1521,14 +1521,14 @@ void DrawList::fillConvexPath(const Color* colors, const Color& color)
         return;
     }
 
-    // Winding decides which side is outside.
+    // Winding decides which side is outside (clockwise on the screen, y down, has the area positive and the left normal of an edge inside).
     float area = 0.0f;
     for (int i = 0; i < n; ++i)
     {
         const Vec2 &a = path_[static_cast<size_t>(i)], &b = path_[static_cast<size_t>((i + 1) % n)];
         area += a.x * b.y - b.x * a.y;
     }
-    const float side = area >= 0.0f ? 1.0f : -1.0f;
+    const float side = area >= 0.0f ? -1.0f : 1.0f;
 
     // The unit direction of every edge, once (the edge from point i to the next one is the "next" edge of i and the "previous" of i + 1).
     edgeScratch_.resize(static_cast<size_t>(n));
@@ -1806,7 +1806,7 @@ const RoundMitre& roundMitre(int steps)
         ex[i] = dx;
         ey[i] = dy;
     }
-    const float side = area >= 0.0f ? 1.0f : -1.0f;
+    const float side = area >= 0.0f ? -1.0f : 1.0f;
     for (int i = 0; i < n; ++i)
     {
         const int before = i == 0 ? n - 1 : i - 1;
