@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace ig
@@ -169,6 +170,15 @@ void GlRaster::shutdown()
             resolveFbo_ = resolveRbo_ = 0;
         }
     }
+    if (other_.fbo)
+    {
+        glDeleteFramebuffers(1, &other_.fbo);
+        glDeleteRenderbuffers(1, &other_.rbo);
+        glDeleteFramebuffers(1, &other_.resolveFbo);
+        glDeleteRenderbuffers(1, &other_.resolveRbo);
+        other_ = Target();
+    }
+    now_ = Kept();
     program_ = 0;
 }
 
@@ -276,6 +286,7 @@ ig::retained::TextureHandle GlRaster::createTexture(int width, int height,
     Size size;
     size.width = width;
     size.height = height;
+    size.updated = ++updates_;
     size.alphaOnly = alphaOnly;
     sizes_[handle.value] = size;
     lastTexture_ = 0;
@@ -299,6 +310,7 @@ ig::retained::TextureHandle GlRaster::createTextureA8(int width, int height, con
     Size size;
     size.width = width;
     size.height = height;
+    size.updated = ++updates_;
     size.alphaOnly = true;
     sizes_[handle.value] = size;
     lastTexture_ = 0;
@@ -317,6 +329,7 @@ bool GlRaster::updateTextureA8(ig::retained::TextureHandle handle, const unsigne
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, alpha);
     size->width = width;
     size->height = height;
+    size->updated = ++updates_;
     return true;
 }
 
@@ -360,6 +373,7 @@ bool GlRaster::updateTexture(ig::retained::TextureHandle handle, const unsigned 
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     size->width = width;
     size->height = height;
+    size->updated = ++updates_;
     lastTexture_ = 0; // (the page may have stopped being a one-byte one)
     return true;
 }
@@ -428,18 +442,64 @@ bool GlRaster::prepareOffscreen(int width, int height)
     return bindTarget(width, height);
 }
 
-// A native draw callback (docs/DRAW-CALLBACK.md). Entered with: the target bound and its viewport (0, 0, width, height); the
-// scissor test on with the box of the clip; blend on (source alpha, one minus source alpha; colour and alpha as iGUI draws them);
-// depth, stencil and face culling off; every colour channel written; and NOTHING of iGUI's objects bound: program 0, a vertex array
-// of its own that is empty (made new for each call), no array buffer, texture unit 0 with no 2D texture. Left: with restoreState,
-// all of that put back (and the callback may have changed any of it); without it the callback must have left the target, the viewport,
-// the scissor, the blend, depth, stencil, culling and colour mask states, and the active texture unit as it found them. The program,
-// vertex array, buffer and texture bindings iGUI uses it always binds again (they were cleared to enter).
-void GlRaster::runNative(const ig::retained::DrawList::Special& special, const ig::retained::DrawCmd& command, const float fbRect[4],
-        const float fbClip[4], const int scissor[4], const float camera[4], int width, int height, ig::retained::DrawData& data)
+// Where a command falls in the framebuffer.
+struct GlRaster::Place
 {
-    (void) command;
-    ig::retained::NativeDrawInfo info;
+    float cosine = 1, sine = 0, translateX = 0, translateY = 0; // the camera of its pass
+    float scaleX = 1, scaleY = 1;                               // logical units to framebuffer pixels
+    int scissor[4] = { 0, 0, 0, 0 };                            // its clip: x, y, w, h, origin bottom left
+    float clip[4] = { 0, 0, 0, 0 };                             // the same, x0, y0, x1, y1, origin top left
+
+    void pass(const ig::retained::DrawPass& pass, const ig::retained::DrawData& data, int width, int height)
+    {
+        // The camera rotates and scales about its pivot, then moves.
+        cosine = cosf(pass.camera.angle) * pass.camera.scale;
+        sine = sinf(pass.camera.angle) * pass.camera.scale;
+        const float pivotX = pass.camera.pivotX * data.displayWidth;
+        const float pivotY = pass.camera.pivotY * data.displayHeight;
+        const float offsetX = pass.camera.x - pivotX;
+        const float offsetY = pass.camera.y - pivotY;
+        translateX = cosine * offsetX - sine * offsetY + pivotX;
+        translateY = sine * offsetX + cosine * offsetY + pivotY;
+        scaleX = static_cast<float>(width) / data.displayWidth;
+        scaleY = static_cast<float>(height) / data.displayHeight;
+    }
+    // false: nothing of the clip is in the framebuffer
+    bool command(const ig::retained::DrawPass& pass, const ig::retained::Rect& box, int width, int height)
+    {
+        scissor[0] = scissor[1] = 0;
+        scissor[2] = width;
+        scissor[3] = height;
+        clip[0] = clip[1] = clip[2] = clip[3] = 0;
+        if (pass.camera.angle != 0.0f) return true;
+        const float ax = (cosine * box.x + translateX) * scaleX, bx = (cosine * (box.x + box.w) + translateX) * scaleX;
+        const float ay = (cosine * box.y + translateY) * scaleY, by = (cosine * (box.y + box.h) + translateY) * scaleY;
+        const int fx = static_cast<int>(floorf(ax < bx ? ax : bx)), fy = static_cast<int>(floorf(ay < by ? ay : by));
+        const int cx = static_cast<int>(ceilf(ax < bx ? bx : ax)), cy = static_cast<int>(ceilf(ay < by ? by : ay));
+        const int x0 = fx < 0 ? 0 : fx, y0 = fy < 0 ? 0 : fy, x1 = cx > width ? width : cx, y1 = cy > height ? height : cy;
+        if (x1 <= x0 || y1 <= y0) return false;
+        scissor[0] = x0;
+        scissor[1] = height - y1; // GL's origin is the bottom left
+        scissor[2] = x1 - x0;
+        scissor[3] = y1 - y0;
+        clip[0] = static_cast<float>(x0);
+        clip[1] = static_cast<float>(y0);
+        clip[2] = static_cast<float>(x1);
+        clip[3] = static_cast<float>(y1);
+        return true;
+    }
+};
+
+void GlRaster::fillInfo(ig::retained::NativeDrawInfo& info, const ig::retained::DrawList::Special& special, const Place& place, int width, int height,
+        const ig::retained::DrawData& data) const
+{
+    const float ax = (place.cosine * special.rect.x + place.translateX) * place.scaleX;
+    const float ay = (place.cosine * special.rect.y + place.translateY) * place.scaleY;
+    const float bx = (place.cosine * (special.rect.x + special.rect.w) + place.translateX) * place.scaleX;
+    const float by = (place.cosine * (special.rect.y + special.rect.h) + place.translateY) * place.scaleY;
+    const float fbRect[4] = { ax < bx ? ax : bx, ay < by ? ay : by, ax < bx ? bx : ax, ay < by ? by : ay };
+    const float* fbClip = place.clip;
+    const float camera[3] = { place.cosine, place.translateX, place.translateY };
     info.user = special.user;
     info.backend = static_cast<int>(nativeBackend());
     info.framebufferWidth = width;
@@ -455,7 +515,7 @@ void GlRaster::runNative(const ig::retained::DrawList::Special& special, const i
     info.rectGl[1] = height - ry1;
     info.rectGl[2] = rx1 - rx0;
     info.rectGl[3] = ry1 - ry0;
-    for (int i = 0; i < 4; ++i) info.scissorGl[i] = scissor[i];
+    for (int i = 0; i < 4; ++i) info.scissorGl[i] = place.scissor[i];
     // logical units to clip space, with the camera (scale and translation; a rotating camera never gets here)
     const float invW = 1.0f / data.displayWidth, invH = 1.0f / data.displayHeight;
     info.projection[0] = 2.0f * camera[0] * invW;
@@ -472,6 +532,23 @@ void GlRaster::runNative(const ig::retained::DrawList::Special& special, const i
     info.pixelProjection[13] = 1.0f;
     info.pixelProjection[15] = 1.0f;
     info.restoreState = special.restoreState;
+
+}
+
+// A native draw callback (docs/DRAW-CALLBACK.md). Entered with: the target bound and its viewport (0, 0, width, height); the
+// scissor test on with the box of the clip; blend on (source alpha, one minus source alpha; colour and alpha as iGUI draws them);
+// depth, stencil and face culling off; every colour channel written; and NOTHING of iGUI's objects bound: program 0, a vertex array
+// of its own that is empty (made new for each call), no array buffer, texture unit 0 with no 2D texture. Left: with restoreState,
+// all of that put back (and the callback may have changed any of it); without it the callback must have left the target, the viewport,
+// the scissor, the blend, depth, stencil, culling and colour mask states, and the active texture unit as it found them. The program,
+// vertex array, buffer and texture bindings iGUI uses it always binds again (they were cleared to enter).
+void GlRaster::runNative(const ig::retained::DrawList::Special& special, const Place& place, int width, int height, ig::retained::DrawData& data)
+{
+    ig::retained::NativeDrawInfo info;
+    fillInfo(info, special, place, width, height, data);
+    const Box drawn = draw_.cut({ place.scissor[0], place.scissor[1], place.scissor[0] + place.scissor[2], place.scissor[1] + place.scissor[3] });
+    const int scissor[4] = { drawn.x0, drawn.y0, drawn.x1 - drawn.x0, drawn.y1 - drawn.y0 };
+    for (int i = 0; i < 4; ++i) info.damageGl[i] = scissor[i];
 
     // the clean state it is entered with
     if (cbVao_) glDeleteVertexArrays(1, &cbVao_);
@@ -600,9 +677,72 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
             for (size_t i = 0; i < stale.size(); ++i) dropMesh(stale[i]);
         }
     }
+    const unsigned hadFbo = fbo_;
+    const int hadWidth = fboWidth_, hadHeight = fboHeight_;
     if (!bindTarget(width, height)) return;
+    const Box all{ 0, 0, width, height };
+    draw_ = all;
+    if (partial())
+    {
+        const uint64_t hash = hashOf(data, background);
+        if (!hadFbo || hadWidth != width || hadHeight != height)
+            now_ = Kept();
+        else if (now_.valid && now_.hash == hash && target_ == 0)
+            draw_ = nativeDamage(data, width, height).cut(all);
+        now_.hash = hash;
+        now_.valid = true;
+        now_.pending.join(draw_);
+        ++partialStats_.frames;
+        if (draw_.empty())
+        {
+            ++partialStats_.none;
+            if (!partialCheck_) return;
+            draw_ = Box();
+        }
+        else if (draw_.x0 || draw_.y0 || draw_.x1 != width || draw_.y1 != height)
+            ++partialStats_.part;
+        partialStats_.pixels += draw_.empty() ? 0 : static_cast<uint64_t>(draw_.x1 - draw_.x0) * (draw_.y1 - draw_.y0);
+        if (partialCheck_)
+        {
+            const Box part = draw_;
+            const size_t pixels = static_cast<size_t>(width) * height;
+            ct::Vector<uint32_t> one, two;
+            one.resize(pixels);
+            two.resize(pixels);
+            if (!part.empty()) drawInto(data, width, height, background);
+            readPixels(one.data(), width, height);
+            draw_ = all;
+            bindTarget(width, height);
+            drawInto(data, width, height, background);
+            readPixels(two.data(), width, height);
+            size_t wrong = 0, first = 0;
+            for (size_t i = pixels; i-- > 0;)
+                if (one[i] != two[i])
+                {
+                    ++wrong;
+                    first = i;
+                }
+            if (wrong)
+                fprintf(stderr, "[GlRaster] partial frame %llu: %zu pixels differ from the whole one, the first at %zu, %zu (drew %d,%d %d,%d)\n",
+                        static_cast<unsigned long long>(renderFrame_), wrong, first % width, first / width, part.x0, height - part.y1, part.x1, height - part.y0);
+            return;
+        }
+    }
+    drawInto(data, width, height, background);
+}
+
+// Draws draw_ of the frame into the target bound.
+void GlRaster::drawInto(ig::retained::DrawData& data, int width, int height, uint32_t background)
+{
     glViewport(0, 0, width, height);
-    glDisable(GL_SCISSOR_TEST);
+    const bool whole = draw_.x0 == 0 && draw_.y0 == 0 && draw_.x1 == width && draw_.y1 == height;
+    if (whole)
+        glDisable(GL_SCISSOR_TEST);
+    else
+    {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(draw_.x0, draw_.y0, draw_.x1 - draw_.x0, draw_.y1 - draw_.y0);
+    }
     glClearColor(((background >> 16) & 0xff) / 255.0f, ((background >> 8) & 0xff) / 255.0f,
             (background & 0xff) / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -619,10 +759,6 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
     glBindVertexArray(vao_);
     glUniform2f(uInvDisplay_, 1.0f / data.displayWidth, 1.0f / data.displayHeight);
 
-    // Logical units to framebuffer pixels, for the scissor.
-    const float scaleX = static_cast<float>(width) / data.displayWidth;
-    const float scaleY = static_cast<float>(height) / data.displayHeight;
-
     glUniform1i(uRoundCount_, 0);
     int roundsSet = 0; // rounded clips currently in the uniforms
     glUniform1i(uAlphaOnly_, 0);
@@ -633,20 +769,14 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
         const auto& vertices = pass.list->vertices();
         const auto& indices = pass.list->indices();
 
-        // The camera rotates and scales about its pivot, then moves.
-        const float cosine = cosf(pass.camera.angle) * pass.camera.scale;
-        const float sine = sinf(pass.camera.angle) * pass.camera.scale;
-        const float pivotX = pass.camera.pivotX * data.displayWidth;
-        const float pivotY = pass.camera.pivotY * data.displayHeight;
-        const float offsetX = pass.camera.x - pivotX;
-        const float offsetY = pass.camera.y - pivotY;
-        const float translateX = cosine * offsetX - sine * offsetY + pivotX;
-        const float translateY = sine * offsetX + cosine * offsetY + pivotY;
+        Place place;
+        place.pass(pass, data, width, height);
+        const float cosine = place.cosine, sine = place.sine, translateX = place.translateX, translateY = place.translateY;
         const float rotation[4] = { cosine, sine, -sine, cosine }; // column major
         glUniformMatrix2fv(uRotation_, 1, GL_FALSE, rotation);
         glUniform2f(uTranslate_, translateX, translateY);
         // One framebuffer pixel, in the list's units (the rounded clips' anti-aliasing width).
-        glUniform1f(uAaWidth_, 2.0f / ((scaleX + scaleY) * pass.camera.scale));
+        glUniform1f(uAaWidth_, 2.0f / ((place.scaleX + place.scaleY) * pass.camera.scale));
 
         glBindBuffer(GL_ARRAY_BUFFER, vbo_);
         glBufferData(GL_ARRAY_BUFFER,
@@ -665,43 +795,10 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
                 continue;
             if (special && (pass.camera.angle != 0.0f || command.indexOffset >= pass.list->specials().size()))
                 continue; // (a native callback is not run under a camera that rotates)
-            int sx = 0, sy = 0, sw = width, sh = height;
-            float fbClip[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            if (pass.camera.angle == 0.0f)
-            {
-                float x0 = (cosine * command.clip.x + translateX) * scaleX;
-                float y0 = (cosine * command.clip.y + translateY) * scaleY;
-                float x1 = (cosine * (command.clip.x + command.clip.w) + translateX) * scaleX;
-                float y1 = (cosine * (command.clip.y + command.clip.h) + translateY) * scaleY;
-                if (x0 > x1)
-                {
-                    const float t = x0;
-                    x0 = x1;
-                    x1 = t;
-                }
-                if (y0 > y1)
-                {
-                    const float t = y0;
-                    y0 = y1;
-                    y1 = t;
-                }
-                const int ix0 = static_cast<int>(floorf(x0)) < 0 ? 0 : static_cast<int>(floorf(x0));
-                const int iy0 = static_cast<int>(floorf(y0)) < 0 ? 0 : static_cast<int>(floorf(y0));
-                int ix1 = static_cast<int>(ceilf(x1));
-                int iy1 = static_cast<int>(ceilf(y1));
-                if (ix1 > width) ix1 = width;
-                if (iy1 > height) iy1 = height;
-                if (ix1 <= ix0 || iy1 <= iy0) continue;
-                sx = ix0;
-                sw = ix1 - ix0;
-                sy = height - iy1; // GL's origin is the bottom left
-                sh = iy1 - iy0;
-                fbClip[0] = static_cast<float>(ix0);
-                fbClip[1] = static_cast<float>(iy0);
-                fbClip[2] = static_cast<float>(ix1);
-                fbClip[3] = static_cast<float>(iy1);
-            }
-            glScissor(sx, sy, sw, sh);
+            if (!place.command(pass, command.clip, width, height)) continue;
+            const Box seen = draw_.cut({ place.scissor[0], place.scissor[1], place.scissor[0] + place.scissor[2], place.scissor[1] + place.scissor[3] });
+            if (seen.empty()) continue;
+            glScissor(seen.x0, seen.y0, seen.x1 - seen.x0, seen.y1 - seen.y0);
             if (special)
             {
                 const ig::retained::DrawList::Special& entry = pass.list->special(command);
@@ -725,14 +822,7 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
                     data.stats.drawCalls++;
                     continue;
                 }
-                const float rx0 = (cosine * entry.rect.x + translateX) * scaleX;
-                const float ry0 = (cosine * entry.rect.y + translateY) * scaleY;
-                const float rx1 = (cosine * (entry.rect.x + entry.rect.w) + translateX) * scaleX;
-                const float ry1 = (cosine * (entry.rect.y + entry.rect.h) + translateY) * scaleY;
-                const float fbRect[4] = { rx0 < rx1 ? rx0 : rx1, ry0 < ry1 ? ry0 : ry1, rx0 < rx1 ? rx1 : rx0, ry0 < ry1 ? ry1 : ry0 };
-                const int scissor[4] = { sx, sy, sw, sh };
-                const float cameraXf[4] = { cosine, translateX, translateY, 0.0f };
-                runNative(entry, command, fbRect, fbClip, scissor, cameraXf, width, height, data);
+                runNative(entry, place, width, height, data);
                 alphaSet = -1;
                 continue;
             }
@@ -769,6 +859,259 @@ void GlRaster::render(ig::retained::DrawData& data, int width, int height, uint3
     }
     glBindVertexArray(0);
     glDisable(GL_SCISSOR_TEST);
+}
+
+void GlRaster::Box::join(const Box& b)
+{
+    if (b.empty()) return;
+    if (empty())
+    {
+        *this = b;
+        return;
+    }
+    if (b.x0 < x0) x0 = b.x0;
+    if (b.y0 < y0) y0 = b.y0;
+    if (b.x1 > x1) x1 = b.x1;
+    if (b.y1 > y1) y1 = b.y1;
+}
+
+GlRaster::Box GlRaster::Box::cut(const Box& b) const
+{
+    return { x0 > b.x0 ? x0 : b.x0, y0 > b.y0 ? y0 : b.y0, x1 < b.x1 ? x1 : b.x1, y1 < b.y1 ? y1 : b.y1 };
+}
+
+namespace
+{
+struct Hash
+{
+    uint64_t value = 0x9e3779b97f4a7c15ull;
+    void word(uint64_t w)
+    {
+        value = (value ^ w) * 0xff51afd7ed558ccdull;
+        value ^= value >> 32;
+    }
+    void bytes(const void* data, size_t size)
+    {
+        const unsigned char* at = static_cast<const unsigned char*>(data);
+        word(size);
+        for (; size >= 8; size -= 8, at += 8)
+        {
+            uint64_t w;
+            memcpy(&w, at, 8);
+            word(w);
+        }
+        uint64_t rest = 0;
+        memcpy(&rest, at, size);
+        word(rest);
+    }
+    void number(float f)
+    {
+        uint32_t w;
+        memcpy(&w, &f, 4);
+        word(w);
+    }
+    void rect(const ig::retained::Rect& r)
+    {
+        number(r.x);
+        number(r.y);
+        number(r.w);
+        number(r.h);
+    }
+};
+} // namespace
+
+// Of everything the frame is drawn from but what its native callbacks draw: the same hash, the same pixels around them.
+uint64_t GlRaster::hashOf(const ig::retained::DrawData& data, uint32_t background) const
+{
+    Hash hash;
+    hash.word(background);
+    hash.number(data.displayWidth);
+    hash.number(data.displayHeight);
+    const auto texture = [&](ig::retained::TextureHandle handle) {
+        const Size* size = handle ? sizes_.find(handle.value) : nullptr;
+        hash.word(handle ? handle.value : 0);
+        hash.word(size ? size->updated : 0);
+    };
+    for (const ig::retained::DrawPass& pass: data.passes)
+    {
+        if (!pass.list || pass.list->commands().empty()) continue;
+        const float camera[6] = { pass.camera.x, pass.camera.y, pass.camera.scale, pass.camera.angle, pass.camera.pivotX, pass.camera.pivotY };
+        hash.bytes(camera, sizeof camera);
+        hash.bytes(pass.list->vertices().data(), pass.list->vertices().size() * sizeof(ig::retained::DrawVertex));
+        hash.bytes(pass.list->indices().data(), pass.list->indices().size() * sizeof(uint32_t));
+        for (const ig::retained::DrawCmd& command: pass.list->commands())
+        {
+            hash.rect(command.clip);
+            hash.word(static_cast<uint64_t>(command.indexOffset) << 32 | command.indexCount);
+            hash.word(static_cast<uint64_t>(static_cast<int64_t>(command.roundClipCount)));
+            if (command.isSpecial())
+            {
+                if (command.indexOffset >= pass.list->specials().size()) continue;
+                const ig::retained::DrawList::Special& special = pass.list->special(command);
+                hash.word(reinterpret_cast<uintptr_t>(special.fn));
+                hash.word(reinterpret_cast<uintptr_t>(special.user));
+                hash.rect(special.rect);
+                if (special.mesh)
+                {
+                    hash.word(special.mesh->id());
+                    hash.word(special.mesh->revision());
+                    hash.number(special.dx);
+                    hash.number(special.dy);
+                    texture(special.mesh->texture);
+                }
+                continue;
+            }
+            texture(command.texture);
+            for (int i = 0; i < command.roundClipCount; ++i)
+            {
+                hash.rect(command.roundClips[i].rect);
+                for (int c = 0; c < 4; ++c) hash.number(command.roundClips[i].radii[c]);
+            }
+        }
+    }
+    return hash.value;
+}
+
+// What the native callbacks of the frame will not draw as they did in the last one.
+GlRaster::Box GlRaster::nativeDamage(const ig::retained::DrawData& data, int width, int height) const
+{
+    Box damage;
+    for (const ig::retained::DrawPass& pass: data.passes)
+    {
+        if (!pass.list || pass.list->specials().empty() || pass.camera.angle != 0.0f) continue;
+        Place place;
+        place.pass(pass, data, width, height);
+        for (const ig::retained::DrawCmd& command: pass.list->commands())
+        {
+            if (!command.isSpecial() || command.indexOffset >= pass.list->specials().size()) continue;
+            const ig::retained::DrawList::Special& special = pass.list->special(command);
+            if (special.mesh || !place.command(pass, command.clip, width, height)) continue;
+            const Box clip{ place.scissor[0], place.scissor[1], place.scissor[0] + place.scissor[2], place.scissor[1] + place.scissor[3] };
+            if (!special.damage)
+            {
+                damage.join(clip);
+                continue;
+            }
+            ig::retained::NativeDrawInfo info;
+            fillInfo(info, special, place, width, height, data);
+            int box[4] = { 0, 0, 0, 0 };
+            special.damage(info, box);
+            damage.join(clip.cut({ box[0], box[1], box[0] + box[2], box[1] + box[3] }));
+        }
+    }
+    return damage;
+}
+
+void GlRaster::setPartial(bool on)
+{
+    const char* set = getenv("ZEN_PARTIAL");
+    const char* check = getenv("ZEN_PARTIAL_CHECK");
+    partial_ = on && !(set && !strcmp(set, "0"));
+    partialCheck_ = check && strcmp(check, "0") != 0;
+    now_ = Kept();
+    other_.kept = Kept();
+}
+
+void GlRaster::selectTarget(int which)
+{
+    if (which == target_) return;
+    target_ = which;
+    Target mine;
+    mine.fbo = fbo_;
+    mine.rbo = rbo_;
+    mine.resolveFbo = resolveFbo_;
+    mine.resolveRbo = resolveRbo_;
+    mine.width = fboWidth_;
+    mine.height = fboHeight_;
+    mine.samples = samples_;
+    mine.kept = now_;
+    fbo_ = other_.fbo;
+    rbo_ = other_.rbo;
+    resolveFbo_ = other_.resolveFbo;
+    resolveRbo_ = other_.resolveRbo;
+    fboWidth_ = other_.width;
+    fboHeight_ = other_.height;
+    samples_ = other_.samples;
+    now_ = other_.kept;
+    other_ = mine;
+}
+
+// ZEN_PARTIAL_CHECK: what the window's buffer has after show() is what the target has, everywhere.
+void GlRaster::checkShown(int age, const Box& latest)
+{
+    const size_t pixels = static_cast<size_t>(fboWidth_) * fboHeight_;
+    ct::Vector<uint32_t> want, have;
+    want.resize(pixels);
+    have.resize(pixels);
+    readPixels(want.data(), fboWidth_, fboHeight_);
+    const bool offscreen = offscreen_;
+    offscreen_ = false;
+    readPixels(have.data(), fboWidth_, fboHeight_);
+    offscreen_ = offscreen;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    size_t wrong = 0, first = 0;
+    for (size_t i = pixels; i-- > 0;)
+        if ((want[i] ^ have[i]) & 0xffffffu)
+        {
+            ++wrong;
+            first = i;
+        }
+    if (wrong)
+        fprintf(stderr, "[GlRaster] shown frame %llu: %zu pixels of the window are not the target's, the first at %zu, %zu (age %d, changed %d,%d %d,%d)\n",
+                static_cast<unsigned long long>(renderFrame_), wrong, first % fboWidth_, first / fboWidth_, age, latest.x0, fboHeight_ - latest.y1, latest.x1,
+                fboHeight_ - latest.y0);
+    if (partialStats_.frames % 10 == 0)
+        fprintf(stderr, "[GlRaster] checked %llu frames: %llu in part, %llu with nothing, buffer age %d\n", static_cast<unsigned long long>(partialStats_.frames),
+                static_cast<unsigned long long>(partialStats_.part), static_cast<unsigned long long>(partialStats_.none), age);
+}
+
+void GlRaster::show(int age, int changed[4])
+{
+    const Box all{ 0, 0, fboWidth_, fboHeight_ };
+    if (!fbo_ || offscreenFailed_ || all.empty()) return;
+    const Box latest = now_.pending;
+    Box part = latest;
+    if (target_ != 0 || age <= 0 || age > MaxAge || age - 1 > now_.shown)
+        part = all;
+    else
+        for (int i = 0; i < age - 1; ++i) part.join(now_.history[i]);
+    for (int i = MaxAge - 1; i > 0; --i) now_.history[i] = now_.history[i - 1];
+    now_.history[0] = latest;
+    if (now_.shown < MaxAge) ++now_.shown;
+    now_.pending = Box();
+    glDisable(GL_SCISSOR_TEST);
+    // The multisampled target resolves straight into the window where the driver can (the same colour format): one copy less.
+    if (samples_ > 0 && !resolveFirst_ && !part.empty())
+    {
+        while (glGetError() != GL_NO_ERROR) {}
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(part.x0, part.y0, part.x1, part.y1, part.x0, part.y0, part.x1, part.y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (!resolveKnown_)
+        {
+            resolveFirst_ = glGetError() != GL_NO_ERROR;
+            resolveKnown_ = true;
+        }
+    }
+    if ((samples_ <= 0 || resolveFirst_) && !part.empty())
+    {
+        if (samples_ > 0)
+        {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
+            glBlitFramebuffer(part.x0, part.y0, part.x1, part.y1, part.x0, part.y0, part.x1, part.y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, samples_ > 0 ? resolveFbo_ : fbo_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(part.x0, part.y0, part.x1, part.y1, part.x0, part.y0, part.x1, part.y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (partialCheck_)
+        checkShown(age, latest);
+    changed[0] = latest.x0;
+    changed[1] = latest.y0;
+    changed[2] = latest.empty() ? 1 : latest.x1 - latest.x0; // (no rectangle at all would mean everything)
+    changed[3] = latest.empty() ? 1 : latest.y1 - latest.y0;
 }
 
 void GlRaster::readPixels(uint32_t* dst, int width, int height) const

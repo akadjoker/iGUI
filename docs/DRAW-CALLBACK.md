@@ -11,7 +11,7 @@ software, os testes sem renderizador, o SDL dos exemplos) **saltam** o comando: 
 
 ```cpp
 using NativeDrawFn = void (*)(const NativeDrawInfo& info);
-void DrawList::addNativeCallback(NativeDrawFn fn, void* user, const Rect& rect, bool restoreState = true);
+void DrawList::addNativeCallback(NativeDrawFn fn, void* user, const Rect& rect, bool restoreState = true, NativeDamageFn damage = nullptr);
 bool NativeDrawAvailable();      // ig::retained::, ou GetIO().nativeBackend != 0
 ```
 
@@ -37,7 +37,8 @@ pintar, entre o callback e uma textura ou um desenho do `PaintContext`. `GetIO()
 | `rect` | o rectangulo do widget em pixeis do alvo, **origem no canto superior esquerdo, y para baixo** (nao cortado pelo recorte) |
 | `clip` | o recorte em vigor, mesma convencao (e o scissor) |
 | `rectGl[4]` | `rect` como o `glViewport` o quer: x, y, w, h inteiros (arredondado para fora), **origem no canto inferior esquerdo** |
-| `scissorGl[4]` | a caixa que o `glScissor` recebeu, origem no canto inferior esquerdo |
+| `scissorGl[4]` | o recorte como o `glScissor` o quer, origem no canto inferior esquerdo |
+| `damageGl[4]` | a parte de `scissorGl` que esta frame desenha: a caixa que o `glScissor` recebeu. Igual a `scissorGl` quando a frame e desenhada inteira |
 | `projection[16]` | matriz 4x4 por colunas: unidades logicas (as coordenadas dos widgets) para o espaco de recorte, **com a camera da passagem**; e a que o vertex shader do iGUI aplica |
 | `pixelProjection[16]` | matriz 4x4 por colunas: pixeis do alvo (origem em cima a esquerda) para o espaco de recorte |
 | `restoreState` | o que se pediu |
@@ -47,7 +48,7 @@ pintar, entre o callback e uma textura ou um desenho do `PaintContext`. `GetIO()
 **Na entrada** (sempre o mesmo, para a funcao nao ter de saber o que o iGUI usava):
 
 - alvo ligado (a FBO fora do ecra, ou o buffer da janela) e `glViewport(0, 0, framebufferWidth, framebufferHeight)`;
-- `GL_SCISSOR_TEST` ligado com a caixa `scissorGl`;
+- `GL_SCISSOR_TEST` ligado com a caixa `damageGl`;
 - `GL_BLEND` ligado, `glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)`, equacao `FUNC_ADD`;
 - `GL_DEPTH_TEST`, `GL_CULL_FACE`, `GL_STENCIL_TEST` desligados, todos os canais escritos;
 - **nada do iGUI ligado**: programa 0, um vertex array vazio **feito de novo para cada chamada** (o perfil core exige um; o que a funcao lhe fizer nao chega ao do iGUI), sem
@@ -75,6 +76,21 @@ partilhar o contexto. Corre na thread da frame com o contexto corrente.
 - Chama-la nao marca nada sujo, e nao pede frame. Um widget cujo conteudo nativo muda pede ele a frame: `WidgetApp::requestFrame()` (do widget, `NativeView::requestRepaint()`;
   de outra thread, `requestFrameFromAnyThread()`). O callback corre entao exactamente uma vez nessa frame.
 - Quem tem o ciclo do adaptador com `setFrameCallback` ou `setAfterRenderCallback` continua a pintar todas as frames ate ligar `setIdleSkipWithCallbacks(true)` (ROUND9.md 2.3).
+
+### 4.1 Desenho parcial (`NativeDamageFn`)
+
+Com `ZenApp::Config::partial` o adaptador guarda a ultima frame e so desenha e apresenta o que mudou (buffer age e swap com damage, como o viz do Chromium). Um callback
+**sem** `damage` conta como mudado em todo o seu recorte em cada frame. Com ele, antes do desenho, o iGUI pergunta que parte de `scissorGl` ja nao e a da ultima frame:
+
+```cpp
+using NativeDamageFn = void (*)(const NativeDrawInfo& info, int box[4]);   // x, y, w, h, pixeis do alvo, origem em baixo a esquerda; w ou h 0: nada
+```
+
+- So e perguntado quando o comando ja estava na ultima frame, igual em tudo; senao todo o recorte conta.
+- Nao desenha nem mexe no estado GL.
+- Quando nada mudou, a funcao de desenho pode nao ser chamada nessa frame. Quando e, um `glClear` ou um `glBlitFramebuffer` fica dentro de `damageGl` (o scissor ja la esta); quem
+  muda o scissor tem de o cortar por essa caixa.
+- `ZEN_PARTIAL=0` desenha sempre tudo; `ZEN_PARTIAL_CHECK=1` desenha cada frame das duas maneiras, compara-as e escreve as diferencas no stderr.
 
 ## 5. `NativeView`
 

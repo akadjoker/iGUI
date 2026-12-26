@@ -276,7 +276,7 @@ bool App::create(const Config &config)
     cfg.resizable = config.placement.resizable;
     cfg.undecorated = !config.placement.decorated;
     cfg.vsync = config.vsync;
-    cfg.gl.msaa = config.msaa;
+    cfg.gl.msaa = config.partial ? 0 : config.msaa;
     cfg.hidden = shotGl;
     PlatformWindow *pw = external ? config.window : nullptr;
     external_ = config.raster;
@@ -337,6 +337,12 @@ bool App::create(const Config &config)
         fprintf(stderr, "[ZenApp] hidden window: no OpenGL context could be made on it (no fall back to the software rasteriser)\n");
         platform_shutdown();
         return false;
+    }
+    if (useGl_ && config.partial)
+    {
+        gl_.setOffscreen(true, config.msaa);
+        gl_.setPartial(true);
+        partial_ = !shotGl; // (a hidden window is never shown: there is nothing to copy to it)
     }
     if (shotGl)
     {
@@ -1196,6 +1202,8 @@ bool App::presentLastFrame(Window *w)
     else
     {
         window_make_current(w->platform);
+        if (partial_)
+            gl_.selectTarget(0);
         gl_.render(*kept, width, height, w->background);
     }
     presentWindow(w);
@@ -1280,6 +1288,8 @@ void App::renderGl(Window *w)
             window_make_current(w->platform);
         else
             window_make_current_on(w->platform, main_->platform);
+        if (partial_)
+            gl_.selectTarget(w == main_ ? 0 : 1);
         gl_.render(*rt::GetDrawData(), width, height, w->background);
     }
     if (capture_ && w == main_)
@@ -1400,6 +1410,12 @@ void App::presentWindow(Window *w)
 {
     if (external_ && w == main_)
         external_->present();
+    else if (partial_ && useGl_)
+    {
+        int changed[4] = { 0, 0, 0, 0 };
+        gl_.show(window_buffer_age(w->platform), changed);
+        window_swap_damage(w->platform, changed[0], changed[1], changed[2], changed[3]);
+    }
     else
         window_swap(w->platform);
 }

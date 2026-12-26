@@ -3044,7 +3044,7 @@ void DrawList::addMesh(const Mesh& mesh, float dx, float dy)
     addCmd(offset, static_cast<uint32_t>(ni), mesh.texture, true);
 }
 
-void DrawList::addNativeCallback(NativeDrawFn fn, void* user, const Rect& source, bool restoreState)
+void DrawList::addNativeCallback(NativeDrawFn fn, void* user, const Rect& source, bool restoreState, NativeDamageFn damage)
 {
     if (!fn) return;
     Rect rect = source;
@@ -3076,6 +3076,7 @@ void DrawList::addNativeCallback(NativeDrawFn fn, void* user, const Rect& source
 
     Special special;
     special.fn = fn;
+    special.damage = damage;
     special.user = user;
     special.rect = rect;
     special.restoreState = restoreState;

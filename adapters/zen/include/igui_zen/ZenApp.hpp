@@ -89,6 +89,10 @@ public:
         // touched). The same as ZEN_SCREENSHOT_BACKEND=gl without the environment; with no OpenGL create() fails, there is no
         // software fall back.
         bool hidden = false;
+        // OpenGL only. The interface is drawn into a target that keeps the last frame (GlRaster::setPartial), only where it changed, and
+        // only that is copied to the window and presented. The multisampling is the target's; the window itself has none. Not for an
+        // application that draws into the window's framebuffer itself after the interface.
+        bool partial = false;
         // The application's own window and renderer for the main window, both or neither: the window is made and
         // destroyed by the application (the adapter reads its events and input, and draws nothing into it itself) and
         // `raster` draws the interface into it and presents it. Neither OpenGL nor the software rasteriser is started,
@@ -367,6 +371,7 @@ private:
     int statsFrames_ = 0;
     int rasterFrames_ = 0;
     ct::Function<void(float)> frameCallback_;
+    bool partial_ = false; // Config::partial, with a window that is shown
     ct::Function<void()> afterRenderCallback_;
     // The software framebuffer while the after-render callback runs, for readWindowPixels.
     const uint32_t* pixels_ = nullptr;

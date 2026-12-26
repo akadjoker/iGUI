@@ -48,6 +48,30 @@ public:
         wantSamples_ = samples;
     }
 
+    // With setOffscreen(true): the target keeps the last frame, and render() draws only the rectangle where the new one differs (Chrome's
+    // viz::DirectRenderer: the root damage rectangle). When the draw lists are not those of the last frame, that is everything; when they
+    // are, it is what the native draw callbacks say of themselves (NativeDamageFn). show() then puts the frame into the window.
+    // The environment: ZEN_PARTIAL=0 draws every frame whole; ZEN_PARTIAL_CHECK=1 draws each frame both ways and reports a difference.
+    void setPartial(bool on);
+    bool partial() const
+    {
+        return partial_ && offscreen_;
+    }
+    // The windows other than the main one share one target, drawn whole each time (0: the main one's target, 1: the others').
+    void selectTarget(int which);
+    // Copies the frame into the window's framebuffer: the part that changed since the window's buffer was shown, `age` swaps ago (0: not
+    // known, all of it; window_buffer_age). `changed`: x, y, w, h of what differs from the last frame shown (window_swap_damage).
+    void show(int age, int changed[4]);
+    // Frames of render(), and of these the ones that drew a part and the ones that drew nothing.
+    struct PartialStats
+    {
+        uint64_t frames = 0, part = 0, none = 0, pixels = 0;
+    };
+    const PartialStats& partialStats() const
+    {
+        return partialStats_;
+    }
+
     // With setOffscreen(true): makes the target for a window of this size now and says whether the driver completed it (a
     // multisampled one that it cannot complete is made single sample). false: offscreen drawing is not possible here and
     // render() draws nothing. Without setOffscreen it is true.
@@ -89,6 +113,7 @@ private:
     {
         int width = 0;
         int height = 0;
+        uint64_t updated = 0;   // counts the times its pixels were given
         bool alphaOnly = false; // a one-byte texture read as white with that alpha (the font atlas pages)
     };
 
@@ -103,11 +128,51 @@ private:
     int fboWidth_ = 0;
     int fboHeight_ = 0;
     bool bindTarget(int width, int height); // false: no offscreen target could be made
+    struct Box // framebuffer pixels, origin bottom left
+    {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        bool empty() const
+        {
+            return x1 <= x0 || y1 <= y0;
+        }
+        void join(const Box& b);
+        Box cut(const Box& b) const;
+    };
+    enum
+    {
+        MaxAge = 4
+    };
+    // What there is of each target; the one in use is in the members above and in now_.
+    struct Kept
+    {
+        uint64_t hash = 0;     // of the draw data the target holds
+        bool valid = false;    // the target holds a frame
+        Box pending;           // what was drawn since the last show()
+        Box history[MaxAge];   // what each of the last shows changed, the latest first
+        int shown = 0;         // how many of them there are
+    } now_;
+    struct Target
+    {
+        unsigned fbo = 0, rbo = 0, resolveFbo = 0, resolveRbo = 0;
+        int width = 0, height = 0, samples = 0;
+        Kept kept;
+    } other_;
+    int target_ = 0;
+    bool partial_ = false, partialCheck_ = false;
+    Box draw_; // what this render() draws
+    PartialStats partialStats_;
+    bool resolveKnown_ = false, resolveFirst_ = false; // the target cannot be resolved straight into the window (show)
+    uint64_t hashOf(const ig::retained::DrawData& data, uint32_t background) const;
+    struct Place;
+    Box nativeDamage(const ig::retained::DrawData& data, int width, int height) const;
+    void fillInfo(ig::retained::NativeDrawInfo& info, const ig::retained::DrawList::Special& special, const Place& place, int width, int height,
+            const ig::retained::DrawData& data) const;
+    void checkShown(int age, const Box& latest);
+    void drawInto(ig::retained::DrawData& data, int width, int height, uint32_t background);
     int windowSamples_ = 0;
     // One native draw callback: the clean state it is entered with, the call, and the state put back.
-    void runNative(const ig::retained::DrawList::Special& special, const ig::retained::DrawCmd& command, const float fbRect[4],
-            const float fbClip[4], const int scissor[4], const float camera[4], int width, int height,
-            ig::retained::DrawData& data);
+    void runNative(const ig::retained::DrawList::Special& special, const Place& place, int width, int height, ig::retained::DrawData& data);
+    uint64_t updates_ = 0;
     int major_ = 0;
     int minor_ = 0;
     bool es_ = false;

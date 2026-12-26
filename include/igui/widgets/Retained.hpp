@@ -309,7 +309,8 @@ struct NativeDrawInfo
     Rect rect = { 0, 0, 0, 0 };            // the widget's rectangle, framebuffer pixels, top left origin (not cut to the clip)
     Rect clip = { 0, 0, 0, 0 };            // the clip in force, the same convention; it is already the scissor
     int rectGl[4] = { 0, 0, 0, 0 };        // rect as x, y, w, h for glViewport (rounded outward; may reach past the target)
-    int scissorGl[4] = { 0, 0, 0, 0 };     // the box glScissor was given: x, y, w, h, origin bottom left
+    int scissorGl[4] = { 0, 0, 0, 0 };     // the clip as glScissor wants it: x, y, w, h, origin bottom left
+    int damageGl[4] = { 0, 0, 0, 0 };      // the part of scissorGl that this frame draws: what glScissor was given
     float projection[16] = {};             // column major: logical units (the widgets' coordinates) to clip space, the camera in
     float pixelProjection[16] = {};        // column major: framebuffer pixels, top left origin, to clip space
     bool restoreState = true;              // what addNativeCallback was asked for
@@ -317,6 +318,11 @@ struct NativeDrawInfo
 
 /// A native draw callback: it runs on the thread of the frame, with the context current, at its place in the draw order.
 using NativeDrawFn = void (*)(const NativeDrawInfo& info);
+
+/// Asked before the frame is drawn, of a callback that was in the last frame too with everything about it the same: which part of
+/// info.scissorGl will not look as it did then, into `box` (x, y, w, h, framebuffer pixels, origin bottom left; w or h 0: none of
+/// it). It draws nothing and touches no GL state. A callback without one is taken to change all of its clip in every frame.
+using NativeDamageFn = void (*)(const NativeDrawInfo& info, int box[4]);
 
 struct DrawCmd
 {
@@ -848,7 +854,9 @@ public:
     /// nothing dirty: a widget whose native content changes asks for a frame (WidgetApp::requestFrame). `restoreState`: iGUI puts
     /// back every piece of GL state it relies on after the call (the exact list is in the document); false: the callback promises to
     /// have left the state as it found it. Not run under a camera that rotates; rounded clips do not apply to it (the scissor does).
-    void addNativeCallback(NativeDrawFn fn, void* user, const Rect& rect, bool restoreState = true);
+    /// `damage`: see NativeDamageFn. With it a renderer that keeps the last frame (GlRaster::setPartial) draws only what changed, and may
+    /// not call `fn` at all in a frame where nothing of it did.
+    void addNativeCallback(NativeDrawFn fn, void* user, const Rect& rect, bool restoreState = true, NativeDamageFn damage = nullptr);
 
     /// A mesh at this place of the draw order, at (dx, dy) in the units of this list, under the clip in force: drawn by reference when the renderer
     /// keeps meshes (setMeshByReference, which WidgetApp::paint sets from IO::retainedMeshes), else its geometry is copied into the list (mapped by the
@@ -872,6 +880,7 @@ public:
     struct Special
     {
         NativeDrawFn fn = nullptr;
+        NativeDamageFn damage = nullptr;
         void* user = nullptr;
         Rect rect = { 0, 0, 0, 0 };
         bool restoreState = true;
