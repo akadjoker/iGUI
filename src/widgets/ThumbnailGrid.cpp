@@ -896,8 +896,11 @@ void ThumbnailGrid::onMousePress(MouseEvent& e)
     if (e.button != 0) return;
     WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
-    Widget::onMousePress(e);
-    if (app.hasGone(this, seen)) return;
+    if (hitTest(e.x, e.y) >= 0)
+    {
+        Widget::onMousePress(e);
+        if (app.hasGone(this, seen)) return;
+    }
     if (multiSelect_)
     {
         pressMulti(e);
