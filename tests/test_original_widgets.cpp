@@ -6663,6 +6663,7 @@ static void test_thumbnail_grid_emits_clicked_on_release()
 
     assert(!press(290.0f, 20.0f, 0));
     release(290.0f, 20.0f, 0);
+    assert(clicked == 1);
 
     grid.pressed.connect([&grid](int) { grid.clearItems(); });
     press(100.0f, 20.0f, 0);
