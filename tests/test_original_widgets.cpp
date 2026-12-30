@@ -6620,6 +6620,56 @@ static void test_thumbnail_grid_reports_double_clicks_on_one_item()
     assert(doubled == 1);
 }
 
+static void test_thumbnail_grid_emits_clicked_on_release()
+{
+    using namespace ig::retained;
+    ThumbnailGrid grid;
+    grid.setRect({ 0.0f, 0.0f, 300.0f, 216.0f });
+    for (int i = 0; i < 6; ++i) grid.addItem("t");
+    int clicked = 0, selectedAtClick = -1;
+    grid.clicked.connect(
+            [&]()
+            {
+                ++clicked;
+                selectedAtClick = grid.selected();
+            });
+    auto press = [&grid](float x, float y, int button)
+    {
+        MouseEvent e;
+        e.button = button;
+        e.x = x;
+        e.y = y;
+        grid.onMousePress(e);
+        return e.consumed;
+    };
+    auto release = [&grid](float x, float y, int button)
+    {
+        MouseEvent e;
+        e.button = button;
+        e.x = x;
+        e.y = y;
+        grid.onMouseRelease(e);
+    };
+    assert(press(100.0f, 20.0f, 0));
+    assert(clicked == 0);
+    release(100.0f, 20.0f, 0);
+    assert(clicked == 1 && selectedAtClick == 1);
+
+    press(100.0f, 20.0f, 0);
+    release(400.0f, 20.0f, 0);
+    press(100.0f, 20.0f, 1);
+    release(100.0f, 20.0f, 1);
+    assert(clicked == 1);
+
+    assert(!press(290.0f, 20.0f, 0));
+    release(290.0f, 20.0f, 0);
+
+    grid.pressed.connect([&grid](int) { grid.clearItems(); });
+    press(100.0f, 20.0f, 0);
+    release(100.0f, 20.0f, 0);
+    assert(grid.itemCount() == 0 && grid.selected() == -1);
+}
+
 // A ListBox rolada até ao fim e depois encurtada volta a mostrar o que tem:
 // remover itens traz o scroll para dentro do conteúdo, o clique na primeira
 // linha acerta no primeiro item e, sem itens a mais, a barra deixa de ser
@@ -7416,6 +7466,7 @@ int main()
     test_thumbnail_grid_scrolls_to_every_row();
     test_thumbnail_grid_drags_an_item();
     test_thumbnail_grid_reports_double_clicks_on_one_item();
+    test_thumbnail_grid_emits_clicked_on_release();
     test_paint_context_fits_text_at_a_character();
     test_thumbnail_grid_keeps_labels_inside_their_cell();
     test_file_dialog_icon_names_fit_their_cell();

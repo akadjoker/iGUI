@@ -410,14 +410,16 @@ void ThumbnailGrid::onMousePress(MouseEvent& e)
         return;
     }
     if (e.button != 0) return;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    Widget::onMousePress(e);
+    if (app.hasGone(this, seen)) return;
     int idx = hitTest(e.x, e.y);
     pressed_ = idx;
+    e.consumed = idx >= 0;
     if (idx >= 0)
     {
         const bool again = e.clickCount == 2 && idx == selected_;
-        e.consumed = true;
-        WidgetApp& app = WidgetApp::instance();
-        const uint32_t seen = app.deletions();
         setSelected(idx);
         if (app.hasGone(this, seen)) return;
         if (app.emitGone(this, onItemClicked, idx)) return;
