@@ -261,6 +261,11 @@ public:
     }
     /// @brief Screen rectangle of an item while the menu is shown.
     Rect actionRect(int idx) const;
+    /// @brief The submenu that is open next to this menu, nullptr for none.
+    Menu* openSubmenu() const
+    {
+        return activeSubmenu_;
+    }
 
     // ── Widget overrides ──────────────────────────────────────────────────
     void resetPopupState() override;

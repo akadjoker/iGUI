@@ -1062,22 +1062,28 @@ bool WidgetApp::dispatchShortcut(const KeyEvent& e)
     {
         Action* first = nullptr;
         Action* duplicate = nullptr;
+
+        void add(Action* action)
+        {
+            if (!first) first = action;
+            else if (first != action && !duplicate)
+                duplicate = action;
+        }
     };
-    Candidates window, focus;
-    const auto consider = [&](Action* action)
+    Candidates focus, open, nearest, window, elsewhere;
+    const auto consider = [&](Action* action, Candidates& rank)
     {
-        if (!action || action->isSeparator() || action->submenu() ||
-                action->shortcutKey_ != e.key || action->shortcutModifiers_ != modifiers) return;
-        const bool focused = action->shortcutContext() == Action::ShortcutContext::WidgetFocus;
-        if (focused && (!s_.focused_ || action->shortcutWidget() != s_.focused_ ||
-                               !shownForKeyboard(s_.focused_) || !s_.focused_->isEnabledInTree())) return;
-        auto& candidates = focused ? focus : window;
-        if (!candidates.first) candidates.first = action;
-        else if (candidates.first != action && !candidates.duplicate) candidates.duplicate = action;
+        if (!action || action->isSeparator() || action->submenu() || !action->isEnabled() ||
+                action->shortcutKey_ != e.key || action->shortcutModifiers_ != modifiers)
+            return;
+        if (action->shortcutContext() != Action::ShortcutContext::WidgetFocus) rank.add(action);
+        else if (s_.focused_ && action->shortcutWidget() == s_.focused_ &&
+                 shownForKeyboard(s_.focused_) && s_.focused_->isEnabledInTree())
+            focus.add(action);
     };
 
     ct::Vector<const Menu*> visited;
-    const auto visitMenu = [&](const auto& visit, const Menu* menu) -> void
+    const auto visitMenu = [&](const auto& visit, const Menu* menu, Candidates& rank) -> void
     {
         if (!menu || !menu->isEnabled()) return;
         for (auto* seen : visited)
@@ -1086,29 +1092,65 @@ bool WidgetApp::dispatchShortcut(const KeyEvent& e)
         for (int i = 0; i < menu->actionCount(); ++i)
         {
             auto* action = menu->action(i);
-            consider(action);
-            if (action->isEnabled()) visit(visit, action->submenu());
+            consider(action, rank);
+            if (action->isEnabled()) visit(visit, action->submenu(), rank);
         }
     };
-    const auto visitTree = [&](const auto& visit, Widget* widget) -> void
+
+    // Context menus first: their actions are not the window's, also while one is open.
+    ct::Vector<const Menu*> contextMenus;
+    const auto eachShown = [](const auto& each, Widget* widget, const auto& fn) -> void
     {
         if (!widget || !widget->isVisible() || !widget->isEnabled()) return;
-        if (auto* menu = widget_cast<Menu>(widget)) visitMenu(visitMenu, menu);
-        if (auto* bar = widget_cast<MenuBar>(widget))
-            for (int i = 0; i < bar->menuCount(); ++i) visitMenu(visitMenu, bar->menu(i));
-        if (auto* button = widget_cast<Button>(widget)) consider(button->action());
-        if (auto* bar = widget_cast<ToolBar>(widget))
-            for (int i = 0; i < bar->itemCount(); ++i) consider(bar->itemAction(bar->itemIdAt(i)));
-        visitMenu(visitMenu, widget->contextMenu());
+        fn(widget);
         if (widget->childrenShown())
             for (auto* child : widget->children())
-                if (widget->childShown(child)) visit(visit, child);
+                if (widget->childShown(child)) each(each, child, fn);
     };
+    const auto eachWidget = [&](const auto& fn)
+    {
+        eachShown(eachShown, s_.root_, fn);
+        for (auto* floating: s_.floats_) eachShown(eachShown, floating, fn);
+        eachShown(eachShown, s_.popup_, fn);
+    };
+    eachWidget([&](Widget* widget) { visitMenu(visitMenu, widget->contextMenu(), elsewhere); });
+    contextMenus = visited;
+    visited.clear();
+    eachWidget(
+            [&](Widget* widget)
+            {
+                if (auto* menu = widget_cast<Menu>(widget))
+                {
+                    bool context = false;
+                    for (auto* seen: contextMenus) context = context || seen == menu;
+                    if (!context) visitMenu(visitMenu, menu, window);
+                }
+                if (auto* bar = widget_cast<MenuBar>(widget))
+                    for (int i = 0; i < bar->menuCount(); ++i)
+                        visitMenu(visitMenu, bar->menu(i), window);
+                if (auto* button = widget_cast<Button>(widget)) consider(button->action(), window);
+                if (auto* bar = widget_cast<ToolBar>(widget))
+                    for (int i = 0; i < bar->itemCount(); ++i)
+                        consider(bar->itemAction(bar->itemIdAt(i)), window);
+            });
 
-    visitTree(visitTree, s_.root_);
-    for (auto* floating : s_.floats_) visitTree(visitTree, floating);
-    visitTree(visitTree, s_.popup_);
-    const auto& candidates = (focus.duplicate || (focus.first && focus.first->isEnabled())) ? focus : window;
+    // A menu that is open and did not come from a menu bar is a context menu: its keys are its own.
+    if (auto* menu = widget_cast<Menu>(s_.popup_); menu && !widget_cast<MenuBar>(s_.popupOwner_))
+        for (; menu && menu->isEnabled(); menu = menu->openSubmenu())
+            for (int i = 0; i < menu->actionCount(); ++i) consider(menu->action(i), open);
+
+    if (shownForKeyboard(s_.focused_) && s_.focused_->isEnabledInTree())
+        for (Widget* widget = s_.focused_; widget && !nearest.first; widget = widget->parent())
+        {
+            visited.clear();
+            visitMenu(visitMenu, widget->contextMenu(), nearest);
+        }
+
+    const Candidates& candidates = focus.first     ? focus
+                                   : open.first    ? open
+                                   : nearest.first ? nearest
+                                   : window.first  ? window
+                                                   : elsewhere;
     if (!candidates.first) return false;
     if (candidates.duplicate)
     {
@@ -1126,7 +1168,7 @@ bool WidgetApp::dispatchShortcut(const KeyEvent& e)
         return true;
     }
 
-    if (!candidates.first->isEnabled()) return false;
+    if (&candidates == &open) closePopup();
     candidates.first->trigger();
     return true;
 }
