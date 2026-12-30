@@ -127,6 +127,18 @@ public:
         markDirty();
     }
 
+    bool rowRect(int index, Rect& out) const
+    {
+        if (index < 0 || index >= static_cast<int>(items_.size())) return false;
+        const Rect abs = absoluteRect();
+        const float y = abs.y + index * rowHeight_ - scrollOff_;
+        const float top = std::max(y, abs.y);
+        const float bottom = std::min(y + rowHeight_, abs.y + abs.h);
+        if (!(bottom > top)) return false;
+        out = { abs.x, top, abs.w, bottom - top };
+        return true;
+    }
+
     bool popupContains(float x, float y) const override
     {
         Rect abs = absoluteRect();
@@ -389,6 +401,7 @@ void ComboBox::openDropdown()
     if (popX + abs.w > io.displayWidth) popX = io.displayWidth - abs.w;
     if (popX < 0.f) popX = 0.f;
     popup->setRect({ popX, popY, abs.w, popH });
+    dropdown_ = popup;
     WidgetApp::instance().showPopup(popup, this);
     markDirty();
 }
@@ -398,6 +411,13 @@ void ComboBox::closeDropdown()
     if (!isOpen()) return;
     WidgetApp::instance().closePopup();
     markDirty();
+}
+
+bool ComboBox::dropdownItemRect(int index, Rect& out) const
+{
+    const Widget* popup = WidgetApp::instance().popup();
+    if (!isOpen() || !popup || popup != dropdown_) return false;
+    return static_cast<const ComboPopup_*>(popup)->rowRect(index, out);
 }
 
 bool ComboBox::isOpen() const

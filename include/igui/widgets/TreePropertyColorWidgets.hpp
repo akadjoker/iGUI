@@ -257,6 +257,9 @@ public:
     /// @brief Window-space rectangle of a node's row, scrolled into view first; false when the node
     /// is not shown.
     bool rowRect(const TreeNode* node, Rect& out);
+    /// @brief Like rowRect, without scrolling: the part of the row that is in sight, false when
+    ///        nothing of it is.
+    bool visibleRowRect(const TreeNode* node, Rect& out) const;
     /// @brief The node whose row is under a window-space point; nullptr outside the rows or on the
     /// scrollbar.
     TreeNode* nodeAt(float x, float y);
@@ -558,6 +561,12 @@ public:
     int rowAt(float y) const;
     /// @brief Window-space rectangle of a row; false when it is hidden (a collapsed section) or scrolled out of the grid.
     bool rowRect(int row, Rect& out) const;
+    /// @brief Like rowRect, cut to the part of the grid that shows rows.
+    bool visibleRowRect(int row, Rect& out) const;
+    /// @brief The name of a row; empty for a bad row.
+    const String& rowName(int row) const;
+    /// @brief The value of a row as text; false for a section, a button or a separator.
+    bool rowValueText(int row, String& out) const;
 
     Vec2f sizeHint() const override;
     void paint(PaintContext& ctx) override;

@@ -1409,6 +1409,20 @@ Rect TabLayout::tabRect(int index, const Rect& barRect) const
     return {};
 }
 
+bool TabLayout::tabButtonRect(int index, Rect& out) const
+{
+    if (index < 0 || index >= static_cast<int>(tabs_.size())) return false;
+    Rect barR, contentR;
+    computeRects(barR, contentR);
+    const Rect tr = tabRect(index, barR);
+    const float right = std::min(tr.x + tr.w, barR.x + barR.w);
+    const float bottom = std::min(tr.y + tr.h, barR.y + barR.h);
+    if (!(right > tr.x && bottom > tr.y)) return false;
+    const Rect abs = absoluteRect();
+    out = { abs.x + tr.x, abs.y + tr.y, right - tr.x, bottom - tr.y };
+    return true;
+}
+
 Rect TabLayout::closeRect(const Rect& tabR) const
 {
     float sz = 14.0f;

@@ -139,6 +139,15 @@ public:
     bool isPanelHidden(const String& name) const;
     /// @brief True when the panel is in the arrangement (not hidden, not closed).
     bool hasPanel(const String& name) const;
+    struct TabView
+    {
+        String name;
+        bool current = false;
+        bool placed = false; // false: not in sight (or not painted yet), rect is empty
+        Rect rect = {};      // window coordinates
+    };
+    /// @brief The tabs of the arrangement, leaf by leaf, where they were last painted.
+    void tabViews(ct::Vector<TabView>& out) const;
     /// @brief With true the close cross of a tab hides the panel (hidePanel) instead of deleting
     ///        it; panelClosed is emitted either way. Default false.
     void setCloseHides(bool on)

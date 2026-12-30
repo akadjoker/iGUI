@@ -788,6 +788,8 @@ public:
     void setTabLabel(int index, const String& label);
     /// @brief Get a tab's label.
     const String& tabLabel(int index) const;
+    /// @brief Window-space rectangle of a tab's button; false when the bar has no room for it.
+    bool tabButtonRect(int index, Rect& out) const;
 
     /// @brief Set the tab bar position.
     void setTabPosition(TabPosition pos);

@@ -1145,6 +1145,40 @@ void DockPanel::paintDropOverlay(PaintContext& ctx)
 //  Hit tests
 // ─────────────────────────────────────────────────────────────────────────────
 
+void DockPanel::tabViews(ct::Vector<TabView>& out) const
+{
+    const Rect abs = absoluteRect();
+    const auto collect = [&](const auto& visit, const DockNode* node) -> void
+    {
+        if (!node) return;
+        if (node->isSplit)
+        {
+            visit(visit, node->first);
+            visit(visit, node->second);
+            return;
+        }
+        const Rect& r = node->rect;
+        const float height = std::min(tabBarH_, r.h);
+        float tx = 4.f;
+        for (int i = 0; i < static_cast<int>(node->tabs.size()); ++i)
+        {
+            const float width = node->tabs[i].cachedWidth;
+            TabView view;
+            view.name = node->tabs[i].name;
+            view.current = i == node->currentTab;
+            const float shown = std::min(tx + width, r.w) - tx;
+            if (width > 0.f && shown > 0.f && height > 0.f)
+            {
+                view.placed = true;
+                view.rect = { abs.x + r.x + tx, abs.y + r.y, shown, height };
+            }
+            out.push_back(view);
+            tx += (width > 0.f ? width : 60.f) + 2.f;
+        }
+    };
+    collect(collect, root_);
+}
+
 DockNode* DockPanel::hitLeaf(float sx, float sy) const
 {
     if (!root_) return nullptr;

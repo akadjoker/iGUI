@@ -519,6 +519,20 @@ bool ListBox::itemRect(int index, Rect& out)
     return true;
 }
 
+bool ListBox::visibleItemRect(int index, Rect& out) const
+{
+    if (index < 0 || index >= static_cast<int>(items_.size())) return false;
+    const Rect abs = absoluteRect();
+    const float ih = itemHeight();
+    const float barW = (vbar_ && vbar_->needed()) ? barRoom_ : 0.0f;
+    const float y = abs.y + static_cast<float>(index) * ih - scrollOffset_;
+    const float top = std::max(y, abs.y);
+    const float bottom = std::min(y + ih, abs.y + abs.h);
+    if (!(bottom > top && abs.w > barW)) return false;
+    out = { abs.x, top, abs.w - barW, bottom - top };
+    return true;
+}
+
 void ListBox::scrollToItem(int idx)
 {
     const float ih = itemHeight();

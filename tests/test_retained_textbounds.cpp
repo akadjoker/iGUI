@@ -121,6 +121,14 @@ int rowPixels(const Shot& a, const Shot& b, const Rect& grid, int row, int fromX
     return differing(a, b, fromX, y0, toX, y0 + static_cast<int>(kPropRowH) - 2);
 }
 
+void testPropertyGridIntValueTextIsExact()
+{
+    PropertyGrid grid;
+    String text;
+    check(grid.rowValueText(grid.addInt("n", 1234567, 0, 2000000), text) && text == "1234567",
+            "an int above a million is written in full");
+}
+
 void testPropertyGridNameStaysInItsColumn()
 {
     PropSpec shortSpec;
@@ -911,6 +919,7 @@ int main(int argc, char** argv)
     const char* only = argc > 1 ? argv[1] : nullptr;
 #define RUN(fn) \
     if (!only || strcmp(only, #fn) == 0) fn()
+    RUN(testPropertyGridIntValueTextIsExact);
     RUN(testPropertyGridNameStaysInItsColumn);
     RUN(testPropertyGridValueStaysInItsBox);
     RUN(testPropertyGridDescriptionStaysInTheGrid);

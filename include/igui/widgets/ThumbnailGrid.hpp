@@ -76,6 +76,9 @@ public:
     }
     /// @brief The item at a point in window coordinates, -1 for none.
     int itemAt(float x, float y) const;
+    /// @brief Window-space rectangle of what is in sight of an item (picture and label); false when
+    ///        nothing of it is. Never scrolls.
+    bool itemRect(int index, Rect& out) const;
 
     /// @brief Get the number of items.
     int itemCount() const

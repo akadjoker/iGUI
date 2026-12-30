@@ -233,6 +233,9 @@ public:
     void clearSelection();
     /// @brief Window-space rectangle of an item, scrolled into view first; false for a bad index.
     bool itemRect(int index, Rect& out);
+    /// @brief Like itemRect, without scrolling: the part of the item that is in sight, false when
+    ///        nothing of it is.
+    bool visibleItemRect(int index, Rect& out) const;
 
     void layout() override;
     void paint(PaintContext& ctx) override;

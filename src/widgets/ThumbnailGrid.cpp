@@ -160,6 +160,22 @@ int ThumbnailGrid::itemAt(float x, float y) const
     return absoluteRect().contains(x, y) ? hitTest(x, y) : -1;
 }
 
+bool ThumbnailGrid::itemRect(int index, Rect& out) const
+{
+    if (index < 0 || index >= static_cast<int>(items_.size())) return false;
+    const Rect b = absoluteRect();
+    const Metrics m = metrics();
+    const float x = b.x + spacing_ + static_cast<float>(index % m.cols) * m.cellW;
+    const float y = b.y + spacing_ + static_cast<float>(index / m.cols) * m.cellH - m.scroll;
+    const float left = std::max(x, b.x);
+    const float top = std::max(y, b.y);
+    const float right = std::min(x + thumbW_, b.x + m.viewW);
+    const float bottom = std::min(y + thumbH_ + m.labelH, b.y + b.h);
+    if (!(right > left && bottom > top)) return false;
+    out = { left, top, right - left, bottom - top };
+    return true;
+}
+
 bool ThumbnailGrid::acceptsDrop(const DragPayload& p)
 {
     return dropFilter_ && dropFilter_(p, itemAt(p.dropX, p.dropY));

@@ -117,11 +117,100 @@ static void shortcutContextsAndConflicts()
     h.app.shortcutConflict.disconnect(slot);
 }
 
+static void contextMenuShortcuts()
+{
+    Harness h(320, 220);
+    auto* bar = h.root()->addChild(new MenuBar);
+    bar->setRect({ 0, 0, 320, 24 });
+    auto* edit = bar->addMenu("Edit");
+    auto* panel = h.root()->addChild(new Widget);
+    panel->setRect({ 0, 40, 320, 80 });
+    auto* inner = panel->addChild(new Button("Inner"));
+    inner->setRect({ 0, 0, 100, 30 });
+    auto* other = h.root()->addChild(new Button("Other"));
+    other->setRect({ 0, 130, 100, 30 });
+    auto* outside = h.root()->addChild(new Button("Outside"));
+    outside->setRect({ 0, 170, 100, 30 });
+    auto* panelMenu = new Menu;
+    auto* otherMenu = new Menu;
+    panel->setContextMenu(panelMenu);
+    other->setContextMenu(otherMenu);
+
+    int menuCalls = 0, panelCalls = 0, otherCalls = 0, innerCalls = 0, conflicts = 0;
+    const auto add = [](Menu* menu, const char* keys, int& calls)
+    {
+        auto* action = menu->addAction(keys);
+        action->setShortcut(keys);
+        action->triggered.connect([&calls] { ++calls; });
+        return action;
+    };
+    add(edit, "Ctrl+D", menuCalls);
+    auto* panelCopy = add(panelMenu, "Ctrl+D", panelCalls);
+    add(otherMenu, "Ctrl+D", otherCalls);
+    add(otherMenu, "Ctrl+R", otherCalls);
+    const auto slot = h.app.shortcutConflict.connect([&](const String&) { ++conflicts; });
+    h.relayout();
+
+    h.app.setFocused(outside);
+    h.key(Key::D, false, true);
+    check(menuCalls == 1 && panelCalls == 0 && otherCalls == 0 && conflicts == 0,
+            "a window action wins over context menus elsewhere");
+    h.key(Key::R, false, true);
+    check(otherCalls == 1, "a key only a context menu has works without its focus");
+
+    h.app.setFocused(inner);
+    h.key(Key::D, false, true);
+    check(menuCalls == 1 && panelCalls == 1, "the context menu of an ancestor of the focus wins");
+
+    auto* innerMenu = new Menu;
+    inner->setContextMenu(innerMenu);
+    auto* innerAction = add(innerMenu, "Ctrl+D", innerCalls);
+    h.key(Key::D, false, true);
+    check(innerCalls == 1 && panelCalls == 1, "the nearest context menu wins");
+
+    innerAction->setEnabled(false);
+    h.key(Key::D, false, true);
+    check(innerCalls == 1 && panelCalls == 2, "a disabled candidate falls to the next ancestor");
+    panelCopy->setEnabled(false);
+    h.key(Key::D, false, true);
+    check(menuCalls == 2 && panelCalls == 2 && conflicts == 0,
+            "disabled context actions fall to the window action");
+
+    panelMenu->exec(200, 100, panel);
+    h.frames(20);
+    h.app.setFocused(inner);
+    innerAction->setEnabled(true);
+    panelCopy->setEnabled(true);
+    h.key(Key::D, false, true);
+    h.frames(20);
+    check(menuCalls == 2 && panelCalls == 3 && innerCalls == 1 && conflicts == 0,
+            "the open context menu wins over the one of the focus and the window action");
+    check(h.app.popup() != panelMenu, "the key closes the menu");
+    h.app.setFocused(outside);
+    h.key(Key::D, false, true);
+    check(menuCalls == 3 && panelCalls == 3, "a closed context menu is elsewhere again");
+
+    edit->exec(0, 24, bar);
+    h.frames(20);
+    h.app.setFocused(inner);
+    h.key(Key::D, false, true);
+    check(innerCalls == 2 && menuCalls == 3, "a menu of the menu bar keeps its rank");
+    h.app.closePopup();
+    h.frames(20);
+
+    h.app.setFocused(outside);
+    add(edit, "Ctrl+D", menuCalls);
+    h.key(Key::D, false, true);
+    check(menuCalls == 3 && conflicts == 1, "two window actions are a conflict");
+    h.app.shortcutConflict.disconnect(slot);
+}
+
 int main()
 {
     menuShortcut();
     sharedAction();
     shortcutContextsAndConflicts();
+    contextMenuShortcuts();
     shutdown();
     return failures() != 0;
 }

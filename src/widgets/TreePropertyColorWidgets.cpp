@@ -1244,6 +1244,30 @@ void TreeView::scrollTo(const TreeNode* node)
     markDirty();
 }
 
+bool TreeView::visibleRowRect(const TreeNode* node, Rect& out) const
+{
+    // Counted from the tree: the cached rows may be older than it, and are not rebuilt here.
+    int row = -1;
+    int rows = 0;
+    const auto count = [&](const auto& visit, const TreeNode* n) -> void
+    {
+        if (n == node) row = rows;
+        ++rows;
+        if (n->isExpanded())
+            for (const TreeNode* child: n->children()) visit(visit, child);
+    };
+    for (const TreeNode* root: roots_) count(count, root);
+    if (row < 0) return false;
+    const Rect abs = absoluteRect();
+    const float barW = static_cast<float>(rows) * rowHeight_ > rect_.h ? barW_ : 0.0f;
+    const float y = abs.y + static_cast<float>(row) * rowHeight_ - scrollOffset_;
+    const float top = std::max(y, abs.y);
+    const float bottom = std::min(y + rowHeight_, abs.y + abs.h);
+    if (!(bottom > top && abs.w > barW)) return false;
+    out = { abs.x, top, abs.w - barW, bottom - top };
+    return true;
+}
+
 bool TreeView::rowRect(const TreeNode* node, Rect& out)
 {
     rebuildFlat();
@@ -1878,6 +1902,93 @@ bool PropertyGrid::rowRect(int row, Rect& out) const
         return true;
     }
     return false;
+}
+
+bool PropertyGrid::visibleRowRect(int row, Rect& out) const
+{
+    Rect whole;
+    if (!rowRect(row, whole)) return false;
+    const Rect abs = absoluteRect();
+    const float top = std::max(whole.y, abs.y);
+    const float bottom = std::min(whole.y + whole.h, abs.y + gridHeight());
+    if (!(bottom > top)) return false;
+    out = { whole.x, top, whole.w, bottom - top };
+    return true;
+}
+
+const String& PropertyGrid::rowName(int row) const
+{
+    static const String none;
+    return row >= 0 && row < static_cast<int>(rows_.size()) ? rows_[row].name : none;
+}
+
+bool PropertyGrid::rowValueText(int row, String& out) const
+{
+    if (row < 0 || row >= static_cast<int>(rows_.size())) return false;
+    const PropRow& r = rows_[row];
+    out.clear();
+    const auto number = [&out](float value)
+    {
+        char text[48];
+        numtext::cformat(text, sizeof(text), "%g", value);
+        out += text;
+    };
+    switch (r.type)
+    {
+        case PropType::String:
+            out = std::get<PropString>(r.data).value;
+            return true;
+        case PropType::Float:
+            number(std::get<PropFloat>(r.data).value);
+            return true;
+        case PropType::Int:
+        {
+            char text[16];
+            snprintf(text, sizeof(text), "%d", std::get<PropInt>(r.data).value);
+            out = text;
+            return true;
+        }
+        case PropType::Bool:
+            out = std::get<PropBool>(r.data).value ? "true" : "false";
+            return true;
+        case PropType::Color:
+        {
+            const Color& c = std::get<PropColor>(r.data).value;
+            char text[20];
+            snprintf(text, sizeof(text), "#%02X%02X%02X", c.r, c.g, c.b);
+            out = text;
+            return true;
+        }
+        case PropType::Combo:
+        {
+            const PropCombo& d = std::get<PropCombo>(r.data);
+            if (d.index >= 0 && d.index < static_cast<int>(d.options.size()))
+                out = d.options[d.index];
+            return true;
+        }
+        case PropType::Vec2:
+        case PropType::Vec3:
+        case PropType::Vec4:
+        {
+            const PropVec& d = std::get<PropVec>(r.data);
+            for (int i = 0; i < d.components; ++i)
+            {
+                if (i) out += ", ";
+                number(d.value[i]);
+            }
+            return true;
+        }
+        case PropType::Range:
+        {
+            const PropRange& d = std::get<PropRange>(r.data);
+            number(d.lo);
+            out += " - ";
+            number(d.hi);
+            return true;
+        }
+        default:
+            return false;
+    }
 }
 
 Widget::Vec2f PropertyGrid::sizeHint() const

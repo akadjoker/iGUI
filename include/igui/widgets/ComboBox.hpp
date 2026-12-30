@@ -59,6 +59,10 @@ public:
     /// @brief Get the text of the currently selected item.
     const String& currentText() const;
 
+    /// @brief Window-space rectangle of what is in sight of an item in the open list; false when
+    ///        the list is closed or nothing of the item shows.
+    bool dropdownItemRect(int index, Rect& out) const;
+
     /// @brief Set the maximum number of visible dropdown items.
     void setMaxVisible(int n)
     {
@@ -93,6 +97,7 @@ private:
     ct::Vector<String> items_;
     int selectedIndex_ = -1;
     int maxVisible_ = 8;
+    const Widget* dropdown_ = nullptr; // the list last opened, only compared with the popup
     // the width of the widest item as measured, for sizeHint: worked out once and kept while the items, the font and
     // the text height stay the same (a hint that measured every item would cost that for each layout pass)
     mutable float widestItem_ = -1.0f;
