@@ -93,14 +93,37 @@ void fileDialogs(ZenDriver& driver, const char* path)
     clickButton(driver, *dialog, "Select");
     assert(accepts == 4 && acceptedPath == folder && widgets.floats().empty());
 
+    // A highlighted folder is the one that Select takes.
+    const String inner = folder + "/inner";
+    assert(mkdir(inner.c_str(), 0700) == 0);
+    dialog = open(FileDialog::Mode::SelectFolder, folder.c_str());
+    driver.key(KEY_DOWN);
+    driver.frames();
+    clickButton(driver, *dialog, "Select");
+    assert(accepts == 5 && acceptedPath == inner && widgets.floats().empty());
+
+    // A filter with two dots lists the files that end so.
+    const String atlas = inner + "/small.atlas.json";
+    for (const String& name : { inner + "/a.json", atlas }) {
+        FILE* written = fopen(name.c_str(), "wb");
+        assert(written);
+        assert(fclose(written) == 0);
+    }
+    dialog = open(FileDialog::Mode::Open, inner.c_str());
+    dialog->setFilter("*.atlas.json");
+    driver.key(KEY_DOWN);
+    driver.frames();
+    clickButton(driver, *dialog, "Open");
+    assert(accepts == 6 && acceptedPath == atlas && widgets.floats().empty());
+
     dialog = open(FileDialog::Mode::Open, path);
     clickButton(driver, *dialog, "Cancel");
-    assert(cancels == 1 && accepts == 4 && widgets.floats().empty());
+    assert(cancels == 1 && accepts == 6 && widgets.floats().empty());
 
     dialog = open(FileDialog::Mode::Open, path);
     driver.key(KEY_ESCAPE);
     driver.frames();
-    assert(cancels == 2 && accepts == 4 && widgets.floats().empty());
+    assert(cancels == 2 && accepts == 6 && widgets.floats().empty());
 
     dialog = open(FileDialog::Mode::Open, path);
     int closed = 0;
@@ -111,7 +134,7 @@ void fileDialogs(ZenDriver& driver, const char* path)
     const auto rect = dialog->absoluteRect();
     driver.click({rect.right() - 10.0f, rect.y + 10.0f});
     driver.frames();
-    assert(closed == 1 && accepts == 4 && widgets.floats().empty());
+    assert(closed == 1 && accepts == 6 && widgets.floats().empty());
 }
 
 void popups(ZenDriver& driver)

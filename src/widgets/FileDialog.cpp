@@ -287,10 +287,13 @@ void FileDialog::parseFilter()
 bool FileDialog::matchesFilter(const String& name) const
 {
     if (filterExts_.empty()) return true;
-    String ext = toLowerStr(FileSystem::extension(name));
+    // The end of the name, as an extension may have more than one dot (".atlas.json").
+    const String lower = toLowerStr(name);
     for (auto& fe: filterExts_)
     {
-        if (ext == toLowerStr(fe)) return true;
+        const String end = toLowerStr(fe);
+        if (end.size() < 2 || end[0] != '.' || end.size() > lower.size()) continue;
+        if (lower.substr(lower.size() - end.size()) == end) return true;
     }
     return false;
 }
@@ -1328,7 +1331,10 @@ void FileDialog::onOk()
 {
     if (mode_ == Mode::SelectFolder)
     {
-        selectedPath_ = currentPath_;
+        // The highlighted folder, if there is one, or the one that is open.
+        const bool picked = selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(entries_.size()) &&
+                entries_[selectedIndex_].isDir;
+        selectedPath_ = picked ? entries_[selectedIndex_].path : currentPath_;
         rememberFolder();
         accepted.emit(selectedPath_);
         WidgetApp::instance().removeFloat(this);
