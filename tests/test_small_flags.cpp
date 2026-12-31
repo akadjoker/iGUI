@@ -486,9 +486,11 @@ void testMultiline()
         a.flags = Input::EnterReturnsTrue | Input::Password;
         a.focus();
         a.type("s");
-        check(a.edits == 1 && a.value == "keeps", "ignored flags change nothing");
+        check(a.edits == 0 && a.value == "keeps", "EnterReturnsTrue does not report typing");
         a.key(ig::KeyCode::Enter);
-        check(a.value == "keeps\n", "Enter is still a line");
+        check(a.edits == 0 && a.value == "keeps\n", "Enter is still a line");
+        a.key(ig::KeyCode::Enter, true);
+        check(a.edits == 1 && a.value == "keeps\n", "Ctrl+Enter confirms and breaks no line");
     }
     {
         Area a;
