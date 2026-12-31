@@ -205,8 +205,10 @@ public:
     /// @brief Set the button size in pixels.
     void setButtonSize(float sz)
     {
+        if (btnSize_ == sz) return;
         btnSize_ = sz;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the button size.
     float buttonSize() const
@@ -229,8 +231,10 @@ public:
     /// @brief Set spacing between items.
     void setSpacing(float s)
     {
+        if (spacing_ == s) return;
         spacing_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get spacing between items.
     float spacing() const

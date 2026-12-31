@@ -81,6 +81,12 @@ float FontProxy::GetTextWidth(const char* text) const
     return ctx->drawList.calcTextSize(*f, text, scale).x;
 }
 
+bool FontProxy::TextStart(const char* text, float x, size_t& byte, float& at) const
+{
+    const Font* f = ctx ? ctx->activeFont() : nullptr;
+    return f && ctx->drawList.textStart(*f, text, scale, x, byte, at);
+}
+
 void FontProxy::Print(const char* text, float x, float y, const void* /*clipHint*/)
 {
     const Font* f = ctx ? ctx->activeFont() : nullptr;
@@ -364,7 +370,25 @@ String PaintContext::fitText(const String& text, float room, float width)
     return probe;
 }
 
+String PaintContext::fitText(const String& text, float room, float width, ElideMode mode)
+{
+    if (mode == ElideMode::End) return fitText(text, room, width);
+    if (width >= 0.0f && width <= room) return text;
+    return fitTextTail(text, room, mode == ElideMode::Middle ? 2 : 0);
+}
+
 String PaintContext::fitTextMiddle(const String& text, float room)
+{
+    return fitTextTail(text, room, 2);
+}
+
+String PaintContext::fitTextStart(const String& text, float room)
+{
+    return fitTextTail(text, room, 0);
+}
+
+// Cuts before the end: of what is kept, `headFifths` fifths come from the start of the text.
+String PaintContext::fitTextTail(const String& text, float room, size_t headFifths)
 {
     if (text.empty() || font.GetTextWidth(text.c_str()) <= room) return text;
     const size_t n = text.size();
@@ -373,7 +397,7 @@ String PaintContext::fitTextMiddle(const String& text, float room)
     shown.reserve(n + 3);
     const auto keep = [&](size_t kept)
     {
-        size_t head = kept * 2 / 5;
+        size_t head = kept * headFifths / 5;
         size_t tail = n - (kept - head);
         while (head > 0 && inside(head)) --head;
         while (tail < n && inside(tail)) ++tail;
@@ -407,7 +431,7 @@ void PaintContext::printWithin(const Rect& bounds, const String& text, float x, 
     popClip();
 }
 
-void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender)
+void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMode mode)
 {
     if (text.empty() || bounds.w <= 0.0f) return;
     const float width = font.GetTextWidth(text.c_str());
@@ -416,7 +440,7 @@ void PaintContext::printElided(const Rect& bounds, const String& text, float y, 
         font.Print(text.c_str(), bounds.x, y);
         return;
     }
-    const String shown = fitText(text, bounds.w, width);
+    const String shown = fitText(text, bounds.w, width, mode);
     printWithin(bounds, shown, bounds.x, font.GetTextWidth(shown.c_str()), y, ascender);
 }
 
@@ -474,12 +498,13 @@ void PaintContext::printElided(const Rect& bounds, const String& text, float y, 
     printElided(bounds, text, y, ascender, memo, fontStamp().id);
 }
 
-void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId)
+void PaintContext::printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+        ElideMode mode)
 {
     if (text.empty() || !(bounds.w > 0.0f)) return;
-    if (memo.fontId != fontId || memo.room != bounds.w || !detail::sameBytes(memo.text, text))
+    if (!memo.holds(text, bounds.w, fontId, mode))
     {
-        rememberElided(bounds, text, y, ascender, memo, fontId);
+        rememberElided(bounds, text, y, ascender, memo, fontId, mode);
         return;
     }
     if (!memo.elided) font.Print(text.c_str(), bounds.x, y);
@@ -494,16 +519,18 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-void PaintContext::rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId)
+void PaintContext::rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+        ElideMode mode)
 {
     if (text.size() > 512)
     {
-        printElided(bounds, text, y, ascender);
+        printElided(bounds, text, y, ascender, mode);
         return;
     }
     memo.text = text;
     memo.fontId = fontId;
     memo.room = bounds.w;
+    memo.mode = mode;
     const float width = font.GetTextWidth(text.c_str());
     if (width <= bounds.w)
     {
@@ -514,15 +541,15 @@ void PaintContext::rememberElided(const Rect& bounds, const String& text, float 
         return;
     }
     memo.elided = true;
-    memo.shown = fitText(text, bounds.w, width);
+    memo.shown = fitText(text, bounds.w, width, mode);
     memo.shownWidth = font.GetTextWidth(memo.shown.c_str());
     printWithin(bounds, memo.shown, bounds.x, memo.shownWidth, y, ascender);
 }
 
-const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, ElideMemo& memo)
+const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, ElideMemo& memo, ElideMode mode)
 {
     const uint32_t fontId = fontStamp().id;
-    if (memo.holds(whole, room, fontId)) return memo;
+    if (memo.holds(whole, room, fontId, mode)) return memo;
     const float width = font.GetTextWidth(whole.c_str());
     // too long to keep (a document in a label would be copied into the memo): worked out, and kept as nothing
     // that holds, so the next call works it out again
@@ -530,6 +557,7 @@ const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, Elid
     memo.text = keep ? whole : String();
     memo.fontId = keep ? fontId : 0;
     memo.room = room;
+    memo.mode = mode;
     memo.elided = width > room;
     if (!memo.elided)
     {
@@ -537,7 +565,7 @@ const ElideMemo& PaintContext::fitTextMemo(const String& whole, float room, Elid
         memo.shownWidth = width;
         return memo;
     }
-    memo.shown = fitText(whole, room, width);
+    memo.shown = fitText(whole, room, width, mode);
     memo.shownWidth = font.GetTextWidth(memo.shown.c_str());
     return memo;
 }
@@ -804,10 +832,10 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
     float pictured = 0.0f;
     if (ig::retained::imageIcon(id, size * pixelScale, imageTexture, imageUv, pictured))
     {
-        if (std::fabs(pictured - size * pixelScale) < 0.01f)
+        if (fabsf(pictured - size * pixelScale) < 0.01f)
         {
-            bb.x = std::floor(x * pixelScale + 0.5f) / pixelScale;
-            bb.y = std::floor(y * pixelScale + 0.5f) / pixelScale;
+            bb.x = floorf(x * pixelScale + 0.5f) / pixelScale;
+            bb.y = floorf(y * pixelScale + 0.5f) / pixelScale;
         }
         const bool colored = ig::retained::imageIconColored(id);
         drawImage(imageTexture, bb, imageUv, colored ? Color(255, 255, 255, tint.a) : tint);
@@ -869,8 +897,48 @@ void PaintContext::drawIcon(IconId id, float x, float y, float size, const Color
 //  Widget — tree / geometry / paint
 // ═════════════════════════════════════════════════════════════════════════════
 
+struct Widget::DropHandler
+{
+    ct::Function<bool(const DragPayload&)> accepts;
+    ct::Function<void(const DragPayload&)> received;
+    int running = 0;
+    bool dead = false; // replaced, or its widget deleted, from inside one of the two
+    void drop()
+    {
+        dead = true;
+        if (running == 0) delete this;
+    }
+};
+
+void Widget::setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received)
+{
+    if (dropHandler_) dropHandler_->drop();
+    dropHandler_ = nullptr;
+    if (!accepts || !received) return;
+    dropHandler_ = new DropHandler();
+    dropHandler_->accepts = accepts;
+    dropHandler_->received = received;
+}
+
+bool Widget::dropHere(const DragPayload& p)
+{
+    if (DropHandler* h = dropHandler_)
+    {
+        ++h->running;
+        const bool taken = h->accepts(p);
+        if (taken && !h->dead) h->received(p);
+        const bool gone = --h->running == 0 && h->dead;
+        if (gone) delete h;
+        if (taken || gone) return true;
+    }
+    if (!acceptsDrop(p)) return false;
+    onDropReceive(p);
+    return true;
+}
+
 Widget::~Widget()
 {
+    if (dropHandler_) dropHandler_->drop();
     destroyed.emit();
     // Anything still holding a pointer into this widget - the hover/focus/press
     // pointers, the tooltip, a popup being painted - has to hear about it before
@@ -911,6 +979,23 @@ void Widget::removeChild(Widget* child)
         invalidateLayout();
     }
     markDirty();
+}
+
+void Widget::removeChildren(const ct::Vector<Widget*>& gone)
+{
+    for (Widget* w: gone) w->parent_ = nullptr;
+    size_t kept = 0;
+    for (size_t i = 0; i < children_.size(); ++i)
+        if (children_[i]->parent_ == this) children_[kept++] = children_[i];
+    children_.resize(kept);
+    WidgetApp& app = WidgetApp::instance();
+    invalidateLayout();
+    markDirty();
+    for (Widget* w: gone)
+    {
+        app.notifyWidgetRemoved(w);
+        app.deleteLater(w);
+    }
 }
 
 void Widget::invalidateLayout()
@@ -1004,6 +1089,7 @@ void Widget::paint(PaintContext& ctx)
 
     for (auto& c: children_)
     {
+        if (!c->visible_) continue;
         ctx.fontHeight_ = 0.0f; // each widget starts from the theme's text size
         c->paint(ctx);
     }
@@ -1053,9 +1139,9 @@ void Widget::onMousePress(MouseEvent& e)
 
 void Widget::onMouseRelease(MouseEvent& e)
 {
-    if (!isEnabledInTree()) return;
     bool wasPressed = pressed_;
     pressed_ = false;
+    if (!isEnabledInTree()) return; // (disabled while it was held: up again, and nothing is told)
     const uint32_t deletions = WidgetApp::instance().deletions();
     released.emit(e.button);
     if (WidgetApp::instance().deletions() == deletions)

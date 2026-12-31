@@ -490,15 +490,15 @@ void testZoomAndScrollExtremes()
 void testSnapIgnoresNaN()
 {
     printf("snapping with NaN candidates, NaN times and no frame rate\n");
-    ct::Vector<float> none;
-    float out = 0;
+    ct::Vector<double> none;
+    double out = 0;
     check(!findSnap(none, 1.0f, 0.5f, out), "no candidates, no snap");
-    ct::Vector<float> some;
+    ct::Vector<double> some;
     some.push_back(1.0f);
     some.push_back(nanf(""));
     some.push_back(2.0f);
     check(findSnap(some, 1.1f, 0.5f, out) && out == 1.0f, "a NaN candidate does not win over the nearest one");
-    ct::Vector<float> onlyNaN;
+    ct::Vector<double> onlyNaN;
     onlyNaN.push_back(nanf(""));
     check(!findSnap(onlyNaN, 1.0f, 0.5f, out), "a NaN candidate alone is nowhere near");
     check(snapTime(onlyNaN, 1.0f, 0.5f) == 1.0f, "and the time stays what it was");
@@ -1224,6 +1224,114 @@ void testSpansHostile()
     }
 }
 
+// ---- times far from zero: a float holds ten hours to 4 ms and the clock of a log to 128 s ----
+
+bool nearTo(double a, double b, double limit)
+{
+    return fabs(a - b) <= limit;
+}
+
+void testTenHoursToTheFrame()
+{
+    printf("ten hours in: keys, clips and the playhead keep the frame\n");
+    Rig r;
+    const double fps = 30000.0 / 1001.0, base = round(36000.0 * fps) / fps;
+    r.tl->setFrameRate(fps);
+    r.tl->setTimeRange(base, base + 2.0);
+    check(r.tl->viewStart() == base && r.tl->viewEnd() == base + 2.0, "the view is where it was put");
+
+    const int clip = r.tl->addClip(0, base + 10 / fps, base + 25 / fps, "a");
+    float x = 0, y = 0, x2 = 0;
+    r.h.relayout();
+    check(r.clipPoint(0, clip, x, y), "the clip is in view");
+    r.press(x, y);
+    for (int i = 1; i <= 40; ++i) r.h.moveTo(x + i * 3.0f, y);
+    r.h.up();
+    const TimelineClip moved = r.tl->track(0).clips[clip];
+    const double frame = moved.start * fps;
+    check(moved.start > base + 10 / fps && nearTo(frame, round(frame), 1e-6), "a dragged clip lands on a frame");
+    check(nearTo(moved.end - moved.start, 15 / fps, 1e-9), "and keeps its length");
+
+    const int key = r.tl->addKeyframe(1, base + 30 / fps);
+    double from = 0, to = 0;
+    r.tl->onKeyframeDropped.connect([&](int, int, double a, double b) { from = a; to = b; });
+    r.tl->pointAt(1, base + 30 / fps, x, y);
+    r.press(x, y);
+    r.h.moveTo(x + 40.0f, y);
+    r.h.moveTo(x + 90.0f, y);
+    r.h.up();
+    check(from == base + 30 / fps && to == r.tl->track(1).keyframes[key].time, "the drop tells both times");
+    check(to > from && nearTo(to * fps, round(to * fps), 1e-6), "a dragged key lands on a frame");
+
+    // one sample of sound
+    const double sample = 1.0 / 48000.0;
+    r.tl->setPlayhead(base + sample);
+    check(nearTo(r.tl->playhead() - base, sample, 1e-10), "the playhead is on the sample");
+    r.tl->setTimeRange(base, base + 0.01);
+    r.tl->pointAt(-1, base + 100 * sample, x, y);
+    r.tl->pointAt(-1, base + 101 * sample, x2, y);
+    check(x2 - x > 1.0f && x2 - x < 4.0f, "two samples are two places");
+}
+
+void testClockTimeToTheMillisecond()
+{
+    printf("seconds since 1970, to the millisecond\n");
+    Rig r;
+    const double base = 1766534400.0;
+    r.tl->setSnapping(false);
+    r.tl->setTimeRange(base, base + 1.0);
+    float x0 = 0, x1 = 0, x = 0, y = 0;
+    r.tl->pointAt(-1, base, x0, y);
+    r.tl->pointAt(-1, base + 1.0, x1, y);
+    const double pixel = 1.0 / (x1 - x0);
+    r.tl->pointAt(-1, base + 0.123, x, y);
+    check(nearTo(x, x0 + 0.123 * (x1 - x0), 0.01), "a time is drawn on its pixel");
+
+    double said = 0;
+    r.tl->onPlayheadChanged.connect([&](double t) { said = t; });
+    r.press(x, y);
+    r.h.up();
+    check(nearTo(said, base + 0.123, pixel) && said == r.tl->playhead(), "a click on the ruler gives it back");
+
+    ct::Vector<double> targets;
+    targets.push_back(base + 0.5004);
+    r.tl->setSnapTargets(targets);
+    r.tl->setSnapping(true);
+    const int clip = r.tl->addClip(0, base + 0.2, base + 0.3, "a");
+    r.h.relayout();
+    r.clipPoint(0, clip, x, y);
+    r.press(x, y);
+    r.h.moveTo(x + 0.1f * (x1 - x0), y);
+    r.h.moveTo(x + 0.3f * (x1 - x0), y);
+    r.h.up();
+    check(r.tl->track(0).clips[clip].start == base + 0.5004, "a clip snaps to the target itself");
+    check(nearTo(r.tl->track(0).clips[clip].end - base, 0.6004, 1e-6), "and its end follows");
+    check(r.tl->splitClip(0, clip, base + 0.55) == 1 && r.tl->track(0).clips[1].start == base + 0.55, "a split is where it was asked");
+
+    // a curve over a media that starts at that time
+    TimelineClip& log = r.tl->track(0).clips[0];
+    log.offset = log.start;
+    log.envelope.push_back(keyAt(base + 0.51, 0.0f));
+    log.envelope.back().time = base + 0.51;
+    log.envelope.push_back(keyAt(0.0f, 10.0f));
+    log.envelope.back().time = base + 0.53;
+    const float mid = CurveEditor::evaluateKeys(log.envelope, base + 0.52);
+    check(mid > 4.0f && mid < 6.0f, "a curve is read between its keys");
+
+    // both rulers and the wheel
+    r.h.frames(2);
+    r.tl->setBarRuler(120.0, 4);
+    r.h.frames(2);
+    r.tl->clearBarRuler();
+    r.tl->setMarkedRange(base + 0.1, base + 0.2);
+    r.tl->pointAt(-1, base + 0.5, x, y);
+    r.h.moveTo(x, y);
+    for (int i = 0; i < 20; ++i) r.h.wheel(1.0f);
+    r.h.frames(2);
+    check(r.tl->viewStart() < base + 0.5 && r.tl->viewEnd() > base + 0.5, "zooming in stays over the pointer");
+    check(r.tl->viewEnd() - r.tl->viewStart() < 0.2, "and it zoomed");
+}
+
 } // namespace
 
 // A scenario name on the command line runs only that one.
@@ -1253,6 +1361,8 @@ int main(int argc, char** argv)
     RUN(testClipLinesHostile);
     RUN(testSpans);
     RUN(testSpansHostile);
+    RUN(testTenHoursToTheFrame);
+    RUN(testClockTimeToTheMillisecond);
     shutdown();
     if (failures()) printf("%d checks failed\n", failures());
     else

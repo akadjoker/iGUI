@@ -87,8 +87,9 @@ static void collectFocusable(Widget* w, ct::Vector<Widget*>& out, const Widget* 
 static bool shownForKeyboard(const Widget* w)
 {
     if (!w) return false;
-    for (const Widget* child = w; child->parent(); child = child->parent())
-        if (!child->parent()->childShown(child)) return false;
+    // (a window that was closed and is still in the list is not shown: its fields take no keys)
+    for (const Widget* child = w; child; child = child->parent())
+        if (!child->isVisible() || (child->parent() && !child->parent()->childShown(child))) return false;
     return true;
 }
 
@@ -263,6 +264,19 @@ bool WidgetApp::init()
 //  Per-frame input dispatch
 // ═════════════════════════════════════════════════════════════════════════════
 
+// Every window is given the time since its own last frame: the clock they share advances to the furthest of them, not by the sum.
+// Returns by how much it did.
+static double advanceClock(double& window, double& shared, double seconds)
+{
+    const double before = shared;
+    if (window < 0.0) window = shared; // its first frame
+    const bool furthest = window == shared;
+    window += seconds;
+    if (window < shared) window = shared;
+    shared = window;
+    return furthest ? seconds : shared - before; // (exact with one window)
+}
+
 void WidgetApp::update(ig::retained::IO& io)
 {
     BusyScope busy(*this);
@@ -278,7 +292,9 @@ void WidgetApp::update(ig::retained::IO& io)
     // The time the loop slept is for the clock (a blink, the time between two clicks) and the tooltip delay, not for animations (IO::idleSeconds).
     idle_ = io.idleSeconds > 0.0f ? io.idleSeconds : 0.0f;
     io.idleSeconds = 0.0f;
-    elapsedSeconds_ += (dt_ > 0.0f ? static_cast<double>(dt_) : 0.0) + static_cast<double>(idle_);
+    const double awake = dt_ > 0.0f ? static_cast<double>(dt_) : 0.0;
+    animDt_ = static_cast<float>(advanceClock(s_.awakeClock_, awakeSeconds_, awake));
+    advanceClock(s_.clock_, elapsedSeconds_, awake + static_cast<double>(idle_));
     // Where requestFrameFromAnyThread() wakes the loop (read from other threads: see there).
     __atomic_store_n(&wakeLoop_, io.wakeLoop, __ATOMIC_RELEASE);
     elapsedMs_ = static_cast<uint32_t>(fmod(elapsedSeconds_ * 1000.0, 4294967296.0));
@@ -486,7 +502,7 @@ void WidgetApp::update(ig::retained::IO& io)
     if (s_.dockLayoutPending_) restoreDockLayouts();
 
     // Tick animations
-    Animator::instance().tick(dt_);
+    Animator::instance().tick(animDt_);
 
     // Tick popup animation
     if (s_.popupAnimOpening_)
@@ -740,6 +756,37 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
         if (!ownerToggle) closePopup();
     }
 
+    // The menu set on the widget, or on the nearest one it is in: true when one opened.
+    const auto openContextMenu = [&](Widget* from)
+    {
+        for (Widget* w = btn == 1 ? from : nullptr; w; w = w->parent())
+        {
+            if (w->contextMenu())
+            {
+                const uint32_t seen = deletions();
+                w->onContextMenu(x, y);
+                if (!hasGone(w, seen)) ContextMenu::show(w->contextMenu(), x, y, w);
+                return true;
+            }
+            // a widget with a menu of its own (a text field's Cut, Copy, Paste...) gets the press, which opens it: a menu of one of its parents does not
+            if (w->ownsContextMenu()) break;
+        }
+        return false;
+    };
+    const auto beginDrag = [&](Widget* from)
+    {
+        if (btn != 0 || s_.dragPending_) return;
+        for (Widget* ds = from; ds; ds = ds->parent())
+        {
+            if (!ds->isDragSource()) continue;
+            s_.dragPending_ = true;
+            s_.dragSource_ = ds;
+            s_.dragStartX_ = x;
+            s_.dragStartY_ = y;
+            break;
+        }
+    };
+
     for (int i = static_cast<int>(s_.floats_.size()) - 1; i >= 0; --i)
     {
         auto* fw = s_.floats_[i];
@@ -748,8 +795,10 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
         if (fwHit)
         {
             bringToFront(fw);
+            if (openContextMenu(fwHit)) return;
             if (fwHit->acceptsFocus() && fwHit->isEnabledInTree() && fwHit != s_.focused_)
                 setFocused(fwHit);
+            beginDrag(fwHit);
             MouseEvent me = makeMouseEvent(x, y, btn);
             bubble(fwHit, me, &Widget::onMousePress);
             // fw may have been removed (and queued for deletion) during the event —
@@ -763,43 +812,10 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
     Widget* hit = hitTest(s_.root_, x, y);
     if (hit)
     {
-        if (btn == 1)
-        {
-            Widget* w = hit;
-            while (w)
-            {
-                if (w->contextMenu())
-                {
-                    const uint32_t seen = deletions();
-                    w->onContextMenu(x, y);
-                    if (!hasGone(w, seen)) ContextMenu::show(w->contextMenu(), x, y, w);
-                    return;
-                }
-                // a widget with a menu of its own (a text field's Cut, Copy, Paste...) gets the press, which opens it: a menu of one of its parents does not
-                if (w->ownsContextMenu()) break;
-                w = w->parent();
-            }
-        }
+        if (openContextMenu(hit)) return;
         if (hit->acceptsFocus() && hit->isEnabledInTree() && hit != s_.focused_) setFocused(hit);
 
-        // Check for drag source on left-button press
-        if (btn == 0 && !s_.dragPending_)
-        {
-            Widget* ds = hit;
-            while (ds)
-            {
-                if (ds->isDragSource())
-                {
-                    s_.dragPending_ = true;
-                    s_.dragSource_ = ds;
-                    s_.dragStartX_ = x;
-                    s_.dragStartY_ = y;
-                    break;
-                }
-                ds = ds->parent();
-            }
-        }
-
+        beginDrag(hit);
         MouseEvent me = makeMouseEvent(x, y, btn);
         bubble(hit, me, &Widget::onMousePress);
         // The handler may have removed the widget, or the window that holds it.
@@ -839,9 +855,8 @@ void WidgetApp::dispatchMouseRelease(float x, float y, int btn)
             Widget* w = target;
             while (w)
             {
-                if (w->acceptsDrop(*s_.dragPayload_))
+                if (w->dropHere(*s_.dragPayload_))
                 {
-                    w->onDropReceive(*s_.dragPayload_);
                     accepted = true;
                     break;
                 }
@@ -1028,6 +1043,9 @@ void WidgetApp::warpMouse(float x, float y)
 
 void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
 {
+    // What is under the pointer now: a popup may have opened or closed since it moved.
+    if (!s_.pressedButtons_ && !s_.dragPayload_)
+        if (Widget* hit = topWidgetAt(x, y); hit != s_.hovered_) updateHover(hit);
     if (!s_.hovered_) return;
     MouseEvent me = makeMouseEvent(x, y);
     me.scrollX = sx;
@@ -1159,6 +1177,18 @@ bool WidgetApp::dispatchShortcut(const KeyEvent& e)
 
 void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
 {
+    if (ke.down && s_.popup_ && s_.popup_->popupTakesKeys())
+    {
+        KeyEvent we;
+        we.key = ke.key;
+        we.scancode = ke.scancode;
+        we.shift = ke.shift;
+        we.ctrl = ke.ctrl;
+        we.alt = ke.alt;
+        we.super = ke.super;
+        s_.popup_->onKeyPress(we);
+        if (we.consumed) return;
+    }
     const bool focusedShown = shownForKeyboard(s_.focused_);
     // ── Tab / Shift+Tab focus cycling ────────────────────────────────────
     if (ke.down && ke.key == ig::retained::Key::Tab && !ke.ctrl && !ke.alt)
@@ -1373,6 +1403,9 @@ bool WidgetApp::setStage(const String& name, TransitionType transition, EaseType
     // that is not on screen.
     dropMouseFocus();
     closePopup();
+    // (told to them: a field that comes back with its stage would go on looking as if it had the keys)
+    setFocused(nullptr);
+    updateHover(nullptr);
     s_.focused_ = nullptr;
     s_.hovered_ = nullptr;
     s_.hoverChain_.clear();
@@ -1903,8 +1936,14 @@ Widget* WidgetApp::hitTest(Widget* w, float x, float y)
     auto so = w->scrollOffset();
     bool clips = (so.x != 0 || so.y != 0);
 
+    // The point as a child's rectangle has it, for a scrolled child and for one that stays
+    const float px = x - abs.x, py = y - abs.y;
     for (int i = static_cast<int>(ch.size()) - 1; i >= 0; --i)
     {
+        // Far from the point (more than what adding up the origins can round): not worth working out where it is in the window
+        const Rect& r = ch[i]->rect();
+        const float cx = ch[i]->isScrollable() ? px + so.x : px, cy = ch[i]->isScrollable() ? py + so.y : py;
+        if (cx < r.x - 2.0f || cy < r.y - 2.0f || cx > r.x + r.w + 2.0f || cy > r.y + r.h + 2.0f) continue;
         // Skip children outside the viewport when parent scrolls,
         // but never clip non-scrollable children (e.g. scrollbars).
         if (clips && ch[i]->isScrollable())
@@ -1928,6 +1967,8 @@ Widget* WidgetApp::topWidgetAt(float x, float y)
     {
         Widget* hit = hitTest(s_.popup_, x, y);
         if (!hit && s_.popup_->popupContains(x, y)) hit = s_.popup_;
+        // (the bar of an open menu: over another title that one opens)
+        if (!hit && s_.popupOwner_ && s_.popupOwner_->hoveredWithPopup()) hit = hitTest(s_.popupOwner_, x, y);
         return hit;
     }
     for (int i = static_cast<int>(s_.floats_.size()) - 1; i >= 0; --i)
@@ -1972,6 +2013,7 @@ void WidgetApp::bubble(Widget* target, MouseEvent& e, Func handler)
     Widget** chain = deep.empty() ? stack : deep.data();
     if (!deep.empty()) count = deep.size();
 
+    const bool press = handler == &Widget::onMousePress, release = handler == &Widget::onMouseRelease;
     uint32_t seen = deletions_;
     for (size_t i = 0; i < count && !e.consumed; ++i)
     {
@@ -1983,7 +2025,23 @@ void WidgetApp::bubble(Widget* target, MouseEvent& e, Func handler)
             if (!isWidgetInTrees(w)) return;
             seen = deletions_;
         }
-        if (!w->isEnabledInTree()) continue;
+        const bool took = w->tookPress_;
+        if (press) w->tookPress_ = w->isEnabledInTree() || (took && (s_.pressedButtons_ & (s_.pressedButtons_ - 1)) != 0);
+        else if (release && s_.pressedButtons_ == 0)
+            w->tookPress_ = false;
+        if (!w->isEnabledInTree())
+        {
+            // Disabled since it took the press: its drag has to end, or it goes on by itself once it is enabled again.
+            // The release is told as one outside it, so nothing is clicked.
+            if (!release || !took) continue;
+            const Rect abs = w->absoluteRect();
+            MouseEvent out = e;
+            out.x = abs.x - 1.0f;
+            out.y = abs.y - 1.0f;
+            fillLocal(w, out);
+            w->onMouseRelease(out);
+            continue;
+        }
         fillLocal(w, e);
         (w->*handler)(e);
     }
@@ -2380,7 +2438,7 @@ const char* WidgetApp::frameReason() const
     if (s_.transActive_ || s_.popupAnimOpening_ || s_.popupAnimClosing_) return "transition";
     if (s_.overlay_) return "overlay";
     if (s_.tooltipVisible_ != s_.tooltipPainted_) return "tooltip";
-    if (Toast::hasActive()) return "toast";
+    if (Toast::isFading() || s_.toastsPainted_ != Toast::revision()) return "toast";
     if (const Animator* animator = Animator::existing())
         if (animator->count() > 0) return "animator";
     if (__atomic_load_n(&wakeFromThread_, __ATOMIC_ACQUIRE) != 0) return "wake from a thread";
@@ -2660,9 +2718,13 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
     }
 
     // Toast notifications
-    Toast::tick(dt_);
+    // (by the clock: the frames skipped while none was fading count too)
+    Toast::tick(static_cast<float>(elapsedSeconds_ - toastClock_));
+    toastClock_ = elapsedSeconds_;
+    s_.toastsPainted_ = Toast::revision();
     if (Toast::hasActive())
     {
+        requestFrameIn(Toast::untilFadeOut() + 0.001f);
         ig::retained::DrawList& dlToast = ig::retained::GetDrawList();
         PaintContext tctx{ dlToast, font, icons };
         tctx.swapStacks(paintClipScratch_, paintFontScratch_);
@@ -2679,16 +2741,27 @@ void WidgetApp::paint(ig::retained::DrawData& data, const ig::retained::Font* fo
         if (!atlas->dynamicDirty()) continue;
         // a one-byte texture takes the coverage until a colour glyph makes the page RGBA; the same
         // texture then takes four bytes a pixel
-        const bool sent = entry.a8 && !atlas->dynamicColor() && updateTexA8_ &&
-                          updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
-                                  atlas->dynamicWidth(), atlas->dynamicHeight());
+        const bool alpha = entry.a8 && !atlas->dynamicColor();
+        bool sent = false;
+        int x = 0, y = 0, width = 0, height = 0;
+        if (alpha && updateTexA8Region_ && atlas->dynamicDirtyRect(x, y, width, height))
+        {
+            const int stride = atlas->dynamicWidth();
+            sent = updateTexA8Region_(atlas->dynamicTexture(),
+                    atlas->dynamicAlpha() + static_cast<size_t>(y) * static_cast<size_t>(stride) + x,
+                    x, y, width, height, stride);
+        }
+        if (!sent)
+            sent = alpha && updateTexA8_ &&
+                   updateTexA8_(atlas->dynamicTexture(), atlas->dynamicAlpha(),
+                           atlas->dynamicWidth(), atlas->dynamicHeight());
         if (!sent)
         {
-            updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(), atlas->dynamicWidth(),
-                    atlas->dynamicHeight());
+            sent = updateTexture(atlas->dynamicTexture(), atlas->dynamicPixels(),
+                    atlas->dynamicWidth(), atlas->dynamicHeight());
             atlas->releaseDynamicPixels();
         }
-        atlas->clearDynamicDirty();
+        atlas->clearDynamicDirty(sent);
     }
 }
 
@@ -2787,6 +2860,23 @@ float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, flo
     if (!font && font_) font = font_->atHeight(Theme::instance().fontSize);
     if (!font || !drawList_ || !text) return 0.0f;
     return drawList_->calcTextSize(*font, text, scale).x;
+}
+
+float WidgetApp::textWidth(const char* text, const ig::retained::Font* font, float scale, TextWidthMemo& memo) const
+{
+    const ig::retained::Font* base = font ? font : font_;
+    if (!base || !drawList_ || !text) return 0.0f;
+    const float size = Theme::instance().fontSize;
+    auto stampNow = [&] { return (Font::epoch() + base->atlasGeneration()) * 4u + static_cast<uint32_t>(drawList_->kerning()); };
+    if (memo.font != base || memo.size != size || memo.scale != scale || memo.stamp != stampNow())
+    {
+        memo.width = textWidth(text, font, scale);
+        memo.font = base;
+        memo.size = size;
+        memo.scale = scale;
+        memo.stamp = stampNow(); // (after: measuring may have put a glyph on the atlas's page)
+    }
+    return memo.width;
 }
 
 ig::retained::TextureHandle WidgetApp::loadImageTexture(const char* path, int& outW, int& outH)

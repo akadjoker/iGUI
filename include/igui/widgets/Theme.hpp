@@ -182,6 +182,8 @@ struct AppColors
     Color link = Color(100, 170, 230, 255);            // a LinkLabel
     Color linkHover = Color(150, 200, 250, 255);      // a LinkLabel under the pointer or with the focus
     Color gridCellDim = Color(170, 170, 175, 255);     // the cells after the first of an unselected TreeGrid row
+    Color gridFilterMatch = Color(230, 180, 60, 90);   // behind the text a TreeGrid filter found
+    Color gridPulse = Color(230, 190, 60, 150);        // a TreeGrid row whose value changed (TreeGrid::pulse), at its start
     Color gridCellMarked = Color(255, 150, 90, 255);   // a marked cell of a TreeGrid (Node::setCellMarked)
     Color progressText = Color(220, 220, 220, 255);    // the text a ProgressBar shows (when it was not given a colour)
     Color dateHeader = Color(140, 140, 160, 255);      // the day names of a DatePicker
@@ -208,6 +210,8 @@ struct AppColors
         c.link = Color(0, 90, 190, 255);
         c.linkHover = Color(0, 60, 150, 255);
         c.gridCellDim = Color(90, 90, 96, 255);
+        c.gridFilterMatch = Color(255, 200, 0, 110);
+        c.gridPulse = Color(255, 190, 40, 140);
         c.gridCellMarked = Color(180, 60, 0, 255);
         c.progressText = Color(30, 30, 30, 255);
         c.dateHeader = Color(90, 90, 110, 255);
@@ -275,6 +279,8 @@ struct PropColors
 /// (its clips and tracks keep the colours of the project; this is what is behind and between them).
 struct EditorColors
 {
+    // NodeEditor, AssetBrowser, ThumbnailGrid, Timeline, CurveEditor, PianoRoll: what is selected, and the box that selects
+    Color selectedAccent = Color(255, 200, 60, 255);
     // NodeEditor
     Color nodeBg = Color(32, 34, 38, 255);
     Color nodeBorder = Color(50, 52, 58, 255);

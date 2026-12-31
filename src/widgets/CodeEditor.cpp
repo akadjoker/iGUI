@@ -2,6 +2,7 @@
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -77,7 +78,6 @@ CodeEditor::CodeEditor()
 {
     // Every edit through the keyboard, the clipboard or undo reports here;
     // setText is wrapped below.
-    textChanged.connect([this] { symbolsDirty_ = true; });
     setShowLineNumbers(true);
     acceptsFocus_ = true;
     recordsHistory_ = false;
@@ -108,7 +108,6 @@ void CodeEditor::setHighlighterRaw(SyntaxHighlighter* hl)
     lineStates_.clear();
     spanCache_.clear();
     hlDirty_ = true;
-    symbolsDirty_ = true;
     installSyntaxCallback();
     markDirty();
 }
@@ -122,16 +121,23 @@ SyntaxHighlighter* CodeEditor::setHighlighterForFile(const String& filename)
 
 CodeEditor::LineSpans& CodeEditor::lineSpans(int line, const String& text) const
 {
-    if (line >= static_cast<int>(spanCache_.size())) spanCache_.resize(static_cast<size_t>(line) + 1);
-    LineSpans& e = spanCache_[static_cast<size_t>(line)];
+    // A slot for each line modulo kSpanSlots (more than a screen and its minimap show): what the cache holds follows the view, not the file
+    const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+    if (slot >= spanCache_.size()) spanCache_.resize(slot + 1);
+    LineSpans& e = spanCache_[slot];
     const int prevState = (line > 0 && line - 1 < static_cast<int>(lineStates_.size())) ? lineStates_[line - 1] : 0;
     if (!e.valid || e.prevState != prevState || e.text != text)
     {
-        auto result = highlighter_->highlightLine(line, text, prevState);
+        if (!e.valid || e.prevState != prevState || e.text.size() < kLongLine || text.size() < kLongLine ||
+                !highlighter_->highlightEdited(e.text, text, prevState, e.spans, e.state, e.marks))
+        {
+            e.marks.clear();
+            auto result = highlighter_->highlightLine(line, text, prevState);
+            e.state = result.state;
+            e.spans.swap(result.spans);
+        }
         e.text = text;
         e.prevState = prevState;
-        e.state = result.state;
-        e.spans = std::move(result.spans);
         e.valid = true;
         e.converted = false;
     }
@@ -151,6 +157,7 @@ void CodeEditor::installSyntaxCallback()
     setSyntaxSpanCallback(
             [this](int lineIndex, const String& lineText) -> const ct::Vector<TextEdit::ColorSpan>*
             {
+                const int depth = bracketColors_ ? bracketDepthAt(lineIndex) : -1; // (first: it asks for the spans of other lines, which may take this one's slot)
                 LineSpans& e = lineSpans(lineIndex, lineText);
                 const bool light = Theme::instance().isLight(); // (read at every paint: nothing here is kept)
 
@@ -159,19 +166,50 @@ void CodeEditor::installSyntaxCallback()
                     lineStates_.resize(lineIndex + 1, 0);
                 lineStates_[lineIndex] = e.state;
 
-                const int depth = bracketColors_ ? bracketDepthAt(lineIndex) : -1;
                 if (!e.converted || e.light != light || e.colorVersion != highlighter_->colorVersion() || e.bracketDepth != depth)
                 {
                     // Convert Span → ColorSpan. The highlighter counts bytes (see
                     // syntax::Span) while TextEdit slices lines by code point, so a line with
                     // any multi-byte character would otherwise have its spans shifted.
                     e.colorSpans.clear();
-                    for (auto& sp: e.spans)
+                    e.colorSpans.reserve(e.spans.size());
+                    const bool ascii = ig::detail::allAscii(lineText.c_str(), lineText.size());
+                    // (counting goes on from the span before: from the start each time, a line of thousands of letters took seconds)
+                    size_t knownByte = 0;
+                    int knownCol = 0;
+                    auto columnAt = [&](int at)
                     {
-                        const int start = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.startCol))));
-                        const int end = static_cast<int>(
-                                utf8Length(lineText.substr(0, static_cast<size_t>(sp.endCol))));
+                        const size_t asked = static_cast<size_t>(at > 0 ? at : 0);
+                        const size_t byte = asked < lineText.size() ? asked : lineText.size();
+                        if (ascii) return static_cast<int>(byte);
+                        if (byte < knownByte)
+                        {
+                            knownByte = 0;
+                            knownCol = 0;
+                        }
+                        while (knownByte < byte)
+                        {
+                            const size_t next = knownByte + static_cast<size_t>(utf8CharLen(lineText.c_str() + knownByte));
+                            if (next > byte) break;
+                            knownByte = next;
+                            ++knownCol;
+                        }
+                        return knownCol + static_cast<int>(byte - knownByte); // (a letter cut in two counts a column for each byte)
+                    };
+                    Color colors[SyntaxHighlighter::TokenTypeCount];
+                    for (int k = 0; k < SyntaxHighlighter::TokenTypeCount; ++k)
+                        colors[k] = highlighter_->colorFor(static_cast<SyntaxHighlighter::TokenType>(k), light);
+                    if (ascii && depth < 0)
+                    {
+                        const int size = static_cast<int>(lineText.size());
+                        e.colorSpans.resize(e.spans.size());
+                        TextEdit::ColorSpan* out = e.colorSpans.data();
+                        for (const auto& sp: e.spans) *out++ = { sp.startCol < size ? sp.startCol : size, sp.endCol < size ? sp.endCol : size, colors[static_cast<int>(sp.type)] };
+                    }
+                    else for (auto& sp: e.spans)
+                    {
+                        const int start = columnAt(sp.startCol);
+                        const int end = columnAt(sp.endCol);
                         if (depth >= 0 && (sp.type == SyntaxHighlighter::TokenType::Bracket || sp.type == SyntaxHighlighter::TokenType::MatchedBracket))
                         {
                             // A colour per depth, one span per bracket.
@@ -184,13 +222,13 @@ void CodeEditor::installSyntaxCallback()
                                 const bool open = c == '(' || c == '[' || c == '{';
                                 const bool close = c == ')' || c == ']' || c == '}';
                                 if (close && d > 0) --d;
-                                const int col = static_cast<int>(utf8Length(lineText.substr(0, static_cast<size_t>(b))));
+                                const int col = columnAt(b);
                                 e.colorSpans.push_back({ col, col + 1, (open || close) ? byDepth[d % 3] : highlighter_->colorFor(sp.type, light) });
                                 if (open) ++d;
                             }
                             continue;
                         }
-                        e.colorSpans.push_back({ start, end, highlighter_->colorFor(sp.type, light) });
+                        e.colorSpans.push_back({ start, end, colors[static_cast<int>(sp.type)] });
                     }
                     e.converted = true;
                     e.light = light;
@@ -201,6 +239,23 @@ void CodeEditor::installSyntaxCallback()
             });
 }
 
+// The state a line ends in: from its spans when they were already made for this text (typing asks for them before the paint).
+int CodeEditor::lineEndState(int line, int prevState) const
+{
+    const String& text = lineAt(line);
+    const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+    if (slot < spanCache_.size())
+    {
+        const LineSpans& e = spanCache_[slot];
+        if (e.valid && e.prevState == prevState && e.text == text) return e.state;
+        // A long line that was edited: its spans are read from the edit on
+        if (e.valid && e.prevState == prevState && text.size() >= kLongLine && e.text.size() >= kLongLine &&
+                prevState == (line > 0 ? lineStates_[line - 1] : 0))
+            return lineSpans(line, text).state;
+    }
+    return highlighter_->endState(line, text, prevState);
+}
+
 void CodeEditor::reHighlight() const
 {
     if (!highlighter_) return;
@@ -209,7 +264,7 @@ void CodeEditor::reHighlight() const
     int state = 0;
     for (int i = 0; i < lc; i++)
     {
-        state = highlighter_->endState(i, lineAt(i), state);
+        state = lineEndState(i, state);
         lineStates_[i] = state;
     }
     hlStarts_.clear();
@@ -223,17 +278,24 @@ void CodeEditor::reHighlightStale() const
     std::sort(hlStarts_.begin(), hlStarts_.end());
     const int lc = lineCount();
     int done = -1;
+    // What a line folds depends on the state it starts in
+    const auto measureAgain = [this](int line)
+    {
+        if (line < static_cast<int>(foldDeltas_.size())) foldDeltas_[line] = unknownLine;
+    };
     for (int start: hlStarts_)
     {
         if (start <= done || start >= lc) continue;
         int state = start > 0 ? lineStates_[start - 1] : 0;
         int i = start;
+        measureAgain(start);
         for (; i < lc; ++i)
         {
             const int oldState = lineStates_[i];
-            state = highlighter_->endState(i, lineAt(i), state);
+            state = lineEndState(i, state);
             lineStates_[i] = state;
             if (oldState == state) break;
+            measureAgain(i + 1);
         }
         done = i;
     }
@@ -245,7 +307,17 @@ void CodeEditor::reHighlightStale() const
 int CodeEditor::lineFoldDelta(int line)
 {
     if (foldDeltas_[line] == unknownLine)
-        foldDeltas_[line] = highlighter_->foldDelta(line, lineAt(line));
+    {
+        const String& text = lineAt(line);
+        const int above = line > 0 && line - 1 < static_cast<int>(lineStates_.size()) ? lineStates_[line - 1] : 0;
+        const size_t slot = static_cast<size_t>(line) % kSpanSlots;
+        const LineSpans* e = text.size() >= kLongLine && slot < spanCache_.size() ? &spanCache_[slot] : nullptr;
+        int delta = 0;
+        const bool spans = e && e->valid && above == 0 && e->prevState == 0 && !highlighter_->foldsByIndent() && e->text == text;
+        if (spans && e->marks.folds) delta = e->marks.braces;
+        else if (!(spans && highlighter_->foldDeltaOf(text, e->spans, delta))) delta = highlighter_->foldValue(line, text, above);
+        foldDeltas_[line] = delta;
+    }
     return foldDeltas_[line];
 }
 
@@ -267,8 +339,16 @@ void CodeEditor::rebuildFoldRanges()
             foldDeltas_.resize(lc, unknownLine);
         }
         ct::Vector<int> foldStack; // stack of line indices that opened a fold
+        const bool byIndent = highlighter_->foldsByIndent();
+        if (byIndent)
+        {
+            ig::syntax::IndentFolds folds;
+            const auto add = [this](int first, int last) { foldRanges_.push_back({ first, last, false }); };
+            for (int i = 0; i < lc; ++i) folds.line(i, lineFoldDelta(i), add);
+            folds.end(add);
+        }
 
-        for (int i = 0; i < lc; i++)
+        for (int i = byIndent ? lc : 0; i < lc; i++)
         {
             int delta = lineFoldDelta(i);
             for (int d = 0; d < delta; d++) foldStack.push_back(i);
@@ -293,9 +373,14 @@ void CodeEditor::rebuildFoldRanges()
 
     // A fold stays collapsed while it starts on the same line; edits move that
     // line with them (onLinesChanged).
-    for (FoldRange& fr: foldRanges_)
+    if (!collapsedBefore.empty())
+    {
+        ct::Vector<unsigned char> wasCollapsed;
+        wasCollapsed.resize(static_cast<size_t>(lineCount()), 0);
         for (const FoldRange& old: collapsedBefore)
-            if (old.startLine == fr.startLine) fr.collapsed = true;
+            if (old.startLine >= 0 && old.startLine < lineCount()) wasCollapsed[old.startLine] = 1;
+        for (FoldRange& fr: foldRanges_) fr.collapsed = wasCollapsed[fr.startLine] != 0;
+    }
 
     // The wrap gives hidden lines no rows: it follows any change in what is hidden.
     ct::Vector<FoldRange>::size_type collapsedAfter = 0;
@@ -316,7 +401,12 @@ void CodeEditor::onLinesChanged(int line, int removed, int inserted)
 {
     hiddenDirty_ = true;
     ++docVersion_;
+    tellIndexes(line, removed, inserted);
+    if (!searchMatches_.empty()) searchStale_ = true;
     moveDiagnostics(line, removed, inserted);
+    // The marks after the change move with it; the host says what the changed lines are.
+    for (LineMark& m: lineMarks_)
+        if (m.line >= line + removed) m.line += inserted - removed;
     if (line < depthValid_) depthValid_ = line;
     if (removed != inserted) autoClosed_.clear();
     // Breakpoints after the change move with it; one inside stays on its line,
@@ -453,20 +543,32 @@ void CodeEditor::unfoldAll()
     markDirty();
 }
 
-bool CodeEditor::isLineHidden(int line) const
+void CodeEditor::ensureHiddenLines() const
 {
     const int lc = lineCount();
-    if (hiddenDirty_ || static_cast<int>(hiddenLines_.size()) != lc)
-    {
-        hiddenLines_.clear();
-        hiddenLines_.resize(lc, 0);
-        for (const FoldRange& fr: foldRanges_)
-            if (fr.collapsed)
-                for (int i = std::max(fr.startLine + 1, 0); i <= fr.endLine && i < lc; ++i)
-                    hiddenLines_[i] = 1;
-        hiddenDirty_ = false;
-    }
-    return line >= 0 && line < lc && hiddenLines_[line] != 0;
+    if (!hiddenDirty_ && static_cast<int>(hiddenLines_.size()) == lc) return;
+    hiddenLines_.clear();
+    hiddenLines_.resize(lc, 0);
+    shownLines_.clear();
+    bool any = false;
+    for (const FoldRange& fr: foldRanges_)
+        if (fr.collapsed)
+            for (int i = Math::max2(fr.startLine + 1, 0); i <= fr.endLine && i < lc; ++i)
+            {
+                hiddenLines_[i] = 1;
+                any = true;
+            }
+    allShown_ = !any;
+    if (any)
+        for (int i = 0; i < lc; ++i)
+            if (!hiddenLines_[i]) shownLines_.push_back(i);
+    hiddenDirty_ = false;
+}
+
+bool CodeEditor::isLineHidden(int line) const
+{
+    ensureHiddenLines();
+    return line >= 0 && line < static_cast<int>(hiddenLines_.size()) && hiddenLines_[line] != 0;
 }
 
 void CodeEditor::setBreakpoint(int line, bool on)
@@ -499,7 +601,7 @@ bool CodeEditor::hasBreakpoint(int line) const
 
 void CodeEditor::setBreakpointEnabled(int line, bool enabled)
 {
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
         if (breakpoints_[i] == line && (breakpointOff_[i] != 0) == enabled)
         {
             breakpointOff_[i] = enabled ? 0 : 1;
@@ -509,21 +611,21 @@ void CodeEditor::setBreakpointEnabled(int line, bool enabled)
 
 bool CodeEditor::isBreakpointEnabled(int line) const
 {
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
         if (breakpoints_[i] == line) return breakpointOff_[i] == 0;
     return false;
 }
 
-int CodeEditor::lineAtVisualRow(int vRow)
+int CodeEditor::shownLineCount() const
 {
-    int row = 0;
-    for (int i = 0; i < lineCount(); i++)
-    {
-        if (isLineHidden(i)) continue;
-        if (row == vRow) return i;
-        row++;
-    }
-    return -1;
+    ensureHiddenLines();
+    return allShown_ ? lineCount() : static_cast<int>(shownLines_.size());
+}
+
+int CodeEditor::lineAtVisualRow(int vRow) const
+{
+    if (vRow < 0 || vRow >= shownLineCount()) return -1;
+    return allShown_ ? vRow : shownLines_[vRow];
 }
 
 void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
@@ -540,7 +642,7 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         ctx.fill.SetColor(255, 205, 65, 45);
         ctx.fill.Rectangle(abs.x + gutterW_, y, abs.w - gutterW_, lh, true);
     }
-    for (std::size_t i = 0; i < breakpoints_.size(); ++i)
+    for (size_t i = 0; i < breakpoints_.size(); ++i)
     {
         const int line = breakpoints_[i];
         if (line < 0 || line >= lineCount() || isLineHidden(line)) continue;
@@ -557,6 +659,37 @@ void CodeEditor::paintBreakpoints(PaintContext& ctx, const Rect& abs)
         const float cx = columnX + bpW * 0.5f, cy = y + lh * 0.5f, r = std::min(bpW, lh) * 0.32f;
         ctx.fill.SetColor(255, 205, 65, 255);
         ctx.fillTriangle(cx - r, cy - r, cx - r, cy + r, cx + r, cy);
+    }
+    ctx.popClip();
+}
+
+void CodeEditor::setLineMarks(const ct::Vector<LineMark>& marks)
+{
+    lineMarks_ = marks;
+    markDirty();
+}
+
+void CodeEditor::paintLineMarks(PaintContext& ctx, const Rect& abs)
+{
+    if (lineMarks_.empty()) return;
+    const float lh = lineHeight();
+    if (lh <= 0) return;
+    const Rect gutter = { abs.x, abs.y, gutterW_, abs.h };
+    const float x = abs.x + gutterW_ - 4.0f;
+    const float top = scrollY_ / lh - 1.0f, bottom = (scrollY_ + abs.h) / lh + 1.0f;
+    ctx.pushClip(gutter);
+    for (const LineMark& m: lineMarks_)
+    {
+        if (m.line < 0 || m.line >= lineCount() || isLineHidden(m.line)) continue;
+        const float row = static_cast<float>(logicalToVisualRow(m.line));
+        if (row < top || row > bottom) continue;
+        const float y = abs.y + row * lh - scrollY_;
+        if (m.kind == LineMark::Added) ctx.fill.SetColor(95, 199, 122, 255);
+        else if (m.kind == LineMark::Changed) ctx.fill.SetColor(106, 168, 240, 255);
+        else ctx.fill.SetColor(238, 106, 100, 255);
+        // What was removed was above the line: a mark on its edge, not along it.
+        if (m.kind == LineMark::Removed) ctx.fill.Triangle(x - 2.0f, y - 4.0f, x + 4.0f, y, x - 2.0f, y + 4.0f, true);
+        else ctx.fill.Rectangle(x, y, 3.0f, lh, true);
     }
     ctx.popClip();
 }
@@ -578,9 +711,12 @@ void CodeEditor::paintFoldGutter(PaintContext& ctx, const Rect& abs)
 
     ctx.pushClip(abs);
 
+    const int firstLine = TextEdit::lineAtVisualRow(static_cast<int>(scrollY_ / lh) - 2);
+    const int lastLine = TextEdit::lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 2);
     for (auto& fr: foldRanges_)
     {
         int line = fr.startLine;
+        if (line < firstLine || line > lastLine) continue;
         if (isLineHidden(line)) continue; // fold header itself hidden by parent fold
 
         int vRow = logicalToVisualRow(line);
@@ -618,7 +754,7 @@ void CodeEditor::recordInsert(TextPos pos, const String& text, TextPos oldCursor
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_});
+    pushUndo({EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_});
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -635,11 +771,12 @@ void CodeEditor::recordTyped(TextPos pos, const String& text, TextPos oldCursor,
         if (last.typed && last.group == 0 && last.newCursor == pos && typing != 0 && typing == kind(last.newText[last.newText.size() - 1]))
         {
             last.newText += text;
+            undoBytes_ += text.size();
             last.newCursor = newCursor;
             return;
         }
     }
-    undoStack_.push_back({ EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_, true });
+    pushUndo({ EditAction::Insert, pos, "", text, oldCursor, newCursor, undoGroup_, true });
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -647,8 +784,36 @@ void CodeEditor::recordDelete(TextPos pos, const String& text, TextPos oldCursor
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({EditAction::Delete, pos, text, "", oldCursor, newCursor, undoGroup_});
+    pushUndo({EditAction::Delete, pos, text, "", oldCursor, newCursor, undoGroup_});
     undoRedoChanged.emit(canUndo(), canRedo());
+}
+
+size_t CodeEditor::bytesOf(const EditAction& action)
+{
+    return sizeof(EditAction) + action.oldText.size() + action.newText.size();
+}
+
+// Past the limit the oldest quarter goes, whole groups at a time; the last edit always stays.
+void CodeEditor::pushUndo(EditAction&& action)
+{
+    undoBytes_ += bytesOf(action);
+    undoStack_.push_back(static_cast<EditAction&&>(action));
+    if (undoLimit_ == 0 || undoBytes_ <= undoLimit_) return;
+    const size_t last = undoStack_.size() - 1;
+    size_t gone = 0;
+    while (gone < last && undoBytes_ > undoLimit_ / 4 * 3)
+    {
+        size_t end = gone + 1;
+        while (undoStack_[gone].group != 0 && end <= last && undoStack_[end].group == undoStack_[gone].group) ++end;
+        if (end > last) break;
+        for (; gone < end; ++gone) undoBytes_ -= bytesOf(undoStack_[gone]);
+    }
+    if (gone > 0) undoStack_.erase(undoStack_.begin(), undoStack_.begin() + gone);
+}
+
+void CodeEditor::setUndoLimit(size_t bytes)
+{
+    undoLimit_ = bytes;
 }
 
 void CodeEditor::clearRedoStack()
@@ -672,6 +837,7 @@ bool CodeEditor::canRedo() const
 void CodeEditor::clearUndoHistory()
 {
     undoStack_.clear();
+    undoBytes_ = 0;
     redoStack_.clear();
     undoRedoChanged.emit(false, false);
 }
@@ -688,6 +854,7 @@ void CodeEditor::undo()
     {
         auto action = undoStack_.back();
         undoStack_.pop_back();
+        undoBytes_ -= bytesOf(action);
         recording_ = true;
         applyAction(action, true);
         recording_ = false;
@@ -710,6 +877,7 @@ void CodeEditor::redo()
         recording_ = true;
         applyAction(action, false);
         recording_ = false;
+        undoBytes_ += bytesOf(action);
         undoStack_.push_back(action);
     } while (group != 0 && !redoStack_.empty() && redoStack_.back().group == group);
     markDirty();
@@ -1229,7 +1397,7 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
     // Only the blocks that reach the lines on screen draw anything
     const int firstLine = lineAtVisualRow(std::max(0, static_cast<int>(scrollY_ / lh) - 1));
     int lastLine = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
-    if (lastLine < 0) lastLine = lineCount() - 1;
+    if (lastLine < 0) lastLine = lineCount() - 1; // the text ends before the bottom of the view
 
     // The innermost block the cursor is in draws its line stronger.
     int active = -1;
@@ -1240,11 +1408,15 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
                 (active < 0 || fr.startLine > foldRanges_[active].startLine))
             active = ri;
     }
+    // (a block that contains one in sight is in sight too: only these are looked at to find how deep a block is)
+    ct::Vector<int>& inSight = scopesInSight_;
+    inSight.clear();
     for (int ri = 0; ri < static_cast<int>(foldRanges_.size()); ri++)
+        if (foldRanges_[ri].endLine >= firstLine && foldRanges_[ri].startLine <= lastLine) inSight.push_back(ri);
+    for (const int ri: inSight)
     {
         auto& fr = foldRanges_[ri];
         if (fr.collapsed) continue;
-        if (fr.endLine < firstLine || fr.startLine > lastLine) continue;
 
         // Visual rows of the first and of the last line inside it that are shown
         const int startVis = logicalToVisualRow(fr.startLine + 1);
@@ -1266,7 +1438,7 @@ void CodeEditor::paintScopeLines(PaintContext& ctx, const Rect& abs)
 
         // Determine nesting depth by counting how many ranges contain this one
         int nestDepth = 0;
-        for (int rj = 0; rj < static_cast<int>(foldRanges_.size()); rj++)
+        for (const int rj: inSight)
         {
             if (rj == ri) continue;
             auto& other = foldRanges_[rj];
@@ -1310,8 +1482,24 @@ void CodeEditor::hideSearchBar()
     markDirty();
 }
 
+// The bytes [start, end) of a line, as the columns every position of the editor is in.
+void CodeEditor::addSearchMatch(int line, size_t start, size_t end)
+{
+    const String& text = lineAt(line);
+    int column = 0, length = 0;
+    for (size_t i = 0; i < end; ++i)
+    {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) == 0x80) continue;
+        if (i < start) ++column;
+        else ++length;
+    }
+    searchMatches_.push_back({ line, column });
+    searchMatchLengths_.push_back(length);
+}
+
 void CodeEditor::rebuildSearchMatches()
 {
+    searchStale_ = false;
     searchMatches_.clear();
     searchMatchLengths_.clear();
     searchMatchIdx_ = -1;
@@ -1340,9 +1528,7 @@ void CodeEditor::rebuildSearchMatches()
             {
                 std::size_t start = m.start();
                 std::size_t end = m.end();
-                const int from = columnOfByte(ln, start);
-                searchMatches_.push_back({ line, from });
-                searchMatchLengths_.push_back(columnOfByte(ln, end) - from);
+                addSearchMatch(line, start, end);
                 pos = end;
                 if (start == end) ++pos; // avoid looping on a zero-width match
                 (void) mustAdvance;
@@ -1389,9 +1575,8 @@ void CodeEditor::rebuildSearchMatches()
                 }
             }
 
-            searchMatches_.push_back({ line, columnOfByte(ln, found) });
-            searchMatchLengths_.push_back(utf8Length(searchTerm_));
-            pos = found + 1;
+            addSearchMatch(line, found, found + searchTerm_.size());
+            pos = found + searchTerm_.size(); // matches do not overlap: replacing one would change the other
         }
     }
 }
@@ -1466,7 +1651,7 @@ bool CodeEditor::findPrev(const String& text, bool caseSensitive, bool wholeWord
 }
 
 bool CodeEditor::replaceNext(const String& find, const String& replace, bool caseSensitive,
-        bool useRegex)
+        bool useRegex, bool wholeWord)
 {
     if (hasSelection() && !readOnly_) {
         const String selected = selectedText();
@@ -1486,16 +1671,16 @@ bool CodeEditor::replaceNext(const String& find, const String& replace, bool cas
         }
         if (matches) replaceRange(selectionStart(), selectionEnd(), replacement);
     }
-    return findNext(find, caseSensitive, false, useRegex);
+    return findNext(find, caseSensitive, wholeWord, useRegex);
 }
 
 int CodeEditor::replaceAll(const String& find, const String& replace, bool caseSensitive,
-        bool useRegex)
+        bool useRegex, bool wholeWord)
 {
     if (readOnly_) return 0;
     searchTerm_ = find;
     searchCaseSensitive_ = caseSensitive;
-    searchWholeWord_ = false;
+    searchWholeWord_ = wholeWord;
     searchIsRegex_ = useRegex;
     rebuildSearchMatches();
 
@@ -1536,6 +1721,7 @@ int CodeEditor::replaceAll(const String& find, const String& replace, bool caseS
 
 void CodeEditor::paintSearchHighlights(PaintContext& ctx, const Rect& abs)
 {
+    if (searchStale_ && !searchTerm_.empty()) rebuildSearchMatches();
     if (searchMatches_.empty()) return;
 
     float lh = lineHeight();
@@ -1543,10 +1729,13 @@ void CodeEditor::paintSearchHighlights(PaintContext& ctx, const Rect& abs)
     float textX = abs.x + gutterW_;
     float pad = Theme::instance().textEditPadding;
 
+    // (the rows of TextEdit, which count the wrapped ones; a row more at each side than what can be seen)
+    const int firstLine = TextEdit::lineAtVisualRow(static_cast<int>(scrollY_ / lh) - 2);
+    const int lastLine = TextEdit::lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 2);
     for (int idx = 0; idx < static_cast<int>(searchMatches_.size()); idx++)
     {
         auto& m = searchMatches_[idx];
-        if (isLineHidden(m.line)) continue;
+        if (m.line < firstLine || m.line > lastLine || isLineHidden(m.line)) continue;
 
         const float y = abs.y + logicalToVisualRow(m.line) * lh - scrollY_;
         if (y + lh < abs.y) continue;
@@ -1605,15 +1794,7 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
         return;
     }
 
-    // Build visible-line index for O(1) mapping
-    ct::Vector<int>& visLineMap = minimapLines_; // visLineMap[visIdx] → logical line (kept between paints: no allocation after the first)
-    visLineMap.clear();
-    visLineMap.reserve(lc);
-    for (int i = 0; i < lc; i++)
-    {
-        if (!isLineHidden(i)) visLineMap.push_back(i);
-    }
-    int visLines = static_cast<int>(visLineMap.size());
+    const int visLines = shownLineCount();
     if (visLines == 0)
     {
         ctx.popClip();
@@ -1680,7 +1861,7 @@ void CodeEditor::paintMinimap(PaintContext& ctx, const Rect& abs)
 
     for (int vi = firstMmLine; vi <= lastMmLine; vi++)
     {
-        int logLine = visLineMap[vi];
+        int logLine = lineAtVisualRow(vi);
         float ly = mmY + vi * lineH - mmScrollY;
 
         // Skip if off-screen
@@ -1834,6 +2015,7 @@ void CodeEditor::paint(PaintContext& ctx)
 
     // What follows the horizontal scroll stays right of the gutter.
     updateGutterWidth(ctx);
+    FitClip fit(ctx, abs, gutterW_ + 1.0f, 0.0f);
     updateWrap(ctx);
     const Rect textRect = { abs.x + gutterW_, abs.y, std::max(0.0f, abs.w - gutterW_), abs.h };
 
@@ -1891,6 +2073,7 @@ void CodeEditor::paint(PaintContext& ctx)
     paintDiagnostics(ctx, abs);
     paintFoldGutter(ctx, abs);
     paintBreakpoints(ctx, abs);
+    paintLineMarks(ctx, abs);
     paintSticky(ctx, abs);
     paintDiagnosticMarks(ctx, abs);
 
@@ -2459,6 +2642,12 @@ void CodeEditor::onMousePress(MouseEvent& e)
     WidgetApp::DeletionHold hold; // (see WidgetApp::DeletionHold)
     if (!isEnabledInTree()) return;
     dismissHover();
+    if (renameActive_ && renameRect_.contains(e.x, e.y))
+    {
+        renameMouse(e);
+        e.consumed = true;
+        return;
+    }
     cancelRename();
     closePeek();
     if (referencesVisible_)
@@ -3140,7 +3329,7 @@ void CodeEditor::toggleComment()
         for (TextPos* pos: { &cursor, &anchor })
         {
             if (pos->line != ln || pos->col < at || (pos->col == 0 && selected)) continue;
-            pos->col = commented ? std::max(at, pos->col - length) : pos->col + length;
+            pos->col = commented ? Math::max2(at, pos->col - length) : pos->col + length;
         }
     }
     endUndoGroup();
@@ -3172,14 +3361,7 @@ TextEdit::TextPos CodeEditor::findWordStart(TextPos pos) const
     // Move back over word chars
     while (byte > 0 && isWordChar(line[byte - 1])) byte--;
     // Convert byte offset to codepoint offset
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
@@ -3192,14 +3374,7 @@ TextEdit::TextPos CodeEditor::findWordEnd(TextPos pos) const
     size_t len = line.size();
     // Move forward over word chars
     while (byte < len && isWordChar(line[byte])) byte++;
-    int col = 0;
-    size_t b = 0;
-    while (b < byte)
-    {
-        b += utf8CharLen(line.c_str() + b);
-        col++;
-    }
-    return { pos.line, col };
+    return { pos.line, utf8Length(line.c_str(), byte) };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -3464,19 +3639,14 @@ void CodeEditor::paintExtraSelections(PaintContext& ctx, const Rect& abs)
 
 const ct::Vector<ig::syntax::Symbol>& CodeEditor::symbols() const
 {
-    if (symbolsDirty_)
-    {
-        symbols_ = ig::syntax::scanSymbols(lines_, highlighter_ ? highlighter_->symbolSyntax() : ig::syntax::SymbolSyntax::None);
-        symbolsDirty_ = false;
-    }
-    return symbols_;
+    return symbolIndex_.update(lines_, highlighter_ ? highlighter_->symbolSyntax() : ig::syntax::SymbolSyntax::None);
 }
 
 bool CodeEditor::gotoSymbol(ig::StringView name)
 {
     const int index = ig::syntax::findSymbol(symbols(), name);
     if (index < 0) return false;
-    const ig::syntax::Symbol& s = symbols_[static_cast<size_t>(index)];
+    const ig::syntax::Symbol& s = symbolIndex_.symbols()[static_cast<size_t>(index)];
     reveal(s.line, s.indent);
     return true;
 }
@@ -3488,7 +3658,6 @@ void CodeEditor::setText(const String& text)
     closeReferences();
     cancelRename();
     TextEdit::setText(text);
-    symbolsDirty_ = true;
     depthValid_ = 0;
     closeCompletion();
     if (!diagnostics_.empty()) clearDiagnostics();

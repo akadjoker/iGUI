@@ -837,6 +837,8 @@ void test_default_format_has_no_exponent()
     const float y = editableRect.y + editableRect.height * 0.5f;
     harness.click(x, y, build);
     check(drewText(harness.frame(build), "1234"), "dragInt: the editor opens with 1234");
+    context.pushEvent(ig::Event::keyDown(ig::KeyCode::End)); // it opens with the number selected
+    harness.frame(build);
     context.pushEvent(ig::Event::keyDown(ig::KeyCode::Backspace));
     harness.frame(build);
     context.pushEvent(ig::Event::textInput("9"));

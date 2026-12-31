@@ -11,6 +11,7 @@
 #include <ct/deque.hpp>
 #include <ct/function.hpp>
 #include <ct/hashmap.hpp>
+#include <ct/hashset.hpp>
 #include <ct/slotmap.hpp>
 #include <ct/vector.hpp>
 
@@ -27,10 +28,30 @@
 namespace ig
 {
 
+// When a setNextWindow*() request applies.
+enum class Condition : uint8_t
+{
+    Always,
+    Once,         // the first such request a window gets
+    FirstUseEver, // only a window with no saved state and no earlier request
+    Appearing     // each time the window shows up after being away
+};
+
+// Who gets a routed shortcut() when several ask for the same chord.
+enum class ShortcutRoute : uint8_t
+{
+    Focused, // the focused window or child; the innermost one wins
+    Global,  // from anywhere, unless a focused caller wants it
+    Always   // no routing and no key owner
+};
+
 struct WindowState
 {
     WidgetId id;
+    // As beginWindow gave it this frame, and the part that names the window in the
+    // state file (the "###id" when there is one).
     String title;
+    String key;
     Rect bounds;
     Rect restoreBounds;
     bool maximized = false;
@@ -50,6 +71,33 @@ struct WindowState
     // false keeps this window's geometry out of the state file (see
     // setWindowStatePath).
     bool saveSettings;
+    // See Context::WindowOptions.
+    bool scroll = false;
+    bool autoResize = false;
+    bool inputs = true;
+    bool raiseOnFocus = true;
+    bool scrollWithMouse = true;
+    bool navigation = true; // the inputs half
+    bool navigationFocus = true;
+    bool focusOnAppearing = true;
+    float backgroundAlpha = 1.0f;
+    Vec2 minimumSize = Vec2();
+    Vec2 maximumSize = Vec2();
+    // Measured by the endWindow() of the last frame.
+    Vec2 contentSize = Vec2();
+    bool measured = false;
+    float scrollY = 0.0f;
+    // Asked by setScrollY()/scrollToItem(), applied once the content is measured.
+    float scrollRequest = -1.0f;
+    // Width the scrollbar takes from the content this frame.
+    float scrollbarWidth = 0.0f;
+    // The same sideways: whether it scrolls, how far, and the height of the bar.
+    bool scrollsX = false;
+    bool hideScrollbar = false;
+    Vec2 scrollSize = Vec2(); // the measured content alone, no frame and no bars
+    float scrollX = 0.0f;
+    float scrollRequestX = -1.0f;
+    float scrollbarHeight = 0.0f;
     // Geometry came from the state file before the viewport was known: it is
     // fitted to it on the first frame the window is submitted.
     bool clampToViewport = false;
@@ -58,9 +106,16 @@ struct WindowState
     // application stopped submitting is not on screen, so it must not keep
     // catching the pointer (topWindowAt) or holding the modal lock.
     uint64_t lastFrame = 0;
+    // What it drew last frame, counted while metricsWindow() is open.
+    uint32_t drawnTriangles = 0u;
+    uint32_t drawnCommands = 0u;
     // Submetida agora pela primeira vez, ou depois de ter estado fora (ver
     // isWindowAppearing).
     bool appeared = false;
+    bool collapsible = false;
+    // For Condition::Once and FirstUseEver.
+    bool conditionUsed = false;
+    bool loadedFromState = false;
     DrawList drawList;
     DrawList overlayDrawList;
 
@@ -123,14 +178,59 @@ struct TreeStyle
     // The row's hover and click cover the whole width it is given, not just the
     // label (the SpanAvailWidth flag): what a tree row in a list wants.
     bool spanAvailWidth;
+    // A treeNode with the background of a header (the Framed flag); a
+    // collapsingHeader always has it.
+    bool framed;
+    // The row's background, hover and click cover the content width from its left
+    // edge, whatever the indentation (the SpanFullWidth flag).
+    bool spanFullWidth;
+    // treeNode with keyboard navigation: Left closes an open node and from a closed
+    // one goes to its parent, the nearest node above indented less; Right opens.
+    bool navLeftJumpsToParent;
 
     TreeStyle()
             : bullet(false),
               selected(false),
               openOnArrow(false),
-              spanAvailWidth(false)
+              spanAvailWidth(false),
+              framed(false),
+              spanFullWidth(false),
+              navLeftJumpsToParent(false)
     {
     }
+};
+
+/// @brief Per column options of a table (TableStyle::columnFlags), by model column.
+struct TableColumnFlags
+{
+    static const unsigned None = 0u;
+    /// No grip that would change the width of this column.
+    static const unsigned NoResize = 1u << 0u;
+    /// The header cannot be dragged, and no other column can be dragged across it.
+    static const unsigned NoReorder = 1u << 1u;
+    /// Stays visible whatever the visibility flags of the application say.
+    static const unsigned NoHide = 1u << 2u;
+    /// The header does not sort.
+    static const unsigned NoSort = 1u << 3u;
+    /// The first click sorts descending.
+    static const unsigned PreferSortDescending = 1u << 4u;
+    /// In a table scrolled sideways, the cells are not cut at the frozen columns.
+    static const unsigned NoClip = 1u << 5u;
+    /// The cells of this column follow indent()/unindent() called inside the table. The others
+    /// start at the left of their column, which is the default.
+    static const unsigned IndentEnable = 1u << 6u;
+    /// Starts hidden: applied by tableColumnVisibility().
+    static const unsigned DefaultHide = 1u << 7u;
+    /// The column sorted while the sort column is -1.
+    static const unsigned DefaultSort = 1u << 8u;
+};
+
+// A header over the model columns first .. first + count - 1 (see tableGroupHeadersRow).
+struct TableColumnGroup
+{
+    StringView label;
+    int first = 0;
+    int count = 0;
 };
 
 // Looks of an immediate table. Every option is off by default, which draws no
@@ -178,6 +278,20 @@ struct TableStyle
     // borda de uma coluna (com os pesos editáveis) dá-lhe a largura escolhida, que
     // passa à frente da medida; as outras colunas não mudam de largura.
     bool sizingFixedFit;
+    // TableColumnFlags of each model column; copied by beginTable. Missing entries are None.
+    Span<const unsigned> columnFlags;
+    // No margin inside header, tree and fit-to-content cells.
+    bool noPadding;
+    // tableHoveredColumn() also answers over the body, so a header context menu opens from there.
+    // Ask after the last cell, before endTable().
+    bool contextMenuInBody;
+    // No bars: the wheel, the keyboard navigation and the clipping work as with them.
+    bool hideScrollbar = false;
+    // One entry per model column, copied by beginTable: above 0 the column is that many
+    // pixels wide, otherwise it stretches, sharing what is left by the column weights
+    // (1 each without weights). Columns past the end stretch. What does not fit is cut
+    // off, or scrolled with scrollX.
+    Span<const float> columnWidths;
 
     TableStyle()
             : alternateRows(false),
@@ -191,7 +305,10 @@ struct TableStyle
               scrollX(false),
               innerWidth(0.0f),
               freezeCols(0),
-              sizingFixedFit(false)
+              sizingFixedFit(false),
+              columnFlags(),
+              noPadding(false),
+              contextMenuInBody(false)
     {
     }
 };
@@ -271,11 +388,15 @@ struct DragDropPayload
     WidgetId type;
     WidgetId source;
     uint64_t data;
+    /// @brief The button was released over the target in this frame. False while the drag is only
+    ///        over it (see DragDropFlags::AcceptBeforeDelivery).
+    bool delivered;
 
     DragDropPayload()
             : type(InvalidWidgetId),
               source(InvalidWidgetId),
-              data(0u)
+              data(0u),
+              delivered(false)
     {
     }
 };
@@ -497,6 +618,110 @@ struct FaderStyle
     static FaderStyle accent(const Color& color);
 };
 
+/// @brief What an entry of the debug log records (see Context::setDebugLog).
+enum class DebugEvent : uint8_t
+{
+    None,
+    Pressed,
+    Clicked,
+    Activated,
+    Deactivated,
+    FocusChanged,
+    PopupOpened,
+    PopupClosed,
+    WindowRaised,
+    IdClash,
+    Unclosed,
+    Unopened
+};
+
+/// @brief One line of the debug log. The label is empty when it was not at hand.
+struct DebugEntry
+{
+    uint64_t frame = 0u;
+    WidgetId id = 0u;
+    DebugEvent kind = DebugEvent::None;
+    char label[24] = {};
+};
+
+/// @brief A begin without its end, a push without its pop, or the other way round (see
+///        ContextConfig::errorChecks).
+struct ContextError
+{
+    uint64_t frame = 0u;
+    /// @brief DebugEvent::Unclosed or Unopened; None when there was no error.
+    DebugEvent kind = DebugEvent::None;
+    /// @brief What it is about: "child", "table", "style colour"... Never null.
+    const char* scope = "";
+    /// @brief The id it was opened with, cut to fit; empty when unopened.
+    char label[24] = {};
+};
+
+/// @brief State an item was submitted with (see Context::pushItemFlag).
+struct ItemFlags
+{
+    enum : unsigned
+    {
+        None = 0u,
+        /// @brief As beginDisabled(). Pushing it off inside a disabled block changes nothing.
+        Disabled = 1u << 0,
+        /// @brief Tab does not stop at it.
+        NoTabStop = 1u << 1,
+        /// @brief Buttons click on the press and again while held.
+        ButtonRepeat = 1u << 2,
+        /// @brief Out of arrow and Tab navigation, and of setKeyboardFocusHere().
+        NoNav = 1u << 3,
+        /// @brief Sharing the id with another item is meant: the debug log says nothing.
+        AllowDuplicateId = 1u << 4,
+        /// @brief Menu items leave their menu open when clicked.
+        KeepMenuOpen = 1u << 5
+    };
+};
+
+/// @brief The behaviour settings of a Context as one value (see Context::config()).
+struct ContextConfig
+{
+    /// @brief Seconds and pixels between two presses that make a double click.
+    float doubleClickTime = 0.30f;
+    float doubleClickDistance = 6.0f;
+    /// @brief Pixels a held press moves before it drags an item or a docked tab;
+    ///        reordering tabs takes 1.5 times that and table columns 1.25 times.
+    float dragThreshold = 4.0f;
+    /// @brief Seconds a held repeating button waits, then between its clicks.
+    float buttonRepeatDelay = 0.35f;
+    float buttonRepeatInterval = 0.05f;
+    float hoverDelay = 0.45f;
+    float tooltipDelay = 0.45f;
+    bool keyboardNavigation = false;
+    bool clickEffect = false;
+    float clickEffectSeconds = 0.5f;
+    bool debugLog = false;
+    /// @brief tooltip() and beginTooltip() also answer for a disabled item.
+    bool disabledTooltips = false;
+    /// @brief false drops the pointer (or the keyboard) events and lets go of what they held.
+    bool mouseInput = true;
+    bool keyboardInput = true;
+    /// @brief The context draws the cursor and asks the backend to hide the system one.
+    bool drawMouseCursor = false;
+    /// @brief Find begins without an end and pushes without a pop, tell of them (debug log,
+    ///        lastError(), setErrorHandler()) and close them in the right order. Starts and
+    ///        stops at the next beginFrame().
+    bool errorChecks = false;
+    /// @brief The file window geometry is kept in; empty keeps none.
+    String windowStatePath;
+};
+
+/// @brief A text filter in the manner of ImGuiTextFilter: terms separated by commas,
+///        "-term" excludes, blanks around a term are ignored, ASCII case does not count.
+class TextFilter
+{
+public:
+    String text;
+    /// @brief True when value has one of the terms and none of the excluded ones. With
+    ///        nothing but exclusions, or nothing at all, what is not excluded passes.
+    bool passes(StringView value) const;
+};
+
 class Context
 {
 public:
@@ -505,6 +730,9 @@ public:
     /// @brief Destroy the context, writing the window state file first (see
     ///        setWindowStatePath).
     ~Context();
+
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
 
     void pushEvent(const Event& event);
     void beginFrame(const FrameInfo& frame);
@@ -524,7 +752,55 @@ public:
         // only when the window is created, so a drag or a state file cannot move
         // it. What an overlay strip or a splash window wants.
         bool fixedBounds = false;
+        // The window takes the size of what the last frame put in it, never less
+        // than the size in initialBounds (0 is fine) nor more than the screen.
+        // Items without a width of their own get a constant one, not the rest.
+        bool autoResize = false;
+        // With fixedBounds: which point of the window sits at initialBounds.x/y.
+        // (1, 0) with x at the right edge of the screen is a top right corner.
+        Vec2 pivot = Vec2(0.0f, 0.0f);
+        // Content taller than the window scrolls, with the wheel and a bar.
+        bool scroll = false;
+        // The same for content wider than the window. Items that fill the width
+        // take the visible one.
+        bool scrollX = false;
+        // false: the pointer goes through the window to whatever is below it.
+        bool inputs = true;
+        // false: stays behind the other windows when clicked.
+        bool raiseOnFocus = true;
+        // Opacity of the background over the theme's; 0 draws none.
+        float backgroundAlpha = 1.0f;
+        // Limits for autoResize and for the resize grip; 0 is no limit.
+        Vec2 minimumSize = Vec2(0.0f, 0.0f);
+        Vec2 maximumSize = Vec2(0.0f, 0.0f);
+        // false: the wheel does not scroll the window; children inside still take
+        // it, and as in ImGui it does not reach the windows underneath.
+        bool scrollWithMouse = true;
+        // false: its items are left out of arrow and Tab navigation, and Ctrl+Tab
+        // skips it. Popups and menus opened from it navigate as usual.
+        bool navigation = true;
+        // The two halves of navigation: arrows and Tab among its items, and
+        // Ctrl+Tab reaching the window.
+        bool navigationInputs = true;
+        bool navigationFocus = true;
+        // false: appearing does not give it the focus; a click still does.
+        bool focusOnAppearing = true;
+        // No bars with scroll / scrollX: the wheel still scrolls.
+        bool hideScrollbar = false;
+        // An arrow in the title bar and a double click on it collapse the window
+        // to the title bar. Same state as minimized.
+        bool collapsible = false;
     };
+
+    /// @brief Collapses or expands the window of the next beginWindow(). A window
+    ///        without a title bar ignores it.
+    void setNextWindowCollapsed(bool collapsed, Condition condition = Condition::Always);
+    /// @brief True when the last beginWindow() returned false because the window
+    ///        is collapsed (minimized).
+    bool isWindowCollapsed() const
+    {
+        return lastBegunCollapsed_;
+    }
 
     bool beginWindow(StringView title, const Rect& initialBounds, bool* open = nullptr);
     bool beginWindow(StringView title, const Rect& initialBounds, const WindowOptions& options,
@@ -590,6 +866,11 @@ public:
     void clearWidgetState();
     // Operate on existing floating windows identified by their title.
     void maximizeWindow(StringView title);
+    void minimizeWindow(StringView title);
+    /// @brief Moves or resizes a window that was already submitted once; returns
+    ///        false when there is no such window. A maximized one is restored.
+    bool setWindowPosition(StringView title, const Vec2& position);
+    bool setWindowSize(StringView title, const Vec2& size);
     void restoreWindow(StringView title);
     // Hides the minimize/maximize title-bar buttons of the window with this
     // title (the close button stays) - for popups that shouldn't be
@@ -627,6 +908,15 @@ public:
     void popId();
 
     void setTheme(const Theme& theme);
+    /// @brief Scales text, on top of the theme's and pushFont()'s size: measuring,
+    ///        drawing and the heights of title bars, menus and framed widgets
+    ///        follow it. Padding, spacing, widths and rects given by the caller do
+    ///        not. Values outside 0.1 to 10 are ignored. Set it between frames.
+    void setFontScale(float scale);
+    float fontScale() const
+    {
+        return fontScale_;
+    }
     // ── Style vars ───────────────────────────────────────────────────────────
     // Muda um campo do tema dentro de um bloco, sem tocar no tema global. O campo é
     // um ponteiro para membro, por isso vale para qualquer um deles (cor ou medida)
@@ -670,6 +960,36 @@ public:
     // depois da janela do demo, como o demo do ImGui: um campo mexido aparece no
     // frame seguinte, e o que se vê a ser mexido é o valor antigo).
     Theme& theme();
+    /// @brief Record what the context does, and report two different items
+    ///        submitted with one id in a frame (IdClash, once when it starts).
+    ///        Off by default; turning it off frees the log.
+    void setDebugLog(bool enabled);
+    bool debugLog() const { return debug_ != nullptr; }
+    /// @brief Drops the entries, the log stays on.
+    void clearDebugLog();
+    /// @brief Entries held, at most debugLogCapacity(); the oldest fall out.
+    int debugLogCount() const;
+    static int debugLogCapacity() { return 256; }
+    /// @brief Entry 0 is the oldest; a bad index gives an entry of kind None.
+    DebugEntry debugLogEntry(int index) const;
+
+    /// @brief The settings in use, the ones the setters below change included.
+    ContextConfig config() const;
+    /// @brief Applies them all, as the setter of each would; a new state file path
+    ///        is loaded. NaN and negative times and distances become zero.
+    void setConfig(const ContextConfig& config);
+    /// @brief BackendFlags of the backend in use.
+    unsigned backendFlags() const { return backend_.capabilities(); }
+
+    /// @brief Errors told since the checks were turned on; one that lasts counts once.
+    int errorCount() const;
+    /// @brief The last of them, of kind None when there was none.
+    ContextError lastError() const;
+    using ErrorHandler = void (*)(const ContextError& error, void* user);
+    /// @brief Called for each error with ContextConfig::errorChecks on. It must not
+    ///        submit widgets. nullptr removes it.
+    void setErrorHandler(ErrorHandler handler, void* user = nullptr);
+
     // Turns the whole interface off: beginWindow() and messageBox() show
     // nothing, pushEvent() drops its events, and the widget state that was
     // under the pointer is released. Windows and their positions are kept, so
@@ -677,8 +997,43 @@ public:
     void setEnabled(bool enabled);
     bool enabled() const;
     bool wantsPointer() const;
+    /// @brief Whether the pointer belongs to the interface: over any window or
+    ///        popup, or held down since a press on one. A press that began outside
+    ///        stays outside until released, so a game can keep dragging its camera
+    ///        across a panel. wantsPointer() only answers for widgets.
+    bool capturesPointer() const;
     bool wantsKeyboard() const;
     bool wantsTextInput() const;
+    /// @brief Overrides wantsKeyboard() for the next frame only, from its
+    ///        beginFrame() on. The last call wins.
+    void setNextFrameWantCaptureKeyboard(bool want);
+    /// @brief The same for wantsPointer() and capturesPointer().
+    void setNextFrameWantCaptureMouse(bool want);
+    bool isAnyItemHovered() const { return hotWidget_ != InvalidWidgetId; }
+    bool isAnyItemActive() const { return activeWidget_ != InvalidWidgetId; }
+    bool isAnyItemFocused() const { return focusedWidget_ != InvalidWidgetId; }
+    /// @brief The next focusable widget submitted this frame takes the keyboard.
+    void setKeyboardFocusHere() { focusNextItem_ = true; }
+    /// @brief The next focusable widget submitted this frame takes the keyboard and is used as if it
+    ///        had been clicked (a button, a check box, a selectable; a field only gets the keyboard).
+    void activateNextItem()
+    {
+        focusNextItem_ = true;
+        activateNextItem_ = true;
+    }
+    /// @brief Where Tab stops, for the widgets up to popTabOrder(): lower numbers first, the order
+    ///        they are submitted in between equals (0 for the others); negative ones are skipped.
+    void pushTabOrder(int order);
+    void popTabOrder();
+    /// @brief Give the keyboard to the next window (-1: the one before), in the order they were made.
+    ///        With keyboard navigation on, Ctrl+Tab and Ctrl+Shift+Tab do it.
+    void focusNextWindow(int direction = 1);
+    /// @brief Arrow keys move the focus between the widgets of the focused
+    ///        window, Enter uses the focused one and Left/Right change a slider or
+    ///        a drag. Off by default. For a gamepad, push the d-pad as arrows, the
+    ///        accept button as Enter and the back button as Escape.
+    void setKeyboardNavigation(bool enabled);
+    bool keyboardNavigation() const { return navEnabled_; }
     Rect textInputRect() const { return textInputRect_; }
     // True while a menu bar dropdown or context menu (beginMenu/
     // beginContextMenu) is open, from the frame it opens through the frame
@@ -697,6 +1052,14 @@ public:
     // textDisabled() does not disappear inside a block.
     void beginDisabled();
     void endDisabled();
+    /// @brief Turns ItemFlags (one or several bits) on or off for the items up to
+    ///        popItemFlag(). The other flags stay as they are.
+    void pushItemFlag(unsigned flags, bool on = true);
+    void popItemFlag();
+    /// @brief The ItemFlags the next item gets.
+    unsigned currentItemFlags() const;
+    /// @brief The ItemFlags the last item was submitted with.
+    unsigned itemFlags() const { return item_.flags; }
     bool isDisabled() const
     {
         return disabledDepth_ > 0;
@@ -714,6 +1077,12 @@ public:
     bool button(StringView label, const Rect& bounds);
     // Compact text action for inspectors and toolbars.
     bool smallButton(StringView label, const Rect& bounds);
+    /// @brief Underlined text in Theme::linkColor that takes the hand cursor, the keyboard focus
+    ///        and a click like a button. True when clicked.
+    bool textLink(StringView label, const Rect& bounds);
+    /// @brief textLink() that hands @p url (the visible label when empty) to the handler of
+    ///        setOpenUrlHandler(). The library opens nothing itself.
+    bool textLinkOpenUrl(StringView label, StringView url, const Rect& bounds);
     // A square button with an arrow in it (the ArrowButton of ImGui). The label is
     // an id: use "##left" when there is no text to show.
     bool arrowButton(StringView label, ArrowDirection direction, const Rect& bounds);
@@ -806,6 +1175,8 @@ public:
         };
     };
     /// @brief Starts a tab bar at the layout cursor, as wide as the available width.
+    ///        Tabs that do not fit scroll with two arrows at the end of the bar and with
+    ///        the wheel; a tab that becomes the selected one is brought into view.
     ///        Returns false when there is nothing to submit it into.
     bool beginTabBar(StringView id, unsigned flags = TabBarFlags::None);
     void endTabBar();
@@ -824,8 +1195,28 @@ public:
     // A scrollable list. The label is an identifier; render a separate label when needed.
     bool listBox(StringView label, int& currentItem, Span<const StringView> items,
             const Rect& bounds);
-    bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
+    /// @brief A list where several items can be selected, one bool per item: Control,
+    ///        Shift, Control+A, and the arrows with Shift or Control. True when it changed.
+    bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
             const Rect& bounds);
+    /// @brief Looks of a combo header and its popup (beginCombo and comboBox).
+    struct ComboFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// The header has no arrow.
+            NoArrowButton = 1u << 0,
+            /// The header is only a square arrow button; the width given is the popup's.
+            NoPreview = 1u << 1,
+            /// The header is as wide as its preview text; the width given is ignored.
+            WidthFitPreview = 1u << 2,
+            /// A popup wider than the header ends where the header ends and grows leftwards.
+            PopupAlignLeft = 1u << 3
+        };
+    };
+    bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
+            const Rect& bounds, unsigned flags = ComboFlags::None);
     // ── Escolha múltipla ─────────────────────────────────────────────────────
     // O BeginMultiSelect do ImGui sem o modelo de seleção dele: quem sabe o que
     // está escolhido é a aplicação (um bool por item, o span), e o bloco só lhe
@@ -847,13 +1238,36 @@ public:
             /// O Shift não escolhe o alcance: o clique é sempre um item só.
             NoRangeSelect = 1u << 2,
             /// O Escape limpa a seleção.
-            ClearOnEscape = 1u << 3
+            ClearOnEscape = 1u << 3,
+            /// A drag that starts outside the items draws a box and selects what it
+            /// touches; with Control or Shift it adds to the selection. A click there
+            /// selects nothing. The area is the window's or the child's.
+            BoxSelect = 1u << 4,
+            /// The arrows only move the focus; Enter or Space selects.
+            NoAutoSelect = 1u << 5
         };
+    };
+    /// @brief One change a list asks of a selection the application keeps itself.
+    ///        `first` and `last` are both included.
+    struct SelectionRequest
+    {
+        int first = 0;
+        int last = 0;
+        bool selected = false;
     };
     // Devolve true enquanto o bloco está aberto (para um bloco dentro do outro
     // fechar o de fora, como no ImGui). O span tem de viver até ao endMultiSelect.
     bool beginMultiSelect(Span<bool> selected, unsigned flags = MultiSelectFlags::None);
+    /// @brief For a selection kept by id, or a list of which only a part is submitted:
+    ///        nothing is written, each selectable says whether it is selected, and after
+    ///        endMultiSelect() the changes wait in multiSelectRequests(), to be applied in order.
+    ///        Inside a virtual list the items are counted from its first visible row.
+    bool beginMultiSelect(StringView id, int itemCount, unsigned flags = MultiSelectFlags::None);
     void endMultiSelect();
+    /// @brief The changes the last block asked for; valid until the next beginMultiSelect().
+    Span<const SelectionRequest> multiSelectRequests() const;
+    /// @brief The index of the next item of the block, for lists that skip items.
+    void setNextSelectionIndex(int index);
     /// @brief O último item submetido no bloco está escolhido?
     bool isItemSelected() const;
     /// @brief A escolha do último item submetido no bloco mudou neste frame?
@@ -866,19 +1280,21 @@ public:
     // sítio (selectable, button, slider). O popup tem a largura do cabeçalho e no
     // máximo visibleItems linhas, como o HeightRegular do ImGui (8); o que não
     // couber é cortado (não há scroll).
-    bool beginCombo(StringView label, StringView preview, const Rect& bounds, int visibleItems = 8);
+    bool beginCombo(StringView label, StringView preview, const Rect& bounds, int visibleItems = 8,
+            unsigned flags = ComboFlags::None);
     void endCombo();
     // O SetItemDefaultFocus do ImGui: o último item submetido é o que deve ficar à
     // vista quando a lista de um combo abre. É o que um combo faz com o item
     // escolhido (o demo: `if (is_selected) ImGui::SetItemDefaultFocus();`), senão
     // abria sempre no topo e a escolha podia estar fora de vista. Só se aplica
     // quando a lista está aberta e tem o que rolar; rolar à mão desiste dele.
+    // Outside a combo: the item takes the keyboard on the frame its window appears.
     void setItemDefaultFocus();
     // A horizontal menu strip. Call beginMenu()/endMenu() between these calls.
     bool beginMenuBar(const Rect& bounds);
     void endMenuBar();
-    // Opens a popup menu from the current menu bar.
-    bool beginMenu(StringView label);
+    /// @brief Opens a popup menu from the current menu bar. A disabled one never opens.
+    bool beginMenu(StringView label, bool enabled = true);
     void endMenu();
     bool menuItem(StringView label, bool enabled = true);
     // Um item com o atalho desenhado à direita, como o MenuItem(label, shortcut)
@@ -894,7 +1310,18 @@ public:
     void menuSeparator();
     // Opens a popup at the pointer on a right click over bounds. Use menuItem()
     // and menuSeparator(), then close it with endContextMenu().
-    bool beginContextMenu(StringView id, const Rect& bounds);
+    bool beginContextMenu(StringView id, const Rect& bounds, unsigned flags = 0u);
+    /// @brief The context menu of the last item, after its widget. Without an id it
+    ///        takes the item's own; a label has none, so give it one.
+    bool beginItemContextMenu(StringView id = StringView(), unsigned flags = 0u);
+    /// @brief The context menu of the current window, at the end of its content. It
+    ///        gives way to the menus of the items; overItems false also leaves out
+    ///        the widgets that have none, so it is the menu of the empty space.
+    bool beginWindowContextMenu(StringView id = "window", bool overItems = true,
+            unsigned flags = 0u);
+    /// @brief Context menu for a press outside every window. Call it between windows
+    ///        (false inside one); close it with endContextMenu(). flags are PopupFlags.
+    bool beginVoidContextMenu(StringView id = "void", unsigned flags = 0u);
     void endContextMenu();
     // ── Popups ───────────────────────────────────────────────────────────────
     // Um popup de conteúdo livre, preso a um id (o OpenPopup/BeginPopup do ImGui):
@@ -943,7 +1370,10 @@ public:
             NoOpenOverExistingPopup = 1u << 1,
             /// Só no isPopupOpen: pergunta "há algum popup aberto?" em vez de "é
             /// este que está aberto?".
-            AnyPopupId = 1u << 2
+            AnyPopupId = 1u << 2,
+            /// Context menus only: open with this button instead of the right one.
+            MouseButtonLeft = 1u << 3,
+            MouseButtonMiddle = 1u << 4
         };
     };
     void openPopup(StringView id, unsigned flags);
@@ -988,7 +1418,14 @@ public:
             NoInput = 1u << 2,
             /// O número escrito à mão pode sair do intervalo (por omissão é
             /// limitado a ele).
-            AllowOutOfRange = 1u << 3
+            AllowOutOfRange = 1u << 3,
+            /// A dragged value is rounded to what the format shows (ImGui does it
+            /// by default; here it is asked for). Typed values are kept as typed.
+            RoundToFormat = 1u << 4,
+            /// Modifiers change the speed, as ImGui does without NoSpeedTweaks. A
+            /// dragged box: Alt 1/100, Shift 10x (held, or Shift at the press); arrow
+            /// keys on a box or a slider: Control 1/10, Shift 10x.
+            SpeedTweaks = 1u << 5
         };
     };
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
@@ -1016,9 +1453,12 @@ public:
     // Slider vertical, o VSliderFloat/VSliderInt do ImGui: o valor cresce para
     // cima numa faixa estreita, ao contrário do fader, que é um controle de
     // mistura.
+    // There is no value field, so NoInput and AllowOutOfRange change nothing. The
+    // format writes the value at the top of the strip.
     bool vSliderFloat(StringView label, float& value, float minimum, float maximum,
-            const Rect& bounds);
-    bool vSliderInt(StringView label, int& value, int minimum, int maximum, const Rect& bounds);
+            const Rect& bounds, unsigned flags = SliderFlags::None, const char* format = nullptr);
+    bool vSliderInt(StringView label, int& value, int minimum, int maximum, const Rect& bounds,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     // Draggable divider. value is the local x/y coordinate inside bounds.
     bool splitter(StringView id, float& value, float minimum, float maximum, SplitterAxis axis,
             const Rect& bounds, float thickness = 5.0f);
@@ -1029,6 +1469,9 @@ public:
             SplitterSide side = SplitterSide::First);
     // The cursor requested by the widgets submitted for the current frame.
     PointerCursor pointerCursor() const { return pointerCursor_; }
+    /// @brief The cursor for this frame, for a widget of the application: call it in
+    ///        every frame the pointer is over it. The last call of the frame wins.
+    void setPointerCursor(PointerCursor cursor) { pointerCursor_ = cursor; }
     // Transparent editor overlay for a 2D transform inside bounds.
     bool gizmo2D(StringView id, Transform2D& transform, Gizmo2DMode mode, const Rect& bounds,
             const Gizmo2DOptions& options = Gizmo2DOptions());
@@ -1067,7 +1510,23 @@ public:
             /// O que está escrito vê-se como pontos.
             Password = 1u << 7,
             /// Só se lê: o clique e o foco continuam a valer, o texto não se mexe.
-            ReadOnly = 1u << 8
+            ReadOnly = 1u << 8,
+            /// Everything is selected when the field takes the focus.
+            AutoSelectAll = 1u << 9,
+            /// Tab stays with the field instead of moving the focus: the caller
+            /// asks isKeyPressed(KeyCode::Tab) and completes the text.
+            CaptureTab = 1u << 10,
+            /// The same for Up and Down, which navigation would take (a history).
+            CaptureUpDown = 1u << 11,
+            /// No undo history: Ctrl+Z and Ctrl+Y do nothing in the field.
+            NoUndoRedo = 1u << 12,
+            /// Numeric inputs: a field left empty writes zero.
+            ParseEmptyRefVal = 1u << 13,
+            /// Numeric inputs: zero shows as an empty field.
+            DisplayEmptyRefVal = 1u << 14,
+            /// Several lines: Ctrl+Enter breaks the line and Enter alone does not, so with
+            /// EnterReturnsTrue it is Enter that confirms.
+            CtrlEnterForNewLine = 1u << 15
         };
     };
     // O tipo do valor de um *Scalar (o ImGuiDataType do ImGui): é o que permite ter
@@ -1098,19 +1557,51 @@ public:
     bool dragScalar(StringView label, ScalarType type, void* data, float speed,
             const void* minimum = nullptr, const void* maximum = nullptr,
             const char* format = nullptr, float width = 0.0f, unsigned flags = SliderFlags::None);
-    // O campo de texto de um tipo qualquer. O passo (+/- ao lado do campo) ainda
-    // não existe: ver o GAPS.
+    // O campo de texto de um tipo qualquer. With a step, "-" and "+" buttons sit
+    // beside the field: held they repeat, with Control they use fastStep.
     bool inputScalar(StringView label, ScalarType type, void* data, const char* format = nullptr,
-            float width = 0.0f, unsigned flags = InputTextFlags::None);
+            float width = 0.0f, unsigned flags = InputTextFlags::None, const void* step = nullptr,
+            const void* fastStep = nullptr);
+    // The same widgets over an array of `count` values, sharing one row.
+    bool sliderScalarN(StringView label, ScalarType type, void* data, int count,
+            const void* minimum, const void* maximum, const char* format = nullptr,
+            float width = 0.0f, unsigned flags = SliderFlags::None);
+    bool dragScalarN(StringView label, ScalarType type, void* data, int count, float speed,
+            const void* minimum = nullptr, const void* maximum = nullptr,
+            const char* format = nullptr, float width = 0.0f, unsigned flags = SliderFlags::None);
+    bool inputScalarN(StringView label, ScalarType type, void* data, int count,
+            const char* format = nullptr, float width = 0.0f,
+            unsigned flags = InputTextFlags::None);
+    // Buttons submitted in between click on the press and again while held.
+    void pushButtonRepeat(bool repeat);
+    void popButtonRepeat();
     bool inputText(StringView label, String& value, const Rect& bounds,
             unsigned flags = InputTextFlags::None);
     // Igual ao inputText, mas desenha `hint` enquanto o campo está vazio.
     bool inputTextWithHint(StringView label, StringView hint, String& value, const Rect& bounds,
             unsigned flags = InputTextFlags::None);
+    // The caret and the selection of the text field that has the focus, as byte
+    // offsets. Set them after replacing the text of a focused field (completion,
+    // history); without a focused field the getters give 0 and the setter does nothing.
+    size_t inputTextCursor() const;
+    size_t inputTextSelectionStart() const;
+    size_t inputTextSelectionEnd() const;
+    void setInputTextSelection(size_t anchor, size_t cursor);
+    /// Keeps (true) or drops one code point typed or pasted into a text field.
+    using InputTextCharFilter = bool (*)(uint32_t codepoint, void* user);
+    /// @brief Filter of the next inputText or inputTextMultiline submitted, after
+    ///        its flags. In several lines the breaks and tabs are not filtered.
+    void setNextInputTextFilter(InputTextCharFilter filter, void* user = nullptr);
     // followTail keeps the view pinned to the last line as value grows (a
     // console/log), unless the user scrolled up to read back.
+    // Of the InputTextFlags it takes ReadOnly (selecting and copying still work),
+    // the Chars* filters (line breaks always pass), AllowTabInput, AutoSelectAll,
+    // CaptureTab, CaptureUpDown (the arrows no longer move the caret), Password (the
+    // line breaks still show) and NoUndoRedo. With EnterReturnsTrue it is true only on
+    // Ctrl+Enter, which then breaks no line; CtrlEnterForNewLine swaps the two keys.
+    // followTail comes first, so pass it before the flags.
     bool inputTextMultiline(StringView label, String& value, const Rect& bounds,
-            bool followTail = false);
+            bool followTail = false, unsigned flags = InputTextFlags::None);
     // Syntax-highlighted source editor: line buffer, (line, column) cursor
     // with selection, full undo/redo, and keyword/identifier autocomplete.
     // state is application-owned and persists across frames (see
@@ -1131,13 +1622,21 @@ public:
     // escreve no campo: "%.10f grams" mostra e lê o número com a legenda, "%04X"
     // mostra e lê em hexadecimal. Sem ele, o inteiro sai como sempre saiu e o
     // real com a precisão pedida.
-    bool inputInt(StringView label, int& value, const Rect& bounds, const char* format = nullptr);
+    bool inputInt(StringView label, int& value, const Rect& bounds, const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputFloat(StringView label, float& value, const Rect& bounds, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputDouble(StringView label, double& value, const Rect& bounds, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     // Inline RGBA editor with a preview swatch and four draggable channels.
-    bool colorEdit(StringView label, Color& value, const Rect& bounds);
+    // Of the ColorEditFlags the picker takes NoLabel, PickerHueBar, PickerHueWheel,
+    // OptionsMenu, NoAlphaBar and, given in the call, DisplayRgb/Hsv/Hex: one row of
+    // fields for each, below the picker. With a reference it draws the current colour
+    // beside the original one, and a click on the original restores it.
+    bool colorEdit(StringView label, Color& value, const Rect& bounds, unsigned flags = 0u,
+            const Color* reference = nullptr);
     // A colour swatch with the label next to it, for a widget that opens the
     // picker (colorEdit) somewhere else. Returns true when the swatch is clicked.
     bool colorButton(StringView label, const Color& value, const Rect& bounds);
@@ -1159,10 +1658,16 @@ public:
     // Draw an already-owned backend texture. TextureId remains backend-neutral.
     void image(TextureId texture, const Rect& bounds, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    /// @brief The same over a background of the caller's colour (the ImageWithBg of ImGui).
+    void image(TextureId texture, const Rect& bounds, const Vec2& uvMin, const Vec2& uvMax,
+            const Color& tint, const Color& background);
     // The label is an identifier only; the texture is the button's visual.
     bool imageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
+    /// @brief The same over a background of the caller's colour.
+    bool imageButton(StringView label, TextureId texture, const Rect& bounds, const Vec2& uvMin,
+            const Vec2& uvMax, const Color& tint, const Color& background);
     // Compact icon-only button. label is an identifier, not rendered text.
     bool smallImageButton(StringView label, TextureId texture, const Rect& bounds,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
@@ -1223,7 +1728,9 @@ public:
             AllowWhenBlockedByPopup = 1u << 3,
             /// Basta o rect: ignora o clip (um item a sair de um child conta como
             /// "debaixo do ponteiro" mesmo na parte que o child corta).
-            RectOnly = 1u << 4
+            RectOnly = 1u << 4,
+            /// A disabled item answers too; Delay and Stationary count for it.
+            AllowWhenDisabled = 1u << 5
         };
     };
     bool isItemHovered() const
@@ -1240,6 +1747,9 @@ public:
         const bool wantsActive = (flags & ItemHoverFlags::AllowWhenBlockedByActiveItem) != 0u;
         const bool wantsPopup = (flags & ItemHoverFlags::AllowWhenBlockedByPopup) != 0u;
         const bool wantsRectOnly = (flags & ItemHoverFlags::RectOnly) != 0u;
+        if (item_.hoveredDisabled && (flags & ItemHoverFlags::AllowWhenDisabled) != 0u)
+            return (!wantsDelay || disabledHover_.seconds >= hoverDelay_) &&
+                   (!wantsStationary || disabledHover_.still >= hoverDelay_);
         if (wantsDelay && !item_.hoveredDelayed) return false;
         if (wantsStationary && !item_.hoveredStationary) return false;
         if (!item_.hovered)
@@ -1272,6 +1782,18 @@ public:
     ///        the one frame the second press is in. A custom widget that renames on
     ///        a double click asks this, and an item uses isItemDoubleClicked below.
     bool isPointerDoubleClicked(PointerButton button = PointerButton::Left) const;
+    /// @brief The button went down this frame, wherever the pointer is.
+    bool isPointerClicked(PointerButton button = PointerButton::Left) const;
+    /// @brief The button came up this frame, wherever the pointer is.
+    bool isPointerReleased(PointerButton button = PointerButton::Left) const;
+    /// @brief The button is down and the pointer has been at least threshold pixels
+    ///        from where it was pressed. A negative or NaN threshold is 6 pixels.
+    bool isPointerDragging(PointerButton button = PointerButton::Left,
+            float threshold = -1.0f) const;
+    /// @brief From the press to the pointer, while dragging and on the release
+    ///        frame; zero before the threshold is passed.
+    Vec2 pointerDragDelta(PointerButton button = PointerButton::Left,
+            float threshold = -1.0f) const;
     /// @brief The last item was double clicked (the same second press, seen from
     ///        the item): the PressedOnDoubleClick of a selectable that a file list
     ///        renames with.
@@ -1302,6 +1824,12 @@ public:
     // Segundos que o ponteiro tem de estar parado sobre o item para o flag Delay
     // (o style.HoverDelay do ImGui; o tooltip tem o seu, este é para consultas).
     void setHoverDelay(float seconds);
+    /// @brief Hover delay of the next item alone, for its tooltip and for
+    ///        ItemHoverFlags::Delay, over the global ones.
+    void setNextItemHoverDelay(float seconds);
+    /// @brief Items submitted after the next one may be drawn over it and take the
+    ///        pointer from it (one frame after the pointer arrives).
+    void setNextItemAllowOverlap();
     float hoverDelay() const
     {
         return hoverDelay_;
@@ -1345,6 +1873,13 @@ public:
     bool isItemToggledOpen() const
     {
         return item_.toggledOpen;
+    }
+    /// @brief Whether any of `rect` (display coordinates) can be seen here: inside the clip of the
+    ///        window or child being filled. For skipping work, not for occlusion by other windows.
+    bool isRectVisible(const Rect& rect) const
+    {
+        const Rect visible = intersect(rect, contentClip());
+        return visible.width > 0.0f && visible.height > 0.0f;
     }
     // O item ainda cai dentro do que se vê: um item rolado para fora de um child
     // não é visível.
@@ -1396,11 +1931,78 @@ public:
     // coordinates: where a game HUD or an overlay that belongs to no window goes.
     // The text calls take the theme font; a logicalSize of 0 means the theme size.
     DrawList& foregroundDrawList();
+    // The list the current window (or popup) is being drawn in, and the clip its
+    // widgets use, both in display coordinates (itemRect() gives those). Without a
+    // window it is the foreground list and the whole display.
+    DrawList& windowDrawList();
+    Rect windowDrawClip() const;
+    // What the last finished frame handed to the backend.
+    struct FrameStats
+    {
+        uint32_t vertices = 0u;
+        uint32_t indices = 0u;
+        uint32_t commands = 0u;
+        uint32_t windows = 0u;
+        /// Smoothed over the last frames.
+        float framesPerSecond = 0.0f;
+    };
+    const FrameStats& frameStats() const
+    {
+        return frameStats_;
+    }
+    // A window with the frame's cost, the state of the input and the windows.
+    void metricsWindow(bool* open = nullptr);
+    /// @brief A window with the debug log (see setDebugLog): recording on and off,
+    ///        only the clashing ids, clear and copy. The list follows its end while
+    ///        it is scrolled there. Opening it records nothing by itself.
+    void debugLogWindow(bool* open = nullptr);
+    /// @brief A window with the ids behind the hovered item: the window, every pushId()
+    ///        and the item, with the names at hand. It keeps the last item while the
+    ///        pointer is over the window itself. Closed, it costs nothing.
+    void idStackWindow(bool* open = nullptr);
+    /// @brief The path idStackWindow() shows, "window/node/item"; a level whose name was
+    ///        not at hand is its id in hexadecimal. Empty before an item was hovered.
+    String idStackPath() const;
+    /// @brief Outlines the item under the pointer until one is clicked: the click does not
+    ///        reach it, idStackPath() is its path and idStackWindow() stays on it. Escape
+    ///        gives up.
+    void startItemPicker();
+    /// @brief startItemPicker() is waiting for the click.
+    bool isPickingItem() const;
+    /// @brief True in the frame of the click: the place to log the path or stop a debugger.
+    bool itemPicked() const;
+    /// @brief How to use the interface, as bullet items in the current window.
+    void userGuide();
     void drawText(DrawList& drawList, StringView text, const Vec2& position, float logicalSize,
             const Color& color, const Rect& clip);
     TextMetrics textMetrics(StringView text, float logicalSize) const;
     bool isKeyPressed(KeyCode key) const;
+    /// @brief Shift was held when the button last went down.
+    bool pressedWithShift(PointerButton button = PointerButton::Left) const;
+    /// @brief Puts the text in the clipboard of the backend. False when it has none.
+    bool setClipboardText(StringView text);
+    // These two need the application to push Event::keyUp() as well.
+    bool isKeyDown(KeyCode key) const;
+    /// @brief How many times a held key counts in this frame, at a rate of its own and not
+    ///        the system's: 1 when it goes down, then once every interval seconds after
+    ///        delay. More than 1 in a long frame. An interval of 0 or less counts once
+    ///        more, at the delay.
+    int keyPressedAmount(KeyCode key, float delay, float interval) const;
+    bool isKeyReleased(KeyCode key) const;
     bool shortcut(KeyCode key, bool control = true, bool shift = false) const;
+    /// @brief The same, with all four modifiers matched exactly (the form above
+    ///        does not look at Alt and Super).
+    bool shortcut(KeyCode key, bool control, bool shift, bool alt, bool super = false) const;
+    /// @brief A shortcut with a route, all four modifiers matched exactly. Call it
+    ///        every frame: who else wants the chord is learnt from the calls, so a
+    ///        stronger caller submitted later is known from the second frame on.
+    ///        The forms above take no part in the routing.
+    bool shortcut(KeyCode key, ShortcutRoute route, bool control = true, bool shift = false,
+            bool alt = false, bool super = false);
+    /// @brief While the last item is hovered or active it owns @p key: shortcut(),
+    ///        keyboard navigation and other widgets do not see it. isKeyPressed()
+    ///        still does.
+    void setItemKeyOwner(KeyCode key);
     // True for every frame the given button is held down, from the press
     // through the frame it's released (inclusive) - not just the one frame
     // it went down. For a caller that needs to tell "the user is actively
@@ -1434,13 +2036,26 @@ public:
     // vem dos dados (amostras NaN sao ignoradas). A serie e reduzida a uma
     // coluna por pixel quando tem mais amostras do que isso. Devolve o indice
     // logico da amostra sob o ponteiro (0 = a primeira desenhada), ou -1.
+    /// @brief A scale bound taken from the data (FLT_MAX, as in ImGui).
+    static constexpr float PlotAutoScale = 3.402823466e+38f;
     int plotLines(StringView label, const float* values, int count, const Rect& bounds,
             int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
-            float scaleMax = 0.0f);
+            float scaleMax = 0.0f, int stride = static_cast<int>(sizeof(float)));
     // As barras nascem na linha do zero (no fundo quando a escala nao e negativa).
+    // Either scale bound may be PlotAutoScale: only that side comes from the data.
+    // stride is the distance in bytes between samples (0 repeats the first one).
     int plotHistogram(StringView label, const float* values, int count, const Rect& bounds,
             int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
+            float scaleMax = 0.0f, int stride = static_cast<int>(sizeof(float)));
+    /// @brief The sample at `index` (0 .. count - 1) of a plot that reads through a function.
+    typedef float (*PlotGetter)(void* user, int index);
+    /// @brief The same plots over a getter, without an array of floats.
+    int plotLines(StringView label, PlotGetter getter, void* user, int count, const Rect& bounds,
+            int offset = 0, StringView overlay = StringView(), float scaleMin = 0.0f,
             float scaleMax = 0.0f);
+    int plotHistogram(StringView label, PlotGetter getter, void* user, int count,
+            const Rect& bounds, int offset = 0, StringView overlay = StringView(),
+            float scaleMin = 0.0f, float scaleMax = 0.0f);
     // Draws an application-modal OK or OK/Cancel message box above all windows.
     MessageBoxResult messageBox(StringView title, StringView message, bool& open,
             bool showCancel = false);
@@ -1465,11 +2080,34 @@ public:
     // Starts or refreshes a short notification. The id differentiates concurrent toasts.
     void showToast(StringView id, StringView text,
             ToastPosition position = ToastPosition::BottomRight, float duration = 3.0f);
+    /// @brief Options of beginDragSource and acceptDragDropTarget.
+    struct DragDropFlags
+    {
+        static const unsigned None = 0u;
+        /// Source: no preview beside the pointer.
+        static const unsigned NoPreview = 1u << 0u;
+        /// Source: the drag ends when the source is not submitted for a frame.
+        static const unsigned ExpireWithSource = 1u << 1u;
+        /// Target: true on every frame the drag is over it, payload.delivered on the release.
+        static const unsigned AcceptBeforeDelivery = 1u << 2u;
+        /// Target: no outline while the drag is over it.
+        static const unsigned NoHighlight = 1u << 3u;
+    };
     // Call after drawing a local item. The item becomes draggable after a short mouse move.
+    // Escape cancels a drag; nothing is delivered.
     bool beginDragSource(WidgetId source, WidgetId type, uint64_t data, StringView preview,
-            const Rect& bounds);
+            const Rect& bounds, unsigned flags = DragDropFlags::None);
     // Call over a local drop zone. On release, returns the compatible payload.
-    bool acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds, DragDropPayload& payload);
+    bool acceptDragDropTarget(WidgetId acceptedType, const Rect& bounds, DragDropPayload& payload,
+            unsigned flags = DragDropFlags::None);
+    /// @brief A preview filled with widgets, in place of the text one. Call it when beginDragSource
+    ///        returned true and close it with endDragPreview(); nothing inside takes input.
+    bool beginDragPreview();
+    void endDragPreview();
+    /// @brief What is being dragged, null when nothing is. Lets a target decide before it accepts.
+    const DragDropPayload* dragDropPayload() const;
+    /// @brief End the drag without a delivery.
+    void cancelDragDrop();
     void label(StringView text, const Vec2& position);
     // Call immediately after the widget that owns this help text.
     void tooltip(StringView text);
@@ -1491,18 +2129,44 @@ public:
     // reading, not for clicking.
     bool beginTooltip();
     void endTooltip();
+    /// @brief The same box with no item and no delay: beside the pointer, or with its corner
+    ///        at `position` on the display, kept inside it. Submit it on every frame it is to
+    ///        show and close it with endTooltip() when true.
+    bool beginTooltipAtPointer();
+    bool beginTooltipAt(const Vec2& position);
     // Tooltips appear after this much stationary hover time. The default is 0.45 seconds.
     void setTooltipDelay(float seconds);
     float tooltipDelay() const;
 
     bool button(StringView label);
     bool smallButton(StringView label);
+    /// @brief textLink() at the layout cursor, as wide as its text.
+    bool textLink(StringView label);
+    bool textLinkOpenUrl(StringView label, StringView url = StringView());
+    /// @brief Who opens the links of textLinkOpenUrl(); an empty function removes it.
+    void setOpenUrlHandler(ct::Function<void(StringView)> handler);
     bool arrowButton(StringView label, ArrowDirection direction, float size = 0.0f);
     bool checkbox(StringView label, bool& value);
     bool checkboxFlags(StringView label, unsigned& flags, unsigned flagValue);
     bool toggleSwitch(StringView label, bool& value);
     bool radioButton(StringView label, bool selected);
+    // The text is aligned by Theme::selectableTextAlign, for one item or many with
+    // pushStyleVar(&Theme::selectableTextAlign, 0.5f).
     bool selectable(StringView label, bool selected, float width = 0.0f);
+    struct SelectableFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// Inside a table: the row is the item, not the cell. Submit it in the
+            /// first column, before the other cells.
+            SpanColumns = 1u << 0,
+            /// Items submitted on top of it afterwards get the pointer first (the
+            /// buttons in the row).
+            AllowOverlap = 1u << 1
+        };
+    };
+    bool selectable(StringView label, bool selected, unsigned flags, float width);
     bool collapsingHeader(StringView label, bool& expanded, float width = 0.0f);
     bool collapsingHeader(StringView label, bool& expanded, const TreeStyle& style,
             float width = 0.0f);
@@ -1516,11 +2180,71 @@ public:
             float width = 0.0f);
     bool listBox(StringView label, int& currentItem, Span<const StringView> items,
             float width = 0.0f, int visibleItems = 4);
+    bool listBox(StringView label, Span<bool> selected, Span<const StringView> items,
+            float width = 0.0f, int visibleItems = 4);
     bool comboBox(StringView label, int& currentItem, Span<const StringView> items,
-            float width = 0.0f);
+            float width = 0.0f, unsigned flags = ComboFlags::None);
+    /// @brief A combo of the ready-made themes (ThemePreset). Choosing one replaces the
+    ///        colours and keeps the font and every size. Empty preview for a theme that
+    ///        matches none. True when the theme changed.
+    bool styleSelector(StringView label, float width = 0.0f);
+    /// @brief A combo of the faces of the text provider (the first 32), by number and
+    ///        baked size. Choosing one makes it the base font, under any pushFont().
+    ///        Draws nothing and returns false when the provider lists no faces.
+    bool fontSelector(StringView label, float width = 0.0f);
+    // ── Text log ─────────────────────────────────────────────────────────────
+    struct LogOptions
+    {
+        /// Closed nodes and headers answer as open while the log is less than this many
+        /// indent() deep; what they keep does not change. 0 opens none.
+        int autoOpenDepth = 0;
+        /// "[x]" and "(x)" before what is ticked, "[ OK ]" for a button, "### Header ###",
+        /// "> Node" and "---" for a separator.
+        bool decorations = false;
+    };
+    /// @brief Appends to `out` the text of everything submitted until logFinish(), in
+    ///        submission order: a new line when it goes down, a space otherwise, four
+    ///        spaces for each indent() made since here. Items scrolled out of view are
+    ///        included. Not captured: widget states and shapes (ticks, slider fills,
+    ///        arrows, separators), what a closed node, a collapsed window or a virtual
+    ///        list does not submit, custom DrawList text, text a widget shortens to fit
+    ///        (it is logged shortened) and anything drawn by endFrame(). `out` must live
+    ///        until logFinish(). Ignored while a log is already open; endFrame() closes it.
+    void logToString(ct::String& out)
+    {
+        logToString(out, LogOptions());
+    }
+    void logToString(ct::String& out, const LogOptions& options);
+    /// @brief The same, and logFinish() puts the text in the clipboard.
+    void logToClipboard()
+    {
+        logToClipboard(LogOptions());
+    }
+    void logToClipboard(const LogOptions& options);
+    /// @brief The same, and logFinish() writes the text to the standard output.
+    void logToConsole()
+    {
+        logToConsole(LogOptions());
+    }
+    void logToConsole(const LogOptions& options);
+    /// @brief The same, and logFinish() adds the text to the end of a file.
+    void logToFile(StringView path)
+    {
+        logToFile(path, LogOptions());
+    }
+    void logToFile(StringView path, const LogOptions& options);
+    /// @brief Adds text to the open log as it is.
+    void logText(StringView text);
+    /// @brief Closes the log. False when none was open or the file could not be written.
+    bool logFinish();
+    bool isLogging() const
+    {
+        return logOut_ != nullptr;
+    }
     // O beginCombo do layout: o cabeçalho é o item, o popup é do popup. O cursor
     // de fora só avança quando o endCombo repõe o layout.
-    bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8);
+    bool beginCombo(StringView label, StringView preview, float width = 0.0f, int visibleItems = 8,
+            unsigned flags = ComboFlags::None);
     bool sliderFloat(StringView label, float& value, float minimum, float maximum,
             float width = 0.0f, unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt(StringView label, int& value, int minimum, int maximum, float width = 0.0f,
@@ -1544,22 +2268,31 @@ public:
     // mantém tudo o que o de um componente já faz (arrasto, edição por teclado,
     // clamps, foco).
     bool sliderFloat2(StringView label, float& x, float& y, float minimum, float maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderFloat3(StringView label, float& x, float& y, float& z, float minimum, float maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderFloat4(StringView label, float& x, float& y, float& z, float& w, float minimum,
-            float maximum, float width = 0.0f);
-    bool sliderInt2(StringView label, int& x, int& y, int minimum, int maximum, float width = 0.0f);
+            float maximum, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
+    bool sliderInt2(StringView label, int& x, int& y, int minimum, int maximum, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt3(StringView label, int& x, int& y, int& z, int minimum, int maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool sliderInt4(StringView label, int& x, int& y, int& z, int& w, int minimum, int maximum,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt2(StringView label, int& x, int& y, int minimum, int maximum, int speed = 1,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt3(StringView label, int& x, int& y, int& z, int minimum, int maximum, int speed = 1,
-            float width = 0.0f);
+            float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragInt4(StringView label, int& x, int& y, int& z, int& w, int minimum, int maximum,
-            int speed = 1, float width = 0.0f);
+            int speed = 1, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool inputInt2(StringView label, int& x, int& y, float width = 0.0f,
             const char* format = nullptr);
     bool inputInt3(StringView label, int& x, int& y, int& z, float width = 0.0f,
@@ -1569,7 +2302,8 @@ public:
     // Dupla precisão, para um campo que não se pode dar ao luxo de arredondar a
     // um float (o do ImGui é um campo de texto que faz o parse a double).
     bool inputDouble(StringView label, double& value, float width = 0.0f, int precision = 6,
-            const char* format = nullptr);
+            const char* format = nullptr,
+            unsigned flags = 0u);
     // O DragFloatRange2 do ImGui: o mínimo e o máximo numa só widget, duas caixas
     // lado a lado (como os drags de N componentes) com o rótulo no fim. Cada caixa
     // fica limitada pela outra - o que se arrasta não passa para o lado do outro -
@@ -1583,34 +2317,148 @@ public:
             int maximumRange, int speed = 1, float width = 0.0f, const char* format = nullptr,
             const char* formatMaximum = nullptr, unsigned flags = SliderFlags::None);
     bool dragFloat2(StringView label, float& x, float& y, float minimum, float maximum,
-            float speed = 0.01f, float width = 0.0f);
+            float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragFloat3(StringView label, float& x, float& y, float& z, float minimum, float maximum,
-            float speed = 0.01f, float width = 0.0f);
+            float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool dragFloat4(StringView label, float& x, float& y, float& z, float& w, float minimum,
-            float maximum, float speed = 0.01f, float width = 0.0f);
+            float maximum, float speed = 0.01f, float width = 0.0f,
+            unsigned flags = SliderFlags::None, const char* format = nullptr);
     bool stepperInt(StringView label, int& value, int minimum, int maximum, float width = 0.0f);
     bool inputText(StringView label, String& value, float width = 0.0f,
             unsigned flags = InputTextFlags::None);
     bool inputTextWithHint(StringView label, StringView hint, String& value, float width = 0.0f,
             unsigned flags = InputTextFlags::None);
+    /// @brief The input field of a TextFilter. True when its text changed.
+    bool inputTextFilter(StringView label, TextFilter& filter, float width = 0.0f);
     bool inputTextMultiline(StringView label, String& value, float width = 0.0f,
-            float height = 120.0f, bool followTail = false);
-    bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr);
+            float height = 120.0f, bool followTail = false, unsigned flags = InputTextFlags::None);
+    bool inputInt(StringView label, int& value, float width = 0.0f, const char* format = nullptr,
+            unsigned flags = 0u);
     bool inputFloat(StringView label, float& value, float width = 0.0f, int precision = 6,
-            const char* format = nullptr);
-    bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f);
+            const char* format = nullptr,
+            unsigned flags = 0u);
+    bool colorEdit(StringView label, Color& value, float width = 0.0f, float height = 128.0f,
+            unsigned flags = 0u, const Color* reference = nullptr);
     bool colorButton(StringView label, const Color& value, float width = 0.0f, float height = 0.0f);
+    struct ColorEditFlags
+    {
+        enum Values
+        {
+            None = 0u,
+            /// The fields show 0..1 instead of 0..255.
+            Float = 1u << 0,
+            /// Channels may go above 1 (an emissive colour, a light); implies Float.
+            Hdr = 1u << 1,
+            /// Only the swatch and the label.
+            NoInputs = 1u << 2,
+            /// The swatch opens no picker.
+            NoPicker = 1u << 3,
+            /// The label names the widget but is not drawn.
+            NoLabel = 1u << 4,
+            /// A translucent swatch shows a checkerboard behind the colour.
+            AlphaPreview = 1u << 5,
+            /// As AlphaPreview, with the left half of the swatch opaque.
+            AlphaPreviewHalf = 1u << 6,
+            /// What the fields show; RGB when none is set.
+            DisplayRgb = 1u << 7,
+            DisplayHsv = 1u << 8,
+            /// One field, #RRGGBB or #RRGGBBAA; it applies once the digits are complete.
+            DisplayHex = 1u << 9,
+            /// Fields 0..255, to override a default of Float.
+            Uint8 = 1u << 10,
+            /// The picker's hue: a bar beside the square (default) or a wheel around a triangle.
+            PickerHueBar = 1u << 11,
+            PickerHueWheel = 1u << 12,
+            /// A right click opens a menu: what the fields show and copying the colour; on
+            /// the picker, the hue bar or wheel. The choice goes to setColorEditOptions
+            /// and groups the call fixes are not offered.
+            OptionsMenu = 1u << 13,
+            /// The channels given to colorEdit3/4 are hue, saturation and value (a Color
+            /// holds them in r, g and b). The picker ignores it.
+            InputHsv = 1u << 14,
+            /// The picker shows no opacity bar.
+            NoAlphaBar = 1u << 15,
+            /// No swatch beside the fields, so no way into the picker.
+            NoSmallPreview = 1u << 16,
+            /// The picker ignores the reference colour it is given.
+            NoSidePreview = 1u << 17,
+            /// The swatch can be dragged to another one or to a palette, and takes what is
+            /// dropped on it.
+            DragDrop = 1u << 18
+        };
+    };
+    // A property row: one draggable field per channel, a swatch that opens the
+    // picker in a popup, and the label.
+    /// @brief Default display, type, picker and preview flags of colorEdit3/4 and the
+    /// picker. A flag given in a call wins over the default of its group.
+    void setColorEditOptions(unsigned flags);
+    bool colorEdit3(StringView label, float* rgb, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
+    bool colorEdit4(StringView label, float* rgba, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
+    bool colorEdit4(StringView label, Color& value, float width = 0.0f,
+            unsigned flags = ColorEditFlags::None);
+    /// @brief Rows of swatches as wide as the space there is. A click puts the colour in
+    ///        `value` and the one equal to it is outlined; each can be dragged to a palette
+    ///        or to a swatch with ColorEditFlags::DragDrop. `swatch` is the side of one, 0 for
+    ///        the height of a widget. True when `value` changed.
+    bool colorPalette(StringView id, Span<const Color> colors, Color& value, float swatch = 0.0f);
+    /// @brief The same with colours to change: a right click stores `value` in the swatch and
+    ///        a colour dropped on it replaces it. True when `value` or a colour changed.
+    bool colorPaletteEdit(StringView id, Span<Color> colors, Color& value, float swatch = 0.0f);
+    /// @brief What a dragged colour carries, for a drag source or target of the application:
+    ///        the type, and the colour as 0xRRGGBBAA in the data.
+    static WidgetId colorDragType()
+    {
+        return 0x494755495f434f4cull;
+    }
+    static uint64_t packDragColor(const Color& color);
+    static Color unpackDragColor(uint64_t data);
     void image(TextureId texture, float width, float height, const Vec2& uvMin = Vec2(0.0f, 0.0f),
             const Vec2& uvMax = Vec2(1.0f, 1.0f), const Color& tint = Color());
+    void image(TextureId texture, float width, float height, const Vec2& uvMin,
+            const Vec2& uvMax, const Color& tint, const Color& background);
     bool imageButton(StringView label, TextureId texture, float width, float height,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
+    bool imageButton(StringView label, TextureId texture, float width, float height,
+            const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color& background);
     bool smallImageButton(StringView label, TextureId texture, float size = 0.0f,
             const Vec2& uvMin = Vec2(0.0f, 0.0f), const Vec2& uvMax = Vec2(1.0f, 1.0f),
             const Color& tint = Color());
     // Clipped, vertically scrollable content region. height is required; width
     // defaults to the remaining window width.
     bool beginChild(StringView id, float height, bool border = true, float width = 0.0f);
+    struct ChildOptions
+    {
+        // 0 is the width an item would take, and the height left in the container.
+        float width = 0.0f;
+        float height = 0.0f;
+        bool border = true;
+        // Content wider than the region scrolls: wheelX, Shift + wheel and a bar.
+        bool scrollX = false;
+        // The right and the bottom edge can be dragged. The size is kept in the
+        // Context, over width and height.
+        bool resizeX = false;
+        bool resizeY = false;
+        // As tall as what the last frame put in it, between the two limits below;
+        // height is not used.
+        bool autoHeight = false;
+        // Limits for resizeX/Y, autoWidth and autoHeight; 0 is no limit.
+        Vec2 minimumSize = Vec2(0.0f, 0.0f);
+        Vec2 maximumSize = Vec2(0.0f, 0.0f);
+        // As wide as what the last frame put in it; width and resizeX are not used. Items
+        // that take the remaining width do not count, so they cannot keep it wide.
+        bool autoWidth = false;
+        // The dragged size is written by saveWindowState() and read back from the file.
+        bool saveSize = false;
+        // No bars: the wheel still scrolls.
+        bool hideScrollbar = false;
+    };
+    /// @brief beginChild() with a size that can be left out, dragged or taken from the content.
+    bool beginChild(StringView id, const ChildOptions& options);
     void endChild();
     // Editor-style docking. Register panels each frame; only the active tab in
     // each region returns true. Tabs can be dragged between regions; tabs and
@@ -1632,6 +2480,20 @@ public:
     bool beginVirtualList(StringView id, int itemCount, float itemHeight, float height,
             int& firstVisible, int& lastVisible, bool border = true, float width = 0.0f);
     Rect virtualListItemRect(int itemIndex) const;
+    // Height of one item of a list whose items differ; below 0 and NaN count as 0.
+    using ItemHeightFn = float (*)(int index, void* user);
+    /// @brief beginVirtualList() for items of different heights. Cost: one call per item and
+    ///        O(n) the first time (and after invalidateVirtualList), 12 bytes an item kept;
+    ///        then each frame only the items in view are asked again, O(visible log n),
+    ///        and appended items O(log n) each. An item that changes while out of view keeps
+    ///        its old height until it is seen, so the total does not move under a scroll.
+    ///        The first item in view stays put when one of them changes height.
+    bool beginVirtualList(StringView id, int itemCount, ItemHeightFn itemHeight, void* user,
+            float height, int& firstVisible, int& lastVisible, bool border = true,
+            float width = 0.0f);
+    /// @brief Ask every height again: after a reorder, an insert that is not at the end, or a
+    ///        change out of view that must count now. Call it where the list is submitted.
+    void invalidateVirtualList(StringView id);
     void endVirtualList();
     // Virtualized table rows. Render only [firstVisibleRow, lastVisibleRow) and
     // use virtualTableCellRect() for bounds-based widgets in each cell.
@@ -1651,6 +2513,21 @@ public:
             int& firstVisibleRow, int& lastVisibleRow, bool border = true, float width = 0.0f);
     Rect virtualTreeItemRect(int row, int depth, float indentWidth = 16.0f) const;
     void endVirtualTree();
+    /// @brief Columns side by side, filled from left to right with nextColumn(); after the last
+    ///        one it goes back to the first, below what is there. A border can be dragged and
+    ///        the widths are kept by id. 1 to 32 columns; close with endColumns() when true.
+    bool beginColumns(StringView id, int count, bool border = true, float width = 0.0f);
+    void nextColumn();
+    void endColumns();
+    /// @brief The current column, 0 outside of beginColumns().
+    int columnIndex() const;
+    /// @brief How many there are, 1 outside of beginColumns().
+    int columnCount() const;
+    /// @brief Width of a column (-1 for the current one), 0 when there is no such column.
+    float columnWidth(int column = -1) const;
+    /// @brief Takes effect on the next frame. The column beside it gives or takes the difference.
+    void setColumnWidth(int column, float width);
+
     // Lightweight immediate table. Call tableNextColumn() before each cell.
     bool beginTable(StringView id, int columns, float width = 0.0f);
     // Weighted table columns. All weights must be positive; they are copied
@@ -1677,6 +2554,10 @@ public:
             float width = 0.0f);
     bool beginTable(StringView id, Span<const float> columnWeights, Span<const bool> columnVisible,
             const TableStyle& style, float width = 0.0f);
+    /// @brief Visibility of the columns, owned by the application. The first time the table is
+    ///        seen, false is written for the DefaultHide columns. Call it after beginTable and
+    ///        before the first cell, with one entry per column; false if it cannot be applied.
+    bool tableColumnVisibility(Span<bool> visible);
     /// @brief How many columns of the table being built are visible.
     int tableVisibleColumnCount() const;
     /// @brief The application's column behind the cell being submitted, when the
@@ -1703,7 +2584,18 @@ public:
             float width = 0.0f);
     bool beginTable(StringView id, Span<float> columnWeights, const TableStyle& style,
             float width = 0.0f);
+    /// @brief How many tables can be open at once, each inside a cell of the one before; a
+    ///        deeper beginTable returns false.
+    static const int kMaxTableDepth = 4;
     bool tableNextColumn();
+    /// @brief A whole row of headers that span columns; call it before the header row and
+    ///        count it in TableStyle::freezeRows. Reordering or freezing that splits a group
+    ///        repeats its label; hidden columns are left out; columns in no group stay blank.
+    void tableGroupHeadersRow(Span<const TableColumnGroup> groups);
+    /// @brief A whole row of slanted headers, one label per model column (empty leaves it
+    ///        blank). angle is in degrees from the vertical, -50 to 50. Without a text
+    ///        provider that turns glyphs (FontAtlas does) the letters stay upright.
+    void tableAngledHeadersRow(Span<const StringView> labels, float angle = 35.0f);
     // Header cell without sorting: the label on the panel color with a border.
     // It resizes with the grip like the sortable one when the table owns
     // mutable weights. Call tableNextColumn() before each header.
@@ -1728,10 +2620,18 @@ public:
             StringView overlay = StringView());
     int plotLines(StringView label, const float* values, int count, float width = 0.0f,
             float height = 0.0f, int offset = 0, StringView overlay = StringView(),
-            float scaleMin = 0.0f, float scaleMax = 0.0f);
+            float scaleMin = 0.0f, float scaleMax = 0.0f,
+            int stride = static_cast<int>(sizeof(float)));
     int plotHistogram(StringView label, const float* values, int count, float width = 0.0f,
             float height = 0.0f, int offset = 0, StringView overlay = StringView(),
+            float scaleMin = 0.0f, float scaleMax = 0.0f,
+            int stride = static_cast<int>(sizeof(float)));
+    int plotLines(StringView label, PlotGetter getter, void* user, int count, float width = 0.0f,
+            float height = 0.0f, int offset = 0, StringView overlay = StringView(),
             float scaleMin = 0.0f, float scaleMax = 0.0f);
+    int plotHistogram(StringView label, PlotGetter getter, void* user, int count,
+            float width = 0.0f, float height = 0.0f, int offset = 0,
+            StringView overlay = StringView(), float scaleMin = 0.0f, float scaleMax = 0.0f);
     void label(StringView text);
     // Text items: each draws at the layout cursor and advances it, so the widget
     // after it lands below. textDisabled() uses the theme's disabled colour, and
@@ -1745,6 +2645,12 @@ public:
     // Wraps at wrapWidth (0 is the remaining width of the enclosing region), at
     // spaces, and inside a word when a single word is wider than the line.
     void textWrapped(StringView text, float wrapWidth = 0.0f);
+    /// @brief Where textWrapped() without a width wraps, in pixels from the left of
+    ///        the content; 0 or less is the right edge of it.
+    void pushTextWrapPos(float wrapX = 0.0f);
+    void popTextWrapPos();
+    /// @brief A value with a label after it, as one item.
+    void labelText(StringView label, StringView value);
     // A bullet and its text, the text indented next to it.
     void bulletText(StringView text, float wrapWidth = 0.0f);
     void sameLine(float spacing = -1.0f);
@@ -1775,12 +2681,30 @@ public:
     // content drawn with the draw* primitives still reports its extent to the
     // enclosing beginChild()/window (which measure from the last laid-out item).
     void dummy(float width, float height);
+    // Scroll of the innermost beginChild(), or of the window when it has
+    // WindowOptions::scroll. A new position shows on the next frame.
+    float scrollY() const;
+    float maximumScrollY() const;
+    void setScrollY(float offset);
+    /// @brief The same for ChildOptions::scrollX and WindowOptions::scrollX.
+    float scrollX() const;
+    float maximumScrollX() const;
+    void setScrollX(float offset);
+    // Brings the last item into view: 0 puts it at the top, 0.5 in the middle and
+    // 1 at the bottom. A log that follows its end:
+    //   if (gui.scrollY() >= gui.maximumScrollY()) gui.scrollToItem(1.0f);
+    void scrollToItem(float ratio = 0.5f);
     void setCursor(const Vec2& localPosition);
     Vec2 cursor() const;
     // Remaining horizontal content space at the current layout cursor.
     float availableWidth() const;
     // Remaining vertical space in the current window or panel.
     float availableHeight() const;
+    /// @brief Seconds since the first frame: the sum of FrameInfo::deltaSeconds.
+    double time() const
+    {
+        return elapsedSeconds_;
+    }
     // Size of the display this frame was started with (FrameInfo::displaySize),
     // in logical units: what a window or an overlay needs to place itself against
     // the screen instead of against whatever encloses it.
@@ -1895,6 +2819,9 @@ private:
         bool hoveredStationary;
         bool hoveredBlockedByActive;
         bool hoveredBlockedByPopup;
+        // Over a disabled item, which counts as hovered for nothing else.
+        bool hoveredDisabled = false;
+        unsigned flags = 0u;
 
         ItemStatus()
                 : id(InvalidWidgetId),
@@ -1927,6 +2854,7 @@ private:
         float brightness;
         Color lastColor;
         bool initialized;
+        float last[3] = { 0.0f, 0.0f, 0.0f }; // channels the HSV fields were read from
 
         ColorPickerState()
                 : hue(0.0f),
@@ -1942,6 +2870,18 @@ private:
     {
         float offset;
         float contentHeight;
+        float request = -1.0f; // see WindowState::scrollRequest
+        float offsetX = 0.0f;
+        float contentWidth = 0.0f;
+        float requestX = -1.0f;
+        float barHeight = 0.0f; // of the horizontal bar, 0 while it is not shown
+        bool measured = false;
+        // Dragged size, 0 while untouched, and where in the edge it was grabbed
+        Vec2 size = Vec2(0.0f, 0.0f);
+        Vec2 grab = Vec2(0.0f, 0.0f);
+        // ChildOptions::saveSize: written to the state file, and read from it once.
+        bool save = false;
+        bool loaded = false;
 
         ChildScrollState()
                 : offset(0.0f),
@@ -1994,6 +2934,18 @@ private:
         }
     };
 
+    struct PropertyRowState
+    {
+        LayoutState parentLayout;
+        Rect bounds;
+
+        PropertyRowState()
+                : parentLayout(),
+                  bounds()
+        {
+        }
+    };
+
     struct ChildState
     {
         LayoutState parentLayout;
@@ -2005,6 +2957,22 @@ private:
         // How many dock panels were open when the child began: the child is inside
         // the innermost one only when no panel was opened after it.
         uint32_t dockDepth;
+        // How far the content is moved to the left (ChildOptions::scrollX).
+        float scrollX = 0.0f;
+        bool scrollsX = false;
+        bool autoWidth = false;
+        bool hideScrollbar = false;
+        // Begun in a table cell (or inside such a child): clip is what cuts it.
+        bool inTable = false;
+        Rect clip;
+        // What was open around it, put back by endChild.
+        bool hadTable = false;
+        bool hadPropertyRow = false;
+        bool inCell = false;
+        bool fillsCell = false;
+        int tableDepth = 0;
+        int tableBase = 0;
+        PropertyRowState propertyRow;
 
         ChildState()
                 : parentLayout(),
@@ -2046,6 +3014,15 @@ private:
         // Arrasto em curso: a tab agarrada e onde o ponteiro estava.
         WidgetId dragTab;
         float dragStartX;
+        // Tabs wider than the bar: how far they are scrolled, the strip they show in (last frame's), the tab last brought
+        // into it and the width of the buttons between the tabs.
+        float scrollX;
+        float stripX;
+        float stripWidth;
+        float maximumScroll;
+        float buttonsWidth;
+        WidgetId shownTab;
+        WidgetId shownFocus;
         uint64_t frame;
 
         TabBarState()
@@ -2060,6 +3037,13 @@ private:
                   lastCount(0),
                   dragTab(InvalidWidgetId),
                   dragStartX(0.0f),
+                  scrollX(0.0f),
+                  stripX(0.0f),
+                  stripWidth(0.0f),
+                  maximumScroll(0.0f),
+                  buttonsWidth(0.0f),
+                  shownTab(InvalidWidgetId),
+                  shownFocus(InvalidWidgetId),
                   frame(0u)
         {
         }
@@ -2086,6 +3070,7 @@ private:
         float leadingButtonWidth;
         float trailingTabWidth;
         float trailingButtonWidth;
+        float buttonsWidth;
 
         TabBarSubmitState()
                 : id(InvalidWidgetId),
@@ -2099,7 +3084,8 @@ private:
                   leadingTabWidth(0.0f),
                   leadingButtonWidth(0.0f),
                   trailingTabWidth(0.0f),
-                  trailingButtonWidth(0.0f)
+                  trailingButtonWidth(0.0f),
+                  buttonsWidth(0.0f)
         {
         }
     };
@@ -2145,6 +3131,8 @@ private:
         bool closeRequested;
         bool closed;
 
+        float width = 0.0f; // in the tab bar
+
         DockTabState()
                 : id(InvalidWidgetId),
                   title(),
@@ -2178,6 +3166,11 @@ private:
         WidgetId selected[4];
         bool tabListOpen[4];
         bool tabBarHidden[4];
+        // Tabs that do not fit even when narrowed: how far they are scrolled, and the tab and
+        // the range that was brought into view.
+        float tabScroll[4];
+        float tabMaximumScroll[4];
+        WidgetId tabShown[4];
         uint64_t tabBarFrame[4];
         // Frame in which the region of each slot was last drawn (every tab of a slot calls
         // beginDockPanel).
@@ -2204,6 +3197,9 @@ private:
                 selected[i] = InvalidWidgetId;
                 tabListOpen[i] = false;
                 tabBarHidden[i] = false;
+                tabScroll[i] = 0.0f;
+                tabMaximumScroll[i] = 0.0f;
+                tabShown[i] = InvalidWidgetId;
                 tabBarFrame[i] = 0u;
                 regionFrame[i] = 0u;
                 contentFrame[i] = 0u;
@@ -2264,6 +3260,21 @@ private:
         }
     };
 
+    // Heights of a list of differing items and their sums as a Fenwick tree.
+    struct VirtualHeights
+    {
+        ct::Vector<float> heights;
+        ct::Vector<double> tree;
+        bool stale = true;
+
+        double sum(int count) const;
+        void set(int index, float height);
+        void append(float height);
+        void rebuild();
+        // The item that covers offset, the count when it is past them all.
+        int find(double offset) const;
+    };
+
     struct VirtualListState
     {
         WidgetId childId;
@@ -2271,6 +3282,8 @@ private:
         int itemCount;
         float itemHeight;
         float scrollOffset;
+        int first = 0;
+        bool variable = false;
 
         VirtualListState()
                 : childId(InvalidWidgetId),
@@ -2357,13 +3370,16 @@ private:
         // onde a barra de baixo cai quando a tabela não tem altura própria).
         float offsetX;
         float rowsHeight;
+        // Frame in which a table inside this one took the horizontal wheel.
+        uint64_t innerWheelFrame;
 
         TableScrollState()
                 : offsetY(0.0f),
                   contentHeight(0.0f),
                   frozenHeight(0.0f),
                   offsetX(0.0f),
-                  rowsHeight(0.0f)
+                  rowsHeight(0.0f),
+                  innerWheelFrame(0)
         {
         }
     };
@@ -2382,6 +3398,20 @@ private:
         // Uma entrada por coluna (vazio = todas visíveis). Uma coluna escondida não
         // ocupa largura e o tableNextColumn dela devolve false.
         ct::Vector<uint8_t> columnVisible;
+        ct::Vector<unsigned> columnFlags;
+        // Indent carried between the cells of the IndentEnable columns.
+        float indent;
+        bool cellShown;
+        // What a table inside a cell takes from the one around it: the clip and the bottom of
+        // the scrolled rows, both only while the same popup or window is being filled.
+        Rect outerClip;
+        float outerBottom;
+        uint32_t container;
+        bool nested;
+        bool hasOuterBottom;
+        bool fillsCell;
+        // Set by a table inside one of the cells: the row has one, the pointer is over one.
+        bool innerHovered;
         // A coluna do cabeçalho sob o ponteiro (ver tableHoveredColumn).
         int headerHoveredColumn;
         // Rolagem da tabela (TableStyle::scrollY): contentY é onde a linha atual
@@ -2412,6 +3442,14 @@ private:
         bool scrollX;
         TableStyle style;
         int row;
+        // TableStyle::columnWidths, what the fixed visible columns take, the weight the
+        // others share and how many they are.
+        ct::Vector<float> fixedWidths;
+        float fixedSum = 0.0f;
+        float stretchWeight = 0.0f;
+        int stretchCount = 0;
+        // The fixed widths are wider than the table, which then cuts its cells.
+        bool overflows = false;
 
         TableState()
                 : parentLayout(),
@@ -2425,6 +3463,16 @@ private:
                   resizableColumnWeights(nullptr),
                   totalColumnWeight(0.0f),
                   columnVisible(),
+                  columnFlags(),
+                  indent(0.0f),
+                  cellShown(false),
+                  outerClip(),
+                  outerBottom(0.0f),
+                  container(0u),
+                  nested(false),
+                  hasOuterBottom(false),
+                  fillsCell(false),
+                  innerHovered(false),
                   headerHoveredColumn(-1),
                   contentY(0.0f),
                   frozenHeight(0.0f),
@@ -2444,6 +3492,9 @@ private:
                   row(0)
         {
         }
+
+        // Back to the defaults, keeping the memory of the vectors.
+        void reset();
     };
 
     struct TableResizeState
@@ -2456,18 +3507,6 @@ private:
                 : tableId(InvalidWidgetId),
                   column(-1),
                   lastPointerX(0.0f)
-        {
-        }
-    };
-
-    struct PropertyRowState
-    {
-        LayoutState parentLayout;
-        Rect bounds;
-
-        PropertyRowState()
-                : parentLayout(),
-                  bounds()
         {
         }
     };
@@ -2498,6 +3537,8 @@ private:
         bool armed;
         bool active;
         bool accepted;
+        unsigned flags;
+        uint64_t sourceFrame; // the last frame that submitted the source
 
         DragDropState()
                 : widget(InvalidWidgetId),
@@ -2506,7 +3547,9 @@ private:
                   pressedPosition(),
                   armed(false),
                   active(false),
-                  accepted(false)
+                  accepted(false),
+                  flags(0u),
+                  sourceFrame(0u)
         {
         }
     };
@@ -2532,6 +3575,18 @@ private:
     ct::HashMap<WidgetId, TableOrderState> tableOrders_;
     // A rolagem de cada tabela que rola (ver TableScrollState).
     ct::HashMap<WidgetId, TableScrollState> tableScrolls_;
+    // Tables whose DefaultHide columns were already written.
+    ct::HashMap<WidgetId, uint8_t> tableDefaultsApplied_;
+    unsigned tableColumnFlags(int model) const;
+    void applyColumnVisibility(Span<const bool> visible, Span<const unsigned> flags);
+    float tablePadding(float padding) const;
+    int tableBodyColumn() const;
+    uint32_t tableContainer() const;
+    void drawTableColumnLines(float top, float bottom, const Rect& clip);
+    void drawTableRowRest(float rowHeight);
+    void countDrawn(WindowState& window) const;
+    uint64_t metricsFrame_ = 0u;
+    Rect tableRowStyleClip() const;
     // Onde está a lista de cada combo de conteúdo livre, em pixels do conteúdo. É
     // por id, como as listas: um combo fechado esquece onde estava (ver beginCombo).
     ct::HashMap<WidgetId, float> comboScrolls_;
@@ -2569,6 +3624,7 @@ private:
     ct::HashMap<WidgetId, NumericEditState> numericEdits_;
     ct::HashMap<WidgetId, ColorPickerState> colorPickers_;
     ct::HashMap<WidgetId, ChildScrollState> childScrolls_;
+    ct::HashMap<WidgetId, VirtualHeights> virtualHeights_;
     // As barras de tabs por id (a escolhida, a ordem e as vistas neste frame).
     ct::HashMap<WidgetId, TabBarState> tabBars_;
     // O botão da lista de tabs (ver TabBarFlags::TabListPopupButton): o combo sem
@@ -2577,11 +3633,15 @@ private:
     // As larguras que cada coluna pediu, por tabela (ver TableStyle::sizingFixedFit):
     // o que o conteúdo de uma coluna mede vale para o frame seguinte.
     ct::HashMap<WidgetId, ct::Vector<float>> tableFitWidths_;
+    // Rows that were taller than the minimum last frame (0: not), for the alternate band.
+    ct::HashMap<WidgetId, ct::Vector<float>> tableRowHeights_;
     ct::HashMap<WidgetId, ct::Vector<float>> tableUserWidths_;
     // Mede a largura do conteúdo da célula em curso (o chamador já a submeteu) e
     // guarda-a na coluna dela do modelo.
     void measureTableCellWidth();
     // Põe a tab em x e devolve onde a próxima da mesma banda começa.
+    Rect tabStripClip(const TabBarState& state, const TabBarSubmitState& submit, unsigned band) const;
+    void scrollTabBar(TabBarState& state, const TabBarSubmitState& submit, float total);
     float tabPlacePosition(TabBarState& state, WidgetId tab, float x);
     // Há uma tab da barra de cima aberta (o seu conteúdo ainda não fechou).
     bool tabItemOpenInCurrentBar() const;
@@ -2610,6 +3670,8 @@ private:
     ct::Vector<WidgetId> idStack_;
     ct::Vector<WidgetId> focusOrder_;
     ct::Vector<WindowHandle> focusWindows_;
+    ct::Vector<int> focusTabs_; // pushTabOrder() of each
+    ct::Vector<int> tabOrderStack_;
     // Same ids as focusOrder_, for an O(1) "is this one already in the Tab
     // order?" - the scan it replaces was quadratic in the number of widgets.
     ct::HashSet<WidgetId> focusSeen_;
@@ -2685,6 +3747,38 @@ private:
     FontPush fonts_[kFontStackSize];
     int fontDepth_;
     void clearStyleStacks();
+    ct::String* logOut_ = nullptr;
+    ct::String logBuffer_;
+    float logLineY_ = 0.0f;
+    int logDepth_ = 0;
+    bool logLineOpen_ = false;
+    bool logWrote_ = false;
+    enum class LogTarget : uint8_t
+    {
+        String,
+        Clipboard,
+        Console,
+        File
+    };
+    LogTarget logTarget_ = LogTarget::String;
+    LogOptions logOptions_;
+    ct::String logPath_;
+    const char* logPrefix_ = "";
+    const char* logSuffix_ = "";
+    bool openLog(ct::String& out, LogTarget target, const LogOptions& options);
+    void logRendered(StringView text, const Vec2& position, float logicalSize);
+    // Goes around the next text drawn, when the log has decorations.
+    void decorateLog(const char* prefix, const char* suffix = "")
+    {
+        if (!logOut_ || !logOptions_.decorations) return;
+        logPrefix_ = prefix;
+        logSuffix_ = suffix;
+    }
+    void logRule();
+    bool logOpensNode() const
+    {
+        return logOut_ && logDepth_ < logOptions_.autoOpenDepth;
+    }
     bool activeWidgetEdited_;
     WidgetId hotWidget_;
     // Tempo acumulado desde o primeiro frame, para o que anima sozinho (a barra
@@ -2696,6 +3790,64 @@ private:
         double start = 0.0;
         uint32_t button = 0;
     };
+    struct DebugState;
+    DebugState* debug_ = nullptr;
+    // What is open, innermost last; only with ContextConfig::errorChecks.
+    struct Scopes;
+    Scopes* scopes_ = nullptr;
+    bool errorChecks_ = false;
+    ErrorHandler errorHandler_ = nullptr;
+    void* errorUser_ = nullptr;
+    void openScope(int kind, StringView label = StringView());
+    bool closeScope(int kind);
+    void endScope(int kind);
+    void closeScopesDownTo(size_t depth);
+    void unwindStyle(size_t scope);
+    void noteError(DebugEvent kind, const char* scope, const char* label);
+    // pushItemFlag(): what each push has to undo.
+    struct ItemFlagPush
+    {
+        unsigned bits = 0u;
+        unsigned undo = 0u;
+    };
+    ct::Vector<ItemFlagPush> itemFlagStack_;
+    unsigned itemFlagBits_ = 0u;
+    bool mouseInput_ = true;
+    bool keyboardInput_ = true;
+    bool drawCursor_ = false;
+    void dropPointer();
+    void dropKeyboard();
+    void drawPointerCursor();
+    bool debugClashesOnly_ = false;
+    void debugNote(DebugEvent kind, WidgetId id);
+    struct IdTool;
+    IdTool* idTool_ = nullptr;
+    void idToolName(StringView name);
+    void idToolCapture(WidgetId id);
+    void updateItemPicker();
+    void drawItemPicker();
+    struct HoverClock
+    {
+        WidgetId id = 0u;
+        uint64_t frame = 0u;
+        float seconds = 0.0f;
+        float still = 0.0f;
+        Vec2 position;
+    };
+    HoverClock disabledHover_;
+    bool disabledTooltips_ = false;
+    void hoverDisabled(const Rect& rect, const Rect& clip, WidgetId id);
+    bool tooltipWanted() const;
+    bool contextMenu(WidgetId id, const Rect& target, bool canOpen, bool pastMenus,
+            PointerButton button, bool forceOpen = false);
+    bool pressedPastMenu(const Rect& visible, uint32_t button) const;
+    void debugSubmit(WidgetId id, unsigned role);
+    void debugLabel(StringView text) const;
+    void debugEndFrame();
+    int debugPopups(WidgetId* out) const;
+    float dragThreshold_ = 4.0f;
+    float buttonRepeatDelay_ = 0.35f;
+    float buttonRepeatInterval_ = 0.05f;
     bool clickEffect_ = false;
     float clickEffectSeconds_ = 0.5f;
     ct::Vector<ClickRipple> clickRipples_;
@@ -2742,19 +3894,52 @@ private:
     WidgetId openCombo_;
     WidgetId openMenu_;
     WidgetId openContextMenu_;
-    WidgetId openSubMenu_;
-    // frameNumber_ of the last frame the open submenu was submitted: one that is no
-    // longer submitted (its popup or menu closed) stops counting as open.
-    uint64_t openSubMenuFrame_;
+    // One entry per level of submenus: what is open there and where.
+    struct SubMenuLevel
+    {
+        WidgetId open = InvalidWidgetId;
+        // Last frame it was submitted: a submenu that stops being submitted is closed.
+        uint64_t frame = 0u;
+        Rect bounds;
+        Rect boundsAtFrameStart;
+        // The widest item, latched for the next frame.
+        WidgetId widthId = InvalidWidgetId;
+        float width = 0.0f;
+        float measured = 0.0f;
+        // What endSubMenu puts back. In a popup there is no menu around it.
+        WidgetId restoreMenu = InvalidWidgetId;
+        Rect parentBounds;
+    };
+    static const int kSubMenuLevels = 6;
+    SubMenuLevel subMenus_[kSubMenuLevels];
+    int subMenuDepth_ = 0;
+    // The items of the menus on screen, for the arrow keys. While the keys drive the
+    // menu the highlight is the focus, not the pointer.
+    struct MenuKeyItem
+    {
+        WidgetId id;
+        int layer;
+        int level;
+        bool subMenu;
+    };
+    struct MenuBarKey
+    {
+        WidgetId id;
+        uint32_t bar;
+    };
+    ct::Vector<MenuKeyItem> menuKeys_;
+    ct::Vector<MenuBarKey> menuBarKeys_;
+    uint32_t menuBarSerial_ = 0u;
+    bool menuKeyboard_ = false;
+    WidgetId menuKeyOpen_ = InvalidWidgetId;
+    int menuKeyEnter_ = -1;
     WidgetId activeMenu_;
-    WidgetId subMenuParent_;
     // Snapshot of openMenu_/openContextMenu_ and the popup rects, taken once
     // in beginFrame before any beginMenu()/beginContextMenu() runs this
     // frame - see pointerBlockedByOpenPopup's comment for why this can't just
     // read openMenu_ live.
     bool menuWasOpenAtFrameStart_;
     Rect menuPopupBoundsAtFrameStart_;
-    Rect subMenuPopupBoundsAtFrameStart_;
     // The same snapshot for an open comboBox popup: its header and list rects
     // as drawn last frame - see pointerBlockedByOpenPopup.
     bool comboWasOpenAtFrameStart_;
@@ -2782,7 +3967,7 @@ private:
         // O item do último clique sem Shift, e de que lista ele é: o alcance do
         // Shift não pode atravessar duas listas.
         int anchor;
-        const bool* anchorOwner;
+        WidgetId anchorOwner;
         bool lastSelected;
         bool lastToggled;
 
@@ -2792,11 +3977,30 @@ private:
                   selected(),
                   nextIndex(0),
                   anchor(-1),
-                  anchorOwner(nullptr),
+                  anchorOwner(InvalidWidgetId),
                   lastSelected(false),
                   lastToggled(false)
         {
         }
+
+        // The box: from where (in content space, so scrolling moves it along),
+        // over which list, and the selection it adds to.
+        bool box = false;
+        bool boxPending = false;
+        uint64_t boxFrame = 0u;
+        bool boxAdds = false;
+        WidgetId boxOwner = InvalidWidgetId;
+        Vec2 boxStart;
+        Rect boxRect;
+        ct::Vector<uint8_t> boxBase;
+        WidgetId owner = InvalidWidgetId;
+        int count = 0;
+        bool byRequest = false;
+        bool anchorSelected = true;
+        uint64_t anchorFrame = 0u; // when the list of the anchor was last submitted
+        ct::Vector<SelectionRequest> requests;
+        // The requests that are not the box's, which come first
+        ct::Vector<SelectionRequest>::size_type plainRequests = 0u;
     };
     MultiSelectState multiSelect_;
     // ── Os popups de conteúdo livre abertos (ver openPopup/beginPopup) ────────
@@ -2883,7 +4087,7 @@ private:
         {
         }
     };
-    static const int kPopupContentStackSize = 4;
+    static const int kPopupContentStackSize = 12;
     PopupContentState popupContents_[kPopupContentStackSize];
     int popupContentDepth_;
     // A barra de menu da aplicação (ver beginMainMenuBar): a janela dela, que é a
@@ -2902,6 +4106,10 @@ private:
     bool comboContentOpen_;
     LayoutState comboLayout_;
     Rect comboHeaderRect_;
+    float comboMinWidth_ = 0.0f; // narrowest the open popup may be
+    float comboPopupX_ = 0.0f; // left edge and width of the popup as beginCombo placed it
+    float comboPopupWidth_ = 0.0f;
+    bool comboAlignLeft_ = false;
     Rect comboContentClip_;
     float comboContentWidth_;
     WidgetId comboContentId_;
@@ -2945,6 +4153,42 @@ private:
     WidgetId dockDragSpace_;
     WidgetId dockDragTab_;
     String::size_type textCursor_;
+    String::size_type textAnchor_ = 0u;
+    FrameStats frameStats_;
+    ct::Vector<bool> buttonRepeat_;
+    double repeatAt_ = 0.0;
+    WidgetId hotLastFrame_ = InvalidWidgetId;
+    bool selectableOverlap_ = false;
+    // setNextItemAllowOverlap / setNextItemHoverDelay, and the item that took them.
+    bool overlapNext_ = false;
+    WidgetId overlapId_ = InvalidWidgetId;
+    float nextHoverDelay_ = -1.0f;
+    float itemHoverDelay_ = -1.0f;
+    WidgetId hoverDelayItem_ = InvalidWidgetId;
+    ct::Vector<float> textWrapStack_;
+    InputTextCharFilter nextCharFilter_ = nullptr;
+    void* nextCharFilterUser_ = nullptr;
+    InputTextCharFilter charFilter_ = nullptr;
+    void* charFilterUser_ = nullptr;
+    // The window behind beginVoidContextMenu, while its menu is being submitted.
+    WindowHandle voidMenuWindow_;
+    bool voidMenuOpen_ = false;
+    // Farthest the pointer got from each press, squared.
+    float dragDistanceSquared_[3] = {};
+    // False while colorEdit3 draws the picker: no opacity bar.
+    bool pickerAlpha_ = true;
+    unsigned colorEditOptions_ = 0u;
+    // The hex field being typed in: its text and the colour that text was read from.
+    String colorHexText_;
+    String colorHexScratch_;
+    WidgetId colorHexId_ = InvalidWidgetId;
+    uint32_t colorHexColor_ = 0u;
+    unsigned resolveColorEditFlags(unsigned flags) const;
+    bool colorHsvFields(float* channels, int count, bool real, bool hdr, bool bytes,
+            WidgetId stateId, float cell);
+    bool colorHexField(float* channels, int count, float strength, float width);
+    float textScrollX_ = 0.0f;
+    bool textWordPress_ = false;
     uint64_t frameNumber_;
     uint64_t nextZOrder_;
     Vec2 windowDragOffset_;
@@ -2976,30 +4220,21 @@ private:
     WidgetId menuWidthId_ = InvalidWidgetId;
     float menuPopupWidth_ = 0.0f;
     float menuMeasuredWidth_ = 0.0f;
-    // Same latching, one level down: a submenu's own widest item (Recent
-    // Files' longest path, say), tracked separately from the parent menu's
-    // menuMeasuredWidth_ above (menuItemInternal already keeps the two
-    // apart via subMenuParent_).
-    WidgetId subMenuWidthId_ = InvalidWidgetId;
-    float subMenuPopupWidth_ = 0.0f;
-    float subMenuMeasuredWidth_ = 0.0f;
     Rect activeMenuBounds_;
-    Rect subMenuPopupBounds_;
-    Rect subMenuParentBounds_;
-    // O menu que estava aberto quando o submenu abriu, para o endSubMenu repor. Num
-    // menu é o do pai; num popup é nenhum (o submenu foi aberto por um popup, e não
-    // por um menu) - sem isto o menu do popup ficava "aberto" depois do submenu
-    // fechar, e os itens seguintes passavam a ser desenhados como itens de menu.
-    WidgetId subMenuRestoreMenu_;
     float menuBarCursorX_;
     bool menuBarActive_;
     bool forceWindowBounds_;
-    TableState table_;
+    // table_ is the innermost open table, tables_[tableDepth_]; the ones around it wait below.
+    TableState tables_[kMaxTableDepth];
+    TableState* table_;
+    int tableDepth_;
     TableResizeState tableResize_;
     PropertyRowState propertyRow_;
     bool tableActive_;
     bool enabled_;
     bool propertyRowActive_;
+    // Table slots held by tables that a child inside one of their cells has set aside.
+    int tableBase_ = 0;
     // O valor do início do arrasto é um double: o drag de um tipo de 64 bits (ou
     // de um double) não cabe num float, e é este o valor de que o arrasto parte.
     double dragStartValue_;
@@ -3007,6 +4242,12 @@ private:
     // O valor no início do arrasto na escala da pista (0..1): é o que faz um drag
     // logarítmico andar depressa em cima e devagar em baixo.
     double dragStartNorm_;
+    // SpeedTweaks: the factor in use and the pointer of the previous frame, to start
+    // again from there when the factor changes.
+    double dragTweak_ = 1.0;
+    double dragLastX_ = 0.0;
+    // Factor of an arrow key step under SpeedTweaks.
+    double keyStepTweak(KeyCode left, KeyCode right) const;
     float tooltipDelay_;
     // Duplo clique: o instante e o sítio da última carregada de cada botão, e o
     // botão cujo clique deste frame foi um duplo (ver isPointerDoubleClicked).
@@ -3041,13 +4282,57 @@ private:
     LayoutState tooltipLayout_;
     Vec2 tooltipOrigin_;
     Vec2 tooltipSize_;
+    Vec2 freeTooltipSize_;
+    bool tooltipFree_ = false;
     DrawList tooltipDrawList_;
+    DrawList tooltipBoxDrawList_; // the boxes, under what is in them
+    ct::Vector<ChildState>::size_type tooltipChildDepth_;
+    bool tooltipInTable_;
+    // The preview of a drag is a tooltip with its own list and size
+    bool dragPreviewOpen_;
+    bool dragPreviewCustom_;
+    Vec2 dragPreviewSize_;
     // O corpo (e a caixa) de um modal de popup: sai depois das sobreposições de
     // todas as janelas e antes das message boxes (ver beginPopupModal).
     DrawList modalPopupDrawList_;
     DrawList dialogScrimDrawList_;
+    ct::Function<void(StringView)> openUrl_;
+    float fontScale_ = 1.0f;
+    float scaledFontSize() const
+    {
+        return theme_.fontSize * fontScale_;
+    }
+    // A height of the theme, grown by what the text grew.
+    float scaledHeight(float height) const
+    {
+        return fontScale_ > 1.0f ? height + theme_.fontSize * (fontScale_ - 1.0f) : height;
+    }
+    float scaledWidgetHeight() const
+    {
+        return scaledHeight(theme_.widgetHeight);
+    }
+    float scaledTitleBarHeight() const
+    {
+        return scaledHeight(theme_.titleBarHeight);
+    }
+    float scaledMenuItemHeight() const
+    {
+        return scaledHeight(theme_.menuItemHeight);
+    }
+    float scaledMenuBarHeight() const
+    {
+        return scaledHeight(theme_.menuBarHeight);
+    }
+    int8_t nextCollapsed_ = -1; // -1: nothing asked
+    Condition nextCollapsedCondition_ = Condition::Always;
+    bool lastBegunCollapsed_ = false;
     bool wantsKeyboard_;
     bool wantsTextInput_;
+    // Capture overrides, -1 for none: asked for the next frame, and in force.
+    int8_t nextCaptureKeyboard_ = -1;
+    int8_t nextCaptureMouse_ = -1;
+    int8_t captureKeyboard_ = -1;
+    int8_t captureMouse_ = -1;
     Rect textInputRect_;
     bool backspacePressed_;
     bool enterPressed_;
@@ -3081,9 +4366,74 @@ private:
     // True while an undo callback is pushing history of its own: undo()/redo()
     // then must not also push the entry the callback just superseded.
     bool historyTouched_ = false;
-    bool keyPressed_[32];
-    bool keyControl_[32];
-    bool keyShift_[32];
+    bool keyPressed_[KeyCodeLimit];
+    // setItemKeyOwner(): in force, and what this frame's calls leave for the next.
+    WidgetId keyOwner_[KeyCodeLimit] = {};
+    WidgetId keyOwnerNext_[KeyCodeLimit] = {};
+    struct ShortcutClaim
+    {
+        uint32_t chord;
+        int score;
+        WidgetId location;
+        WindowHandle window;
+        bool needsFocus; // stale once that window loses the focus
+    };
+    ct::Vector<ShortcutClaim> claims_;
+    ct::Vector<ShortcutClaim> previousClaims_;
+    // The children under the last left press, outermost first.
+    ct::Vector<WidgetId> focusPath_;
+    bool shortcutPressed(KeyCode key, bool control, bool shift) const;
+    bool claimShortcut(uint32_t chord, ShortcutRoute route);
+    bool keyControl_[KeyCodeLimit];
+    bool keyShift_[KeyCodeLimit];
+    bool keyAlt_[KeyCodeLimit] = {};
+    bool keySuper_[KeyCodeLimit] = {};
+    bool keyDown_[KeyCodeLimit] = {};
+    uint64_t keyDownFrame_[KeyCodeLimit] = {};
+    double keyDownAt_[KeyCodeLimit] = {};
+    bool keyReleased_[KeyCodeLimit] = {};
+    // Where a press began, per button (see capturesPointer).
+    bool pressCaptured_[3] = {};
+    bool focusNextItem_ = false;
+    bool activateNextItem_ = false;
+    WidgetId activatedItem_ = InvalidWidgetId; // the one activateNextItem() found
+    int windowStep_ = 0; // Ctrl+Tab of this frame
+
+    // Keyboard navigation: where each focusable item of this frame is. Only filled
+    // while it is on.
+    struct NavItem
+    {
+        WidgetId id;
+        WindowHandle window;
+        Rect rect;
+        Rect clip;
+        DrawList* drawList;
+        WidgetId child; // the scroll area it is in, or InvalidWidgetId
+        Rect view; // what that area (or the window) shows
+        int layer; // popups are above the window they belong to
+    };
+    ct::Vector<NavItem> navItems_;
+    // The treeNode rows above the one being submitted, for the jump to the parent.
+    struct TreeRow
+    {
+        WidgetId id;
+        WindowHandle window;
+        WidgetId child;
+        float x;
+    };
+    ct::Vector<TreeRow> treeRows_;
+    void spanTreeRow(Rect& rect);
+    void treeRowKeys(WidgetId id, WidgetId arrowId, float x, bool& expanded,
+            const TreeStyle& style);
+    bool navEnabled_ = false;
+    bool navVisible_ = false; // the focus came from the keyboard: draw the ring
+    bool navKeysUsed_ = false; // the focused widget took the arrows itself
+    WidgetId navMovedTo_ = InvalidWidgetId; // where the arrows went at the end of the last frame
+    bool navMovedControl_ = false;
+    bool navMovedShift_ = false;
+    void navigate();
+    void navScrollTo(const NavItem& item);
+    void drawNavRing();
 
     static WidgetId hashText(StringView text);
     static WidgetId combineIds(WidgetId a, WidgetId b);
@@ -3103,6 +4453,10 @@ private:
     void drawText(DrawList& drawList, FontId font, StringView text, const Vec2& position,
             float logicalSize, const Color& color, const Rect& clip);
     void drawDragDropPreview();
+    static constexpr float kTooltipItemWidth = 220.0f; // of an item that fills the line
+    Vec2 tooltipPlace(float width, float height) const;
+    void openTooltipContent(const Vec2& position);
+    Vec2 closeTooltipContent();
     void drawToasts();
     void beginLayout(const WindowState& window);
     void advanceLayout(const Rect& item);
@@ -3125,8 +4479,13 @@ private:
             const TextMetrics& metrics, const Rect& hitBounds = Rect());
     bool radioButtonImpl(StringView label, bool selected, const Rect& bounds,
             const TextMetrics& metrics, const Rect& hitBounds = Rect());
+    bool colorPaletteImpl(StringView id, const Color* colors, Color* editable, size_t count,
+            Color& value, float swatch);
+    // The last item as a source of `color`; true when another one was dropped in `target`.
+    bool dragColor(const Color& color, const Rect& bounds, Color* target);
     bool colorButtonImpl(StringView label, const Color& value, const Rect& bounds,
-            const TextMetrics& metrics);
+            const TextMetrics& metrics,
+            unsigned flags = 0u);
     WindowState* getOrCreateWindow(WidgetId id, StringView title, const Rect& bounds);
     // Move a window onto a stored geometry, and remember it the way
     // restoreWindow would put it back.
@@ -3135,11 +4494,42 @@ private:
     // so a file written on a bigger screen cannot open a window nothing of which
     // is reachable.
     void clampWindowToViewport(WindowState& window);
+    void sizeWindow(WindowState& window, const Rect& requested, const WindowOptions& options);
+    void limitWindowSize(WindowState& window) const;
+    void beginWindowScroll(WindowState& window);
+    void endWindowContent(WindowState& window);
+    Rect windowContentArea(const WindowState& window) const;
+    bool windowIsScrollTarget() const;
+    bool windowScrollsX() const;
+    // One bar, shared by the windows and the child areas.
+    void dragScrollbar(const Rect& bar, const Rect& clip, WidgetId id, float contentSize,
+            float& offset, bool horizontal = false);
+    void drawScrollbar(DrawList& drawList, const Rect& bar, const Rect& clip, float contentSize,
+            float offset, bool horizontal = false, WidgetId id = InvalidWidgetId);
+    // Track and thumb with the theme's colours, rounding and padding; id is the drag's.
+    void paintScrollbar(DrawList& drawList, const Rect& track, const Rect& thumb,
+            const Color& trackColor, const Rect& clip, WidgetId id);
+    Rect scrollbarThumb(const Rect& bar, float contentSize, float offset, bool horizontal = false) const;
+    // The wheel sideways: wheelX, or wheelY with Shift. nullptr when there is none.
+    float* sidewaysWheel();
+    void dragChildEdges(ChildScrollState& scroll, WidgetId id, const ChildOptions& options, Rect& outer,
+            const Rect& clip);
+    void measureFixedColumns();
+    float tableDeclaredWidth(int model) const;
+    bool tableRowStart();
+    void tableRowEnd(float height);
+    WidgetId childWidgetId(StringView idText) const;
+    void loadChildSize(WidgetId id, ChildScrollState& scroll);
     // Whether the wheel over a scroll area belongs to this area (the innermost
     // one under the pointer last frame); an area that cannot scroll leaves it to
     // the one around it.
     bool ownWheelArea(WidgetId id, const Rect& area, uint32_t depth, bool canScroll);
-    bool movingTowardSubMenu(const Rect& parent) const;
+    bool movingTowardSubMenu(const Rect& parent, const Rect& child) const;
+    void closeSubMenus(int level = 0);
+    bool insideSubMenus(const Vec2& point, bool atFrameStart = true, int level = 0) const;
+    // The highlight of a menu item, from the pointer or from the keys.
+    bool menuItemLit(WidgetId id, bool hovered, bool enabled, bool subMenu);
+    void navigateMenus();
     // True when @p point is inside an open popup (menu, combo list) that belongs
     // to the window being drawn: the window receives the pointer there even when
     // the popup reaches outside its bounds.
@@ -3170,6 +4560,15 @@ private:
     StringView::size_type wrapLongWord(StringView text, StringView::size_type wordEnd,
             StringView::size_type from, float wrapWidth, ct::Vector<StringView>& lines) const;
     bool itemHovered(const Rect& rect, const Rect& clip, WidgetId id);
+    // True when an item allowed to be overlapped has another one over it.
+    bool overlapCovered(WidgetId id);
+    float tooltipDelayFor(WidgetId id) const;
+    // Keyboard navigation is on for what is being submitted.
+    bool navigationHere() const;
+    void trackDrag(uint32_t index);
+    static PointerButton contextMenuButton(unsigned flags);
+    bool imageButtonImpl(StringView label, TextureId texture, const Rect& bounds,
+            const Vec2& uvMin, const Vec2& uvMax, const Color& tint, const Color* background);
     bool itemClicked(const Rect& rect, const Rect& clip, WidgetId id, bool focusable = true);
     bool subItemHovered(const Rect& rect, const Rect& clip, WidgetId id);
     // Um widget composto (o slider com o editor de valor ao lado, o drag com o
@@ -3179,7 +4578,7 @@ private:
     // guardado logo a seguir ao sub-item principal; `bounds` é o rect do widget
     // inteiro.
     void keepItemStatus(const ItemStatus& primary, const Rect& bounds);
-    void registerFocusable(WidgetId id);
+    void registerFocusable(WidgetId id, const Rect& rect);
     void advanceFocus();
     // O teste do ponteiro de um slider, numa vertical ou numa horizontal: é o
     // que o vSlider e o slider (e o fader, por dentro) têm em comum.
@@ -3190,7 +4589,8 @@ private:
     // the centre of a handle stops; the rect stays whole for the press.
     bool sliderValue(const Rect& rect, const Rect& clip, WidgetId id, double& value, double minimum,
             double maximum, bool vertical = false, unsigned flags = SliderFlags::None,
-            bool integer = false, bool singlePrecision = false, float inset = 0.0f);
+            bool integer = false, bool singlePrecision = false, float inset = 0.0f,
+            const char* format = nullptr);
     // O tipo do valor de um widget numérico por dentro: real (float ou double) ou
     // inteiro, e de um inteiro a largura e o sinal - é o que faz o -1 de um int sair
     // "FFFFFFFF" num "%X" e voltar a -1 quando se lê.
@@ -3221,7 +4621,7 @@ private:
             bool clampToRange = true, bool singlePrecision = false);
     // O trabalho dos dois vSlider: precision < 0 escreve o valor como inteiro.
     bool vSliderImpl(StringView label, float& value, float minimum, float maximum,
-            const Rect& bounds, int precision);
+            const Rect& bounds, int precision, unsigned flags, const char* format);
     WindowHandle topWindowAt(const Vec2& position) const;
     // O topWindowAt() do ponteiro, respondido uma vez por frame: por widget era
     // uma passagem por todas as janelas (o currentWindowReceivesPointer pergunta
@@ -3255,6 +4655,10 @@ private:
     // inputText for a numeric field: keeps the typed text across frames while
     // the field is focused (see numericEditId_). Returns whether the text was
     // edited this frame; text holds what to parse.
+    // The text field once its hover and click are known.
+    bool inputTextBody(WidgetId id, const Rect& rect, const Rect& clip, bool hovered,
+            StringView hint, String& value, unsigned flags, InputTextCharFilter filter);
+    void keepNumericEdit(WidgetId id, const String& text, bool edited);
     bool editNumericText(StringView label, String& text, double value, const Rect& bounds,
             unsigned flags = 0u);
     // O campo de texto de um número: o texto sai do formato (formatNumericValue) e
@@ -3268,15 +4672,47 @@ private:
     // messageBox input, the fileDialog fields) edits through this, so they
     // all get the same keys. Returns whether value changed.
     // Os flags são os do inputText (o filtro do que se escreve e o ReadOnly); o
-    // inputTextMultiline e o campo do combo não os usam.
+    // campo do combo não os usa.
     void releaseTextFocusOutside(WidgetId id, const Rect& bounds);
+    // With an anchor the field has a selection, from anchor to cursor.
+    // Password in several lines: a '*' for each code point, the line breaks as they are.
+    static void maskLines(const String& text, String& out);
+    static size_t maskedOffset(const String& text, size_t offset);
+    String textMask_;
     bool editTextBuffer(String& value, String::size_type& cursor, bool multiline,
-            unsigned flags = 0u);
+            unsigned flags = 0u, String::size_type* anchor = nullptr);
+    // Offset of the caret position nearest to x (from the start of the line).
+    bool colorEditN(StringView label, float* channels, int count, float width, unsigned flags,
+            bool bytes, bool hsvStored = false);
+    bool colorRgbFields(float* channels, int count, bool real, bool hdr, float cell);
+    void colorOptionsMenu(WidgetId id, const Rect& target, unsigned callFlags, unsigned flags,
+            const float* channels, int count, float strength, bool picker);
+    bool repeatClick(WidgetId id, const Rect& rect, const Rect& clip, bool clicked);
+    String::size_type textOffsetAt(const String& value, String::size_type begin,
+            String::size_type end, float x, bool password) const;
+    // The pointer's part of a selection: press, Shift+press, double click, drag.
+    void selectTextWithPointer(const String& value, WidgetId id, String::size_type atPress,
+            String::size_type atPointer);
     // Corpo comum de plotLines/plotHistogram: histogram escolhe barras em vez de
     // segmentos de linha. Recebe um rect local, como os outros widgets de bounds.
-    int plotImpl(bool histogram, StringView label, const float* values, int count,
+    struct PlotSource
+    {
+        const float* values = nullptr;
+        int stride = 0;
+        PlotGetter getter = nullptr;
+        void* user = nullptr;
+        float at(int index) const
+        {
+            if (getter) return getter(user, index);
+            return *reinterpret_cast<const float*>(reinterpret_cast<const char*>(values) +
+                    static_cast<long long>(index) * stride);
+        }
+    };
+    int plotImpl(bool histogram, StringView label, const PlotSource& values, int count,
             const Rect& bounds, int offset, StringView overlay, float scaleMin, float scaleMax);
     Rect dockSlotBounds(const DockSpaceState& dockSpace, DockSlot slot) const;
+    // Widths of the tabs of a region that is too narrow for them, and their scroll.
+    void fitDockTabs(DockSpaceState& dockSpace, uint32_t slotIndex, const Rect& strip);
     struct DockLimits
     {
         float minimumCenter;
@@ -3308,6 +4744,17 @@ private:
     // Carrega a ordem guardada das colunas da tabela que acabou de abrir (e larga o
     // arrasto que já não é submetido): ver TableStyle::reorderable.
     void configureTable(const TableStyle& style);
+    struct ColumnsEntry
+    {
+        WidgetId table;
+        bool border;
+    };
+    ct::Vector<ColumnsEntry> columnsStack_;
+    ct::HashMap<WidgetId, ct::Vector<float>> columnShares_;
+    float columnGrab_ = 0.0f;
+    bool inColumns() const;
+    void measureColumnRow();
+    void dragColumnBorders();
     void loadTableOrder(const TableStyle& style);
     // Monta a rolagem da tabela que acabou de abrir (as barras, a roda e o arrasto
     // da barra), a partir da medida do frame anterior: ver TableStyle::scrollY.
@@ -3327,7 +4774,8 @@ private:
     bool menuItemInternal(StringView label, bool enabled, bool* checked,
             StringView shortcut = StringView());
     bool beginComboImpl(StringView label, StringView preview, const Rect& bounds, int visibleItems,
-            bool advanceHeader);
+            bool advanceHeader, unsigned flags);
+    float comboHeaderWidth(StringView preview, float width, float height, unsigned flags);
     static StringView mainMenuBarTitle();
     // O conteúdo de um menu aberto é um contentor de layout, como a janela de um
     // popup do ImGui: um widget de layout submetido lá dentro (slider, child,
@@ -3349,9 +4797,14 @@ private:
     void syncMenuLayoutItem(const Rect& item);
     // O item de um bloco de escolha múltipla: aplica o que o clique pediu à seleção
     // da aplicação e devolve se o item fica escolhido (ver selectable).
-    bool applyMultiSelectClick(bool clicked);
+    bool applyMultiSelectClick(WidgetId id, bool selected, bool clicked);
+    bool beginMultiSelectImpl(WidgetId owner, int count, unsigned flags);
+    void requestSelection(int first, int last, bool selected, bool fromBox = false);
+    void navigationModifiers(bool& control, bool& shift) const;
+    bool listBoxImpl(StringView label, int& currentItem, Span<bool> selected, bool multiple,
+            Span<const StringView> items, const Rect& bounds);
     void drawComboHeader(DrawList& drawList, const Rect& rect, StringView preview, bool highlighted,
-            const Rect& clip);
+            const Rect& clip, unsigned flags);
     // Um triângulo virado para onde o direction pede, centrado em `area` e com o
     // lado menor de um quarto dela (é o que o arrowButton e as setas desenhadas
     // à mão partilham).
@@ -3391,6 +4844,83 @@ private:
             float fontSize) const;
     void updateCodeCompletion(CodeEditorState& state, const CodeEditorOptions& options);
     void acceptCodeCompletion(CodeEditorState& state);
+};
+
+/// @brief A selection kept by id, for the lists of beginMultiSelect(id, count): ImGui's
+///        SelectionBasicStorage. `idAt(index)` gives the id of the item at an index of the
+///        list as submitted; the calls without it use the index as the id.
+class SelectionStorage
+{
+public:
+    bool contains(uint64_t id) const
+    {
+        return ids_.contains(id);
+    }
+    size_t size() const
+    {
+        return static_cast<size_t>(ids_.size());
+    }
+    bool empty() const
+    {
+        return ids_.empty();
+    }
+    void set(uint64_t id, bool selected)
+    {
+        if (selected) ids_.insert(id);
+        else
+            ids_.erase(id);
+    }
+    void clear()
+    {
+        ids_.clear();
+    }
+
+    /// @brief Applies Context::multiSelectRequests(), in order. Indices outside the
+    ///        list are dropped. Deselecting the whole list empties the storage, ids
+    ///        that are not in it (filtered out) included.
+    template<typename IdAt>
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount, IdAt idAt)
+    {
+        for (const Context::SelectionRequest& request : requests)
+        {
+            const int first = request.first > 0 ? request.first : 0;
+            const int last = request.last < itemCount - 1 ? request.last : itemCount - 1;
+            if (!request.selected && first == 0 && last == itemCount - 1 && itemCount > 0)
+            {
+                ids_.clear();
+                continue;
+            }
+            for (int index = first; index <= last; ++index)
+                set(static_cast<uint64_t>(idAt(index)), request.selected);
+        }
+    }
+    void apply(Span<const Context::SelectionRequest> requests, int itemCount)
+    {
+        apply(requests, itemCount, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+    /// @brief Call before removing the selected items: the index, in the list as it
+    ///        still is, of the item that should take the focus. It is `focused` when
+    ///        that one stays, else the next one that stays, else the previous; -1
+    ///        when none does.
+    template<typename IdAt>
+    int focusAfterDeletion(int itemCount, int focused, IdAt idAt) const
+    {
+        if (focused < 0 || focused >= itemCount) focused = -1;
+        for (int index = focused < 0 ? 0 : focused; index < itemCount; ++index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        for (int index = focused - 1; index >= 0; --index)
+            if (!contains(static_cast<uint64_t>(idAt(index)))) return index;
+        return -1;
+    }
+    int focusAfterDeletion(int itemCount, int focused) const
+    {
+        return focusAfterDeletion(
+                itemCount, focused, [](int index) { return static_cast<uint64_t>(index); });
+    }
+
+private:
+    ct::HashSet<uint64_t> ids_;
 };
 
 } // namespace ig

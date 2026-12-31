@@ -14,4 +14,9 @@ gallery::FrameStats draw();
 
 void reset();
 
+// Abrem no demo as secções que o espelho abre (o --open-all, o --open e o --only):
+// só o nível que o espelho também tem, os nós de dentro de cada uma ficam fechados.
+void openAllSections();
+void openSection(const char* name);
+
 } // namespace imgui_gallery

@@ -28,6 +28,10 @@ public:
     ig::retained::TextureHandle createTextureA8(int width, int height, const unsigned char* alpha);
     bool updateTextureA8(ig::retained::TextureHandle texture, const unsigned char* alpha, int width, int height);
 
+    // Only a rectangle of it: alpha is its first byte, stride the bytes from a row to the next.
+    bool updateTextureA8Region(ig::retained::TextureHandle texture, const unsigned char* alpha, int x, int y, int width,
+            int height, int stride);
+
     // Samples per axis: 1 = no AA, 2 = 4 samples per pixel, 3 or 4 = more.
     void setSamples(int perAxis);
     // With anti-aliasing the window is rasterised a band of this many sample rows at a time (128: 64 pixel rows with 2 samples

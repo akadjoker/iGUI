@@ -56,6 +56,54 @@ ig::KeyCode immediateKey(int key)
         case KEY_F4: return KeyCode::F4;
         case KEY_F5: return KeyCode::F5;
         case KEY_SPACE: return KeyCode::Space;
+        case KEY_B: return KeyCode::B;
+        case KEY_E: return KeyCode::E;
+        case KEY_G: return KeyCode::G;
+        case KEY_I: return KeyCode::I;
+        case KEY_J: return KeyCode::J;
+        case KEY_K: return KeyCode::K;
+        case KEY_L: return KeyCode::L;
+        case KEY_M: return KeyCode::M;
+        case KEY_P: return KeyCode::P;
+        case KEY_Q: return KeyCode::Q;
+        case KEY_R: return KeyCode::R;
+        case KEY_T: return KeyCode::T;
+        case KEY_U: return KeyCode::U;
+        case KEY_W: return KeyCode::W;
+        case KEY_ZERO: return KeyCode::Digit0;
+        case KEY_ONE: return KeyCode::Digit1;
+        case KEY_TWO: return KeyCode::Digit2;
+        case KEY_THREE: return KeyCode::Digit3;
+        case KEY_FOUR: return KeyCode::Digit4;
+        case KEY_FIVE: return KeyCode::Digit5;
+        case KEY_SIX: return KeyCode::Digit6;
+        case KEY_SEVEN: return KeyCode::Digit7;
+        case KEY_EIGHT: return KeyCode::Digit8;
+        case KEY_NINE: return KeyCode::Digit9;
+        case KEY_F1: return KeyCode::F1;
+        case KEY_F2: return KeyCode::F2;
+        case KEY_F3: return KeyCode::F3;
+        case KEY_F6: return KeyCode::F6;
+        case KEY_F7: return KeyCode::F7;
+        case KEY_F8: return KeyCode::F8;
+        case KEY_F9: return KeyCode::F9;
+        case KEY_F10: return KeyCode::F10;
+        case KEY_F11: return KeyCode::F11;
+        case KEY_F12: return KeyCode::F12;
+        case KEY_LEFT_SHIFT:
+        case KEY_RIGHT_SHIFT: return KeyCode::Shift;
+        case KEY_LEFT_CONTROL:
+        case KEY_RIGHT_CONTROL: return KeyCode::Control;
+        case KEY_LEFT_ALT:
+        case KEY_RIGHT_ALT: return KeyCode::Alt;
+        case KEY_LEFT_SUPER:
+        case KEY_RIGHT_SUPER: return KeyCode::Super;
+        case KEY_MINUS: return KeyCode::Minus;
+        case KEY_EQUAL: return KeyCode::Equal;
+        case KEY_COMMA: return KeyCode::Comma;
+        case KEY_PERIOD: return KeyCode::Period;
+        case KEY_SLASH: return KeyCode::Slash;
+        case KEY_GRAVE: return KeyCode::Grave;
         default: return KeyCode::None;
     }
 }
@@ -67,8 +115,13 @@ ig::Event immediateEvent(const ::Event& e, float scale, ig::Vec2 origin, const r
         case EVENT_KEY:
         {
             const auto key = immediateKey(e.data.key.key);
-            if (!e.data.key.down || key == KeyCode::None) return {};
-            return ig::Event::keyDown(key, (e.data.key.mods & KEYMOD_CTRL) != 0, (e.data.key.mods & KEYMOD_SHIFT) != 0);
+            if (key == KeyCode::None) return {};
+            const bool control = (e.data.key.mods & KEYMOD_CTRL) != 0;
+            const bool shift = (e.data.key.mods & KEYMOD_SHIFT) != 0;
+            const bool alt = (e.data.key.mods & KEYMOD_ALT) != 0;
+            const bool super = (e.data.key.mods & KEYMOD_SUPER) != 0;
+            return e.data.key.down ? ig::Event::keyDown(key, control, shift, alt, super)
+                                   : ig::Event::keyUp(key, control, shift, alt, super);
         }
         case EVENT_CHAR:
         {
@@ -376,6 +429,7 @@ bool App::create(const Config &config)
     main_->platform = pw;
     main_->adopted = external;
     main_->background = config.background;
+    main_->resizable_ = config.placement.resizable;
     windows_.push_back(main_);
     current_ = main_;
 
@@ -444,6 +498,9 @@ bool App::create(const Config &config)
     app.setTextureUpdateA8(
             [this](rt::TextureHandle t, const unsigned char* p, int w, int h)
             { return updateTextureA8(t, p, w, h); });
+    app.setTextureUpdateA8Region(
+            [this](rt::TextureHandle t, const unsigned char* p, int x, int y, int w, int h, int stride)
+            { return updateTextureA8Region(t, p, x, y, w, h, stride); });
     app.setTextureDestroy([this](rt::TextureHandle t) {
         for (auto it = uploadedTextures_.begin(); it != uploadedTextures_.end(); ++it)
         {
@@ -523,10 +580,93 @@ App::Window *App::openWindow(const WindowDesc &desc)
     w->dialog = desc.dialog;
     w->modal = desc.dialog && desc.modal;
     w->background = desc.background;
+    w->resizable_ = desc.placement.resizable;
     windows_.push_back(w);
     makeCurrent(w);
     applyPlacement(w, desc.placement);
     return w;
+}
+
+bool App::setTitleBar(rt::TitleBar *bar, Window *w)
+{
+    if (!w)
+        w = main_;
+    if (!w || !w->platform || w->adopted)
+        return false;
+    if (w->titleBar_ == bar)
+        return true;
+    if (w->titleBar_)
+    {
+        w->titleBar_->destroyed.disconnect(w->titleSlots_[0]);
+        w->titleBar_->minimizeClicked.disconnect(w->titleSlots_[1]);
+        w->titleBar_->maximizeClicked.disconnect(w->titleSlots_[2]);
+        w->titleBar_->closeClicked.disconnect(w->titleSlots_[3]);
+    }
+    if (!bar)
+    {
+        dropTitleBar(w);
+        return true;
+    }
+    w->titleBar_ = bar;
+    PlatformWindow *pw = w->platform;
+    w->titleSlots_[0] = bar->destroyed.connect([this, w] { dropTitleBar(w); });
+    w->titleSlots_[1] = bar->minimizeClicked.connect([pw] { window_minimize(pw); });
+    w->titleSlots_[2] = bar->maximizeClicked.connect([pw] {
+        if (window_is_maximized(pw))
+            window_restore(pw);
+        else
+            window_maximize(pw);
+    });
+    w->titleSlots_[3] = bar->closeClicked.connect([pw] { window_set_should_close(pw, true); });
+    window_set_decorated(pw, false);
+    window_set_hit_test(pw, &App::titleHit, this);
+    return true;
+}
+
+void App::dropTitleBar(Window *w)
+{
+    w->titleBar_ = nullptr;
+    if (!w->platform)
+        return;
+    window_set_hit_test(w->platform, nullptr, nullptr);
+    if (!w->closing && !w->closeRequested())
+        window_set_decorated(w->platform, true);
+}
+
+HitTestResult App::titleHit(PlatformWindow *pw, int x, int y, void *user)
+{
+    App *app = static_cast<App *>(user);
+    Window *w = nullptr;
+    for (Window *each : app->windows_)
+        if (each->platform == pw)
+            w = each;
+    if (!w || !w->titleBar_ || w->closing)
+        return HIT_NORMAL;
+
+    if (w->resizable_ && !window_is_maximized(pw) && window_get_mode(pw) == WINDOW_WINDOWED)
+    {
+        const int edge = 5, corner = 12;
+        int width = 0, height = 0;
+        window_get_size(pw, &width, &height);
+        const bool left = x < edge, right = x >= width - edge, top = y < edge, bottom = y >= height - edge;
+        if (left || right || top || bottom)
+        {
+            const bool nearLeft = x < corner, nearRight = x >= width - corner, nearTop = y < corner, nearBottom = y >= height - corner;
+            if (nearTop && nearLeft) return HIT_RESIZE_TOPLEFT;
+            if (nearTop && nearRight) return HIT_RESIZE_TOPRIGHT;
+            if (nearBottom && nearLeft) return HIT_RESIZE_BOTTOMLEFT;
+            if (nearBottom && nearRight) return HIT_RESIZE_BOTTOMRIGHT;
+            return left ? HIT_RESIZE_LEFT : right ? HIT_RESIZE_RIGHT : top ? HIT_RESIZE_TOP : HIT_RESIZE_BOTTOM;
+        }
+    }
+
+    // The platform reads the events of all the windows together: the widgets of this one may not be the current ones.
+    Window *before = app->current_;
+    app->makeCurrent(w);
+    const float k = app->accelerated() && w->scale > 0 ? w->scale : 1.0f;
+    const bool drag = w->titleBar_->isDragArea(static_cast<float>(x) / k, static_cast<float>(y) / k);
+    app->makeCurrent(before);
+    return drag ? HIT_DRAG : HIT_NORMAL;
 }
 
 void App::closeWindow(Window *w)
@@ -602,6 +742,7 @@ void App::run()
 void App::frameThunk(PlatformWindow*, void* user)
 {
     App *app = static_cast<App *>(user);
+    app->mainCloses();
     app->frameWindow(app->main_, true);
     app->updateStats();
 }
@@ -625,9 +766,17 @@ static double noDrawFps()
     return fps;
 }
 
+bool App::mainCloses()
+{
+    if (!main_->closeRequested()) return false;
+    if (!closeFilter_ || closeFilter_()) return true;
+    window_set_should_close(main_->platform, false);
+    return false;
+}
+
 bool App::pump(bool skipBlocked)
 {
-    if (!main_ || main_->closeRequested() || main_->closing)
+    if (!main_ || main_->closing || mainCloses())
         return false;
     // Windows may be opened or closed by widget handlers during the frame:
     // go by index, and destroy only afterwards.
@@ -730,7 +879,7 @@ bool App::pump(bool skipBlocked)
     if (!current_)
         makeCurrent(main_);
     updateStats();
-    return !main_->closeRequested();
+    return !mainCloses();
 }
 
 float App::scaleOf(PlatformWindow *pw) const
@@ -853,7 +1002,12 @@ void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
                 else immediateButtons_ &= ~buttonBit;
             }
             if (e.type == EVENT_WINDOW_FOCUS && !e.data.focus.gained) immediateButtons_ = 0;
-            if (e.type != EVENT_WINDOW_FOCUS && event.type != EventType::None)
+            // Shortcuts of the retained widgets still see the keys the immediate
+            // widgets only report, and every key coming up.
+            const bool reported = event.type == EventType::KeyUp ||
+                    (event.type == EventType::KeyDown && event.key > KeyCode::Insert);
+            if (reported) widgets().requestFrame();
+            else if (e.type != EVENT_WINDOW_FOCUS && event.type != EventType::None)
             {
                 widgets().requestFrame();
                 if (pointer)
@@ -911,11 +1065,6 @@ void App::handleEvent(PlatformWindow *pw, const ::Event& e, rt::IO& io)
     }
     else if (e.type == EVENT_KEY)
     {
-        if (e.data.key.down && e.data.key.key == KEY_F2 && !accelerated())
-        {
-            raster_.setSamples(raster_.samples() % 4 + 1);
-            return;
-        }
         const int key = sdlKey(e.data.key.key);
         if (key == 0) return;
         const int scancode = key == rt::Key::F1 ? 58 : e.data.key.scancode;
@@ -1001,6 +1150,11 @@ bool App::frameWindow(Window *w, bool driven)
     window_get_size(pw, &sw, &sh);
     int mx = 0, my = 0;
     mouse_position(pw, &mx, &my);
+    if (w->titleBar_)
+    {
+        w->titleBar_->setMaximized(window_is_maximized(pw));
+        w->titleBar_->setActive(window_is_focused(pw));
+    }
     // The UI works in units `scale` times bigger than the window's own: the
     // rasteriser stretches the draw data to the framebuffer.
     const float k = accelerated() && w->scale > 0 ? w->scale : 1.0f;
@@ -1114,7 +1268,16 @@ bool App::frameWindow(Window *w, bool driven)
         if (atlas_.dynamicColor())
             updateTexture(atlas_.dynamicTexture(), atlas_.dynamicPixels(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
         else
-            updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), atlas_.dynamicWidth(), atlas_.dynamicHeight());
+        {
+            // The rectangle that changed when it is known, the whole page otherwise.
+            int x = 0, y = 0, width = 0, height = 0;
+            const int stride = atlas_.dynamicWidth();
+            if (!atlas_.dynamicDirtyRect(x, y, width, height) ||
+                    !updateTextureA8Region(atlas_.dynamicTexture(),
+                            atlas_.dynamicAlpha() + static_cast<size_t>(y) * static_cast<size_t>(stride) + x, x, y,
+                            width, height, stride))
+                updateTextureA8(atlas_.dynamicTexture(), atlas_.dynamicAlpha(), stride, atlas_.dynamicHeight());
+        }
         atlas_.clearDynamicDirty();
     }
     rt::Render();
@@ -1370,6 +1533,14 @@ bool App::updateTextureA8(rt::TextureHandle t, const unsigned char *alpha, int w
     if (external_)
         return external_->updateTextureA8(t, alpha, w, h);
     return useGl_ ? gl_.updateTextureA8(t, alpha, w, h) : raster_.updateTextureA8(t, alpha, w, h);
+}
+
+bool App::updateTextureA8Region(rt::TextureHandle t, const unsigned char *alpha, int x, int y, int w, int h, int stride)
+{
+    if (external_)
+        return external_->updateTextureA8Region(t, alpha, x, y, w, h, stride);
+    return useGl_ ? gl_.updateTextureA8Region(t, alpha, x, y, w, h, stride)
+                  : raster_.updateTextureA8Region(t, alpha, x, y, w, h, stride);
 }
 
 void App::presentWindow(Window *w)

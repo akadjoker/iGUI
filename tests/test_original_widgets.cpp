@@ -6623,52 +6623,56 @@ static void test_thumbnail_grid_reports_double_clicks_on_one_item()
 static void test_thumbnail_grid_emits_clicked_on_release()
 {
     using namespace ig::retained;
-    ThumbnailGrid grid;
-    grid.setRect({ 0.0f, 0.0f, 300.0f, 216.0f });
-    for (int i = 0; i < 6; ++i) grid.addItem("t");
-    int clicked = 0, selectedAtClick = -1;
-    grid.clicked.connect(
-            [&]()
-            {
-                ++clicked;
-                selectedAtClick = grid.selected();
-            });
-    auto press = [&grid](float x, float y, int button)
+    for (const bool multi: { false, true })
     {
-        MouseEvent e;
-        e.button = button;
-        e.x = x;
-        e.y = y;
-        grid.onMousePress(e);
-        return e.consumed;
-    };
-    auto release = [&grid](float x, float y, int button)
-    {
-        MouseEvent e;
-        e.button = button;
-        e.x = x;
-        e.y = y;
-        grid.onMouseRelease(e);
-    };
-    assert(press(100.0f, 20.0f, 0));
-    assert(clicked == 0);
-    release(100.0f, 20.0f, 0);
-    assert(clicked == 1 && selectedAtClick == 1);
+        ThumbnailGrid grid;
+        grid.setRect({ 0.0f, 0.0f, 300.0f, 216.0f });
+        grid.setMultiSelect(multi);
+        for (int i = 0; i < 6; ++i) grid.addItem("t");
+        int clicked = 0, selectedAtClick = -1;
+        grid.clicked.connect(
+                [&]()
+                {
+                    ++clicked;
+                    selectedAtClick = grid.selected();
+                });
+        auto press = [&grid](float x, float y, int button)
+        {
+            MouseEvent e;
+            e.button = button;
+            e.x = x;
+            e.y = y;
+            grid.onMousePress(e);
+            return e.consumed;
+        };
+        auto release = [&grid](float x, float y, int button)
+        {
+            MouseEvent e;
+            e.button = button;
+            e.x = x;
+            e.y = y;
+            grid.onMouseRelease(e);
+        };
+        assert(press(100.0f, 20.0f, 0));
+        assert(clicked == 0);
+        release(100.0f, 20.0f, 0);
+        assert(clicked == 1 && selectedAtClick == 1);
 
-    press(100.0f, 20.0f, 0);
-    release(400.0f, 20.0f, 0);
-    press(100.0f, 20.0f, 1);
-    release(100.0f, 20.0f, 1);
-    assert(clicked == 1);
+        press(100.0f, 20.0f, 0);
+        release(400.0f, 20.0f, 0);
+        press(100.0f, 20.0f, 1);
+        release(100.0f, 20.0f, 1);
+        assert(clicked == 1);
 
-    assert(!press(290.0f, 20.0f, 0));
-    release(290.0f, 20.0f, 0);
-    assert(clicked == 1);
+        assert(press(290.0f, 20.0f, 0) == multi);
+        release(290.0f, 20.0f, 0);
+        assert(clicked == 1);
 
-    grid.pressed.connect([&grid](int) { grid.clearItems(); });
-    press(100.0f, 20.0f, 0);
-    release(100.0f, 20.0f, 0);
-    assert(grid.itemCount() == 0 && grid.selected() == -1);
+        grid.pressed.connect([&grid](int) { grid.clearItems(); });
+        press(100.0f, 20.0f, 0);
+        release(100.0f, 20.0f, 0);
+        assert(grid.itemCount() == 0 && grid.selected() == -1);
+    }
 }
 
 // A ListBox rolada até ao fim e depois encurtada volta a mostrar o que tem:
@@ -6997,7 +7001,7 @@ static void test_serializer_round_trips_every_listed_type()
         assert(WidgetSerializer::typeName(root->children()[i]) == expected[i]);
         assert(String(saved["children"][i]["type"].str()) == expected[i]);
     }
-    assert(WidgetSerializer::typeName(root->children()[listed]) == "Widget");
+    assert(WidgetSerializer::typeName(root->children()[listed]) == "ImageButton");
     assert(WidgetSerializer::typeName(root->children()[listed + 1]) == "TabLayout");
     assert(WidgetSerializer::typeName(root->children()[listed + 2]) == "AnchorLayout");
     assert(WidgetSerializer::typeName(nullptr) == "Widget");

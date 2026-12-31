@@ -1,5 +1,6 @@
 #include "LayoutWidgets.hpp"
 #include "pch.hpp"
+#include "FitClip.hpp"
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  GridLayout
@@ -105,8 +106,11 @@ Widget* BorderLayout::get(BorderRegion region) const
 
 void BorderLayout::setRegionSize(BorderRegion region, float size)
 {
-    regionSizes_[static_cast<int>(region)] = size;
+    float& now = regionSizes_[static_cast<int>(region)];
+    if (now == size) return;
+    now = size;
     markDirty();
+    invalidateLayout();
 }
 
 float BorderLayout::regionSize(BorderRegion region) const
@@ -370,6 +374,7 @@ void Collapsible::paint(PaintContext& ctx)
 
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 0.0f, headerH_);
 
     const auto& t = Theme::instance();
 
@@ -760,6 +765,9 @@ void FormLayout::layout()
         }
     }
 
+    // (a long label leaves the fields some room)
+    const float least = Math::min2(60.0f, Math::max2(0.0f, availW) * 0.4f);
+    if (labelWidth_ <= 0 && availW - labelW - spacingH_ < least) labelW = Math::max2(0.0f, availW - spacingH_ - least);
     float widgetW = availW - labelW - spacingH_;
     if (widgetW < 0) widgetW = 0;
 
@@ -1373,40 +1381,26 @@ void TabLayout::computeRects(Rect& barRect, Rect& contentRect) const
     }
 }
 
-Rect TabLayout::tabRect(int index, const Rect& barRect) const
+Rect TabLayout::tabRect(int index, const Rect& barRect, float& at) const
 {
     const auto& t = Theme::instance();
-    bool horiz = (tabPosition_ == TabPosition::Top || tabPosition_ == TabPosition::Bottom);
-
-    if (horiz)
+    if (tabPosition_ == TabPosition::Top || tabPosition_ == TabPosition::Bottom)
     {
+        const float x = index == 0 ? barRect.x + 2.0f : at;
         // Measure tab widths from font
-        float x = barRect.x + 2.0f;
-        for (int i = 0; i <= index && i < static_cast<int>(tabs_.size()); ++i)
-        {
-            float tw = tabs_[i].label.size() * t.fontSize * 0.55f + t.padding * 2;
-            if (closable_) tw += 18.0f; // space for X button
-            if (tw < 60.0f) tw = 60.0f;
-            // a tab does not go past the end of the bar: the last ones are cut short, and the ones after it have no room
-            const float room = barRect.x + barRect.w - x;
-            if (tw > room) tw = room > 0.0f ? room : 0.0f;
-
-            if (i == index) return { x, barRect.y, tw, barRect.h };
-            x += tw + 1.0f;
-        }
+        float tw = tabs_[index].label.size() * t.fontSize * 0.55f + t.padding * 2;
+        if (closable_) tw += 18.0f; // space for X button
+        if (tw < 60.0f) tw = 60.0f;
+        // a tab does not go past the end of the bar: the last ones are cut short, and the ones after it have no room
+        const float room = barRect.x + barRect.w - x;
+        if (tw > room) tw = room > 0.0f ? room : 0.0f;
+        at = x + tw + 1.0f;
+        return { x, barRect.y, tw, barRect.h };
     }
-    else
-    {
-        // Vertical tabs
-        float y = barRect.y + 2.0f;
-        float tabH = tabBarSize_;
-        for (int i = 0; i <= index && i < static_cast<int>(tabs_.size()); ++i)
-        {
-            if (i == index) return { barRect.x, y, barRect.w, tabH };
-            y += tabH + 1.0f;
-        }
-    }
-    return {};
+    // Vertical tabs
+    const float y = index == 0 ? barRect.y + 2.0f : at;
+    at = y + tabBarSize_ + 1.0f;
+    return { barRect.x, y, barRect.w, tabBarSize_ };
 }
 
 bool TabLayout::tabButtonRect(int index, Rect& out) const
@@ -1414,7 +1408,9 @@ bool TabLayout::tabButtonRect(int index, Rect& out) const
     if (index < 0 || index >= static_cast<int>(tabs_.size())) return false;
     Rect barR, contentR;
     computeRects(barR, contentR);
-    const Rect tr = tabRect(index, barR);
+    float at = 0.0f;
+    Rect tr{};
+    for (int i = 0; i <= index; ++i) tr = tabRect(i, barR, at);
     const float right = std::min(tr.x + tr.w, barR.x + barR.w);
     const float bottom = std::min(tr.y + tr.h, barR.y + barR.h);
     if (!(right > tr.x && bottom > tr.y)) return false;
@@ -1496,6 +1492,7 @@ void TabLayout::paint(PaintContext& ctx)
 
     Rect barR, contentR;
     computeRects(barR, contentR);
+    FitClip fit(ctx, abs, barR.w, barR.h + 1.0f);
 
     // Tab bar background
     Rect absBar = { abs.x + barR.x, abs.y + barR.y, barR.w, barR.h };
@@ -1510,9 +1507,10 @@ void TabLayout::paint(PaintContext& ctx)
     // Draw each tab button
     bool horiz = (tabPosition_ == TabPosition::Top || tabPosition_ == TabPosition::Bottom);
 
+    float tabAt = 0.0f;
     for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
     {
-        Rect tr = tabRect(i, barR);
+        Rect tr = tabRect(i, barR, tabAt);
         // a tab past the end of the bar has no room (width 0): nothing of it is drawn, not even its close button
         if (!(tr.w > 0.0f)) continue;
         Rect absTr = { abs.x + tr.x, abs.y + tr.y, tr.w, tr.h };
@@ -1618,9 +1616,10 @@ void TabLayout::onMousePress(MouseEvent& e)
     }
 
     // Find which tab was clicked
+    float tabAt = 0.0f;
     for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
     {
-        Rect tr = tabRect(i, barR);
+        Rect tr = tabRect(i, barR, tabAt);
         if (!(tr.w > 0.0f)) continue; // past the end of the bar: nothing to hit
         Rect absTr = { abs.x + tr.x, abs.y + tr.y, tr.w, tr.h };
 
@@ -1634,6 +1633,12 @@ void TabLayout::onMousePress(MouseEvent& e)
             if (absCr.contains(e.x, e.y))
             {
                 e.consumed = true;
+                if (closeFilter_)
+                {
+                    // called on a copy: it may delete this widget
+                    ct::Function<bool(int)> filter = closeFilter_;
+                    if (!filter(i)) return;
+                }
                 if (WidgetApp::instance().emitGone(this, tabClosed, i)) return; // (a handler took the tabs out of the tree)
                 removeTab(i);
                 return;
@@ -1662,6 +1667,8 @@ void AnchorLayout::setAnchors(Widget* child, const AnchorRule& rule)
 {
     if (!child) return;
     child->setData(kAnchorKey, rule);
+    child->markDirty();
+    child->invalidateLayout();
 }
 
 AnchorRule AnchorLayout::anchors(const Widget* child)
@@ -1765,6 +1772,8 @@ void Carousel::removePage(int index)
     // removeChild() erases it, tells the widget manager (the hover/focus/press
     // pointers into a page would otherwise dangle) and deletes it.
     removeChild(p);
+    animating_ = false; // (its page indices are the ones of before)
+    if (index < currentPage_) --currentPage_; // the page on screen stays
     if (currentPage_ >= static_cast<int>(pages_.size()))
         currentPage_ = static_cast<int>(pages_.size()) - 1;
     if (currentPage_ < 0) currentPage_ = 0;
@@ -1861,6 +1870,7 @@ void Carousel::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    FitClip fit(ctx, abs, 90.0f, 60.0f + dotsHeight()); // (the arrows)
 
     const auto& theme = Theme::instance();
 

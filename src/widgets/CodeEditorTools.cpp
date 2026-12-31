@@ -83,7 +83,7 @@ void CodeEditor::recordReplace(TextPos pos, const String& oldText, const String&
 {
     if (recording_) return;
     clearRedoStack();
-    undoStack_.push_back({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
+    pushUndo({ EditAction::Replace, pos, oldText, newText, oldCursor, newCursor, undoGroup_ });
     undoRedoChanged.emit(canUndo(), canRedo());
 }
 
@@ -102,12 +102,16 @@ void CodeEditor::replaceRange(TextPos start, TextPos end, const String& text)
         selAnchor_ = cursor_;
         return;
     }
+    WidgetApp& app = WidgetApp::instance();
+    WidgetApp::DeletionHold hold; // (a handler may take the editor out of the tree)
+    const uint32_t seen = app.deletions();
+    holdNotify_ = true;
     if (hasSelection()) deleteSelection();
     insertTextAtCursor(text);
+    holdNotify_ = false;
     recordReplace(start, old, text, oldCursor, cursor_);
     markDirty();
-    textChanged.emit();
-    cursorMoved.emit(cursor_);
+    if (!app.hasGone(this, seen)) notifyEdited();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -305,8 +309,8 @@ bool CodeEditor::barKey(KeyEvent& e)
             else if (bar_ == Bar::Replace)
             {
                 if (barText_.empty()) return true;
-                if (e.ctrl) replaceAll(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_);
-                else replaceNext(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_);
+                if (e.ctrl) replaceAll(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_, searchWholeWord_);
+                else replaceNext(barText_, barReplace_, searchCaseSensitive_, searchIsRegex_, searchWholeWord_);
             }
             else if (bar_ == Bar::GotoLine)
             {
@@ -659,12 +663,13 @@ void CodeEditor::paintOccurrences(PaintContext& ctx, const Rect& abs)
     const int first = firstVisibleLine();
     const int rows = visibleLineCount();
     // Only the lines on screen: the cursor moves every frame, the text is long.
-    int row = 0;
-    for (int line = 0; line < lineCount() && row < first + rows; ++line)
+    int row = Math::max2(0, first);
+    const int firstLine = lineAtVisualRow(row);
+    if (firstLine < 0) return;
+    for (int line = firstLine; line < lineCount() && row < first + rows; ++line)
     {
         if (isLineHidden(line)) continue;
         const int vRow = row++;
-        if (vRow < first) continue;
         const String& text = lineAt(line);
         size_t at = 0;
         // Each hit costs the length of the line up to it (the column and the pixel position are worked out from the start of the line):
@@ -889,13 +894,17 @@ bool CodeEditor::callAtCursor(String& callee, int& openCol, int& parameter) cons
     };
     Open stack[32];
     int depth = 0;
-    for (size_t i = 0; i < end && i < line.size(); ++i)
+    const char* text = line.c_str();
+    static const ig::detail::CharSet stops("\"'#()[]{},");
+    for (size_t i = 0; i < end; ++i)
     {
-        const char c = line[i];
+        i = stops.next(text, i, end);
+        if (i >= end) break;
+        const char c = text[i];
         if (c == '"' || c == '\'')
         {
             ++i;
-            while (i < end && line[i] != c) i += line[i] == '\\' ? 2 : 1;
+            while (i < end && text[i] != c) i += text[i] == '\\' ? 2 : 1;
             continue;
         }
         if (c == '#') return false; // a comment: no call
@@ -1440,7 +1449,7 @@ ig::Span<const CodeEditor::Shortcut> CodeEditor::shortcuts()
         { "F12 / Ctrl+B / Ctrl+click", "Go to the definition of the word" },
         { "Alt+F12", "Peek the definition in a box" },
         { "Shift+F12", "List the references" },
-        { "F2", "Rename the word: Enter applies, Escape cancels" },
+        { "F2", "Rename the word: what is typed takes its place, Enter applies, Escape cancels" },
         { "F8 / Shift+F8", "Next / previous diagnostic" },
         { "Alt+drag / Alt+Shift+arrows", "Column selection: a cursor per line" },
         { "Tab / Shift+Tab in a snippet", "Next / previous field" },

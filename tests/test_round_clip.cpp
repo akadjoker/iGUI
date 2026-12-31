@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 using namespace ig::retained;
 
@@ -418,10 +419,50 @@ void testSoftRasterCoverage()
             "camera pan: shape moves");
 }
 
+// A rectangle of a one-byte texture: the picture is that of the whole one, sent anew.
+void testSoftRasterRegion()
+{
+    ig::zen::SoftRaster raster;
+    unsigned char before[64], after[64];
+    for (int i = 0; i < 64; ++i)
+    {
+        before[i] = static_cast<unsigned char>(i * 3);
+        const bool in = i % 8 >= 2 && i % 8 < 5 && i / 8 >= 3 && i / 8 < 7;
+        after[i] = in ? static_cast<unsigned char>(255 - i) : before[i];
+    }
+    const TextureHandle whole = raster.createTextureA8(8, 8, after);
+    const TextureHandle part = raster.createTextureA8(8, 8, before);
+    uint32_t pictures[3][64];
+    const auto draw = [&](TextureHandle texture, uint32_t* out)
+    {
+        DrawList list;
+        list.addImage(texture, { 0, 0, 8, 8 }, { 0, 0, 1, 1 });
+        ig::retained::DrawData data;
+        data.passes.push_back({ &list, Camera2D{} });
+        data.displayWidth = 8;
+        data.displayHeight = 8;
+        raster.render(data, out, 8, 8, 8, 0xff000000u);
+    };
+    draw(whole, pictures[0]);
+    draw(part, pictures[1]);
+    check(memcmp(pictures[0], pictures[1], sizeof(pictures[0])) != 0, "the pages differ");
+    check(raster.updateTextureA8Region(part, after + 3 * 8 + 2, 2, 3, 3, 4, 8), "region taken");
+    draw(part, pictures[2]);
+    check(memcmp(pictures[0], pictures[2], sizeof(pictures[0])) == 0, "region: same picture");
+    check(!raster.updateTextureA8Region(part, after, 6, 0, 3, 1, 8) &&
+                    !raster.updateTextureA8Region(part, after, 0, -1, 1, 1, 8) &&
+                    !raster.updateTextureA8Region(part, after, 0, 0, 4, 1, 3) &&
+                    !raster.updateTextureA8Region(part, nullptr, 0, 0, 1, 1, 8),
+            "a rectangle out of the page is refused");
+    raster.destroyTexture(whole);
+    raster.destroyTexture(part);
+}
+
 } // namespace
 
 int main()
 {
+    testSoftRasterRegion();
     testCommandsCarryClip();
     testNoRadiusIsPlainClip();
     testRadiiScaleToFit();

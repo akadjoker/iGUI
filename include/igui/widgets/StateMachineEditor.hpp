@@ -2,6 +2,7 @@
 
 #include "Signal.hpp"
 #include "Widget.hpp"
+#include <ct/hashmap.hpp>
 #include <ct/vector.hpp>
 #include <igui/widgets/String.hpp>
 
@@ -236,6 +237,9 @@ private:
 
     ct::Vector<NodeRect> rects_;
     ct::Vector<Line> lines_;
+    ct::Vector<float> opacities_;        // of each state, for the paint in progress
+    ct::HashMap<uint64_t, int> firstOf_; // the first transition from one state to another
+    ct::Vector<Vec2> corners_;           // scratch of the shapes drawn
     bool rectsValid_ = false;
 
     Tool tool_ = Tool::Select;
@@ -286,7 +290,7 @@ private:
     void toggleState(int index);
     int stateAt(float x, float y, int except = -1) const;
     bool canConnectFrom(int index) const;
-    float nodeOpacity(int index) const;
+    void findOpacities();
 
     void layoutNodes(PaintContext& ctx);
     void layoutLines();

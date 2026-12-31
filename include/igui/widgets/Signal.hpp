@@ -34,11 +34,12 @@ public:
     {
         using FD = typename std::decay<F>::type;
         auto* copy = new FD(static_cast<F&&>(fn));
+        Core& core = ensureCore();
         // Captureless lambdas: FD is baked in at instantiation → valid fn ptr.
-        slots_.push_back({ nextId_++, copy,
+        core.slots.push_back({ core.nextId++, false, copy,
             [](void* ctx, Args... args) { (*static_cast<FD*>(ctx))(static_cast<Args>(args)...); },
-            [](void* ctx) { delete static_cast<FD*>(ctx); }, false });
-        return slots_.back().id;
+            [](void* ctx) { delete static_cast<FD*>(ctx); } });
+        return core.slots.back().id;
     }
 
     // A handler may disconnect any slot, itself included, while the signal is
@@ -46,18 +47,19 @@ public:
     // emit is done, so the closure that is running is never freed under it.
     void disconnect(SlotId id)
     {
-        for (auto it = slots_.begin(); it != slots_.end(); ++it)
+        if (!core_) return;
+        for (auto it = core_->slots.begin(); it != core_->slots.end(); ++it)
         {
             if (it->id == id && !it->dead)
             {
-                if (emitting_ > 0)
+                if (core_->emitting > 0)
                 {
                     it->dead = true;
-                    pendingCleanup_ = true;
+                    core_->pendingCleanup = true;
                     return;
                 }
                 it->destroy(it->ctx);
-                slots_.erase(it);
+                core_->slots.erase(it);
                 return;
             }
         }
@@ -65,14 +67,15 @@ public:
 
     void disconnectAll()
     {
-        if (emitting_ > 0)
+        if (!core_) return;
+        if (core_->emitting > 0)
         {
-            for (auto& s: slots_) s.dead = true;
-            pendingCleanup_ = true;
+            for (auto& s: core_->slots) s.dead = true;
+            core_->pendingCleanup = true;
             return;
         }
-        for (auto& s: slots_) s.destroy(s.ctx);
-        slots_.clear();
+        for (auto& s: core_->slots) s.destroy(s.ctx);
+        core_->slots.clear();
     }
 
     // Slots connected by a handler wait for the next emit; slots are copied before
@@ -82,15 +85,17 @@ public:
     // that was running has returned.
     void emit(Args... args) const
     {
+        if (!core_) return;
+        Core& core = *core_;
         EmitFrame frame;
-        frame.outer = frame_;
-        frame_ = &frame;
-        ++emitting_;
-        const auto count = slots_.size();
-        for (decltype(slots_.size()) i = 0; i < count; ++i)
+        frame.outer = core.frame;
+        core.frame = &frame;
+        ++core.emitting;
+        const auto count = core.slots.size();
+        for (decltype(core.slots.size()) i = 0; i < count; ++i)
         {
-            if (slots_[i].dead) continue;
-            const Slot slot = slots_[i];
+            if (core.slots[i].dead) continue;
+            const Slot slot = core.slots[i];
             slot.call(slot.ctx, static_cast<Args>(args)...);
             if (frame.destroyed)
             {
@@ -106,29 +111,31 @@ public:
                 return;
             }
         }
-        frame_ = frame.outer;
-        if (--emitting_ == 0 && pendingCleanup_) removeDead();
+        core.frame = frame.outer;
+        if (--core.emitting == 0 && core.pendingCleanup) core.removeDead();
     }
 
     bool empty() const
     {
-        for (const auto& s: slots_)
+        if (!core_) return true;
+        for (const auto& s: core_->slots)
             if (!s.dead) return false;
         return true;
     }
 
     ~Signal()
     {
-        if (frame_)
+        if (!core_) return;
+        if (core_->frame)
         {
-            frame_->destroyed = true;
-            for (auto& s: slots_) frame_->orphans.push_back(s);
+            core_->frame->destroyed = true;
+            for (auto& s: core_->slots) core_->frame->orphans.push_back(s);
         }
         else
         {
-            for (auto& s: slots_) s.destroy(s.ctx);
+            for (auto& s: core_->slots) s.destroy(s.ctx);
         }
-        slots_.clear();
+        delete core_;
     }
 
     // Non-copyable (owns heap allocations)
@@ -151,39 +158,14 @@ public:
     }
 
 private:
-    void take(Signal& other)
-    {
-        if (other.emitting_ > 0) return;
-        for (auto& s: other.slots_) slots_.push_back(s);
-        other.slots_.clear();
-        if (other.nextId_ > nextId_) nextId_ = other.nextId_;
-    }
-
     struct Slot
     {
         SlotId id;
+        bool dead;
         void* ctx;
         void (*call)(void*, Args...);
         void (*destroy)(void*);
-        bool dead;
     };
-
-    void removeDead() const
-    {
-        for (auto it = slots_.begin(); it != slots_.end();)
-        {
-            if (it->dead)
-            {
-                it->destroy(it->ctx);
-                it = slots_.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        pendingCleanup_ = false;
-    }
 
     struct EmitFrame
     {
@@ -192,11 +174,53 @@ private:
         EmitFrame* outer = nullptr;
     };
 
-    mutable ct::Vector<Slot> slots_;
-    SlotId nextId_ = 1;
-    mutable int emitting_ = 0;
-    mutable bool pendingCleanup_ = false;
-    mutable EmitFrame* frame_ = nullptr;
+    // Made by the first connect: a widget has eight signals and most are never connected, so each costs one pointer.
+    struct Core
+    {
+        ct::Vector<Slot> slots;
+        EmitFrame* frame = nullptr;
+        SlotId nextId = 1;
+        int emitting = 0;
+        bool pendingCleanup = false;
+
+        void removeDead()
+        {
+            for (auto it = slots.begin(); it != slots.end();)
+            {
+                if (it->dead)
+                {
+                    it->destroy(it->ctx);
+                    it = slots.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            pendingCleanup = false;
+        }
+    };
+
+    Core& ensureCore()
+    {
+        if (!core_)
+        {
+            core_ = new Core;
+            core_->slots.reserve(1); // (one slot is the usual case; the vector would start at eight)
+        }
+        return *core_;
+    }
+
+    void take(Signal& other)
+    {
+        if (!other.core_ || other.core_->emitting > 0) return;
+        Core& core = ensureCore();
+        for (auto& s: other.core_->slots) core.slots.push_back(s);
+        other.core_->slots.clear();
+        if (other.core_->nextId > core.nextId) core.nextId = other.core_->nextId;
+    }
+
+    Core* core_ = nullptr;
 };
 
 } // namespace retained

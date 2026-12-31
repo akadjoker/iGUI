@@ -76,6 +76,45 @@ ct::Vector<Symbol> scanSymbols(const ct::Vector<String>& lines, SymbolSyntax syn
 // The same over a whole text, split at '\n' ('\r' is dropped).
 ct::Vector<Symbol> scanSymbols(const String& text, SymbolSyntax syntax);
 
+// Lines [start, oldEnd) of a text that are [start, newEnd) now.
+struct SymbolRange
+{
+    int start = 0;
+    int oldEnd = 0;
+    int newEnd = 0;
+};
+
+// The symbols of a text that is being edited: told which lines changed, it reads only those and what is near them,
+// and gives what scanSymbols would give for the whole text.
+class SymbolIndex
+{
+public:
+    SymbolIndex();
+    ~SymbolIndex();
+    SymbolIndex(const SymbolIndex&) = delete;
+    SymbolIndex& operator=(const SymbolIndex&) = delete;
+
+    // The next update reads everything.
+    void clear();
+    // Lines [line, line + removed) went and `inserted` are in their place.
+    void linesChanged(int line, int removed, int inserted);
+    const ct::Vector<Symbol>& update(const ct::Vector<String>& lines, SymbolSyntax syntax);
+    const ct::Vector<Symbol>& symbols() const { return symbols_; }
+    // How many lines the last update read.
+    int linesRead() const { return linesRead_; }
+
+    struct Tracker;
+
+private:
+    Tracker* tracker_ = nullptr;
+    ct::Vector<Symbol> symbols_;
+    SymbolSyntax syntax_ = SymbolSyntax::None;
+    SymbolRange range_;
+    bool changed_ = false;
+    int lineCount_ = 0;
+    int linesRead_ = 0;
+};
+
 // The innermost class, function or method whose block holds the line, or
 // -1 when the line is at the top level.
 int enclosingSymbol(const ct::Vector<Symbol>& symbols, int line);

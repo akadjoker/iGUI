@@ -5,7 +5,7 @@ a receita do hint nos setters novos, o Chart a guardar double a serio e os resto
 Timeline e PianoRoll), cada um com o seu teste. Este ficheiro diz, por item, o estado, o commit, o teste, a API que ficou (com
 um exemplo de tres linhas), e o que se escolheu onde as notas deixavam a decisao em aberto, com a alternativa, para o dono poder
 desfazer. Regras da ronda: sem `std::` nem cabecalhos da biblioteca standard em codigo novo (a contagem de `std::` por ficheiro
-nao subiu em nenhum), nada abrandar, tudo em scope com MemoryMax=4G, `taskset` nos CPUs 6, 7 e 9 a 11 (o 8 e de outro agente)
+nao subiu em nenhum), nada abrandar, tudo em scope com MemoryMax=4G, `taskset` nos CPUs 6, 7 e 9 a 11 (o 8 estava ocupado)
 e o bench a CPU 7, nenhum teste abre janela (os testes novos sao todos sem janela: a entrada sintetica do item 16 e o
 rasterizador por software).
 

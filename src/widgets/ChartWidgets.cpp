@@ -1,5 +1,9 @@
 #include "ChartWidgets.hpp"
+#include "FitClip.hpp"
+#include "GridSteps.hpp"
 #include "Theme.hpp"
+#include "WidgetApp.hpp"
+#include "SelectionPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +20,26 @@ inline float setupFont(PaintContext& ctx, const Color& color)
     ctx.font.SetBatch(&ctx.text);
     ctx.font.SetColor(color);
     return ctx.font.GetAscender();
+}
+// A title in the middle of the top of a chart, cut with dots when it is wider than the chart.
+inline void paintTitle(PaintContext& ctx, const Rect& b, const String& title, const Color& color)
+{
+    const float asc = setupFont(ctx, color);
+    const float room = Math::max2(0.0f, b.w - 8.0f);
+    const float w = Math::min2(room, ctx.font.GetTextWidth(title.c_str()));
+    ctx.printElided({ b.x + (b.w - w) * 0.5f, b.y, w + 0.5f, b.h }, title, b.y + 4 + asc, asc);
+}
+// Of the grid lines `px` pixels apart, every how many has a number, for numbers to be `room` pixels apart.
+inline int labelEvery(float px, float room)
+{
+    int every = 1;
+    for (const int next: { 2, 5, 10, 20, 50, 100 })
+        if (px * static_cast<float>(every) < room) every = next;
+    return every;
+}
+inline bool hasLabel(float value, float step, int every)
+{
+    return fabsf(remainderf(value, step * static_cast<float>(every))) < step * 0.5f;
 }
 inline float setupFont(PaintContext& ctx, const Color& color, float size)
 {
@@ -51,11 +75,15 @@ GradientEditor::GradientEditor()
 
 void GradientEditor::addStop(float pos, const Color& color)
 {
-    pos = std::clamp(pos, 0.0f, 1.0f);
-    stops_.push_back({ pos, color });
-    sortStops();
+    insertStop(pos, color);
     markDirty();
     emit();
+}
+
+int GradientEditor::insertStop(float pos, const Color& color)
+{
+    stops_.push_back({ pos > 0.0f ? Math::min2(pos, 1.0f) : 0.0f, color }); // (NaN is the start)
+    return placeStop(static_cast<int>(stops_.size()) - 1);
 }
 
 void GradientEditor::removeStop(int idx)
@@ -63,7 +91,10 @@ void GradientEditor::removeStop(int idx)
     if ((int) stops_.size() <= kMinStops) return;
     if (idx < 0 || idx >= (int) stops_.size()) return;
     stops_.erase(stops_.begin() + idx);
-    if (selected_ >= (int) stops_.size()) selected_ = (int) stops_.size() - 1;
+    if (selected_ > idx || selected_ >= (int) stops_.size()) --selected_;
+    if (dragging_ == idx) dragging_ = -1;
+    else if (dragging_ > idx)
+        --dragging_;
     markDirty();
     emit();
 }
@@ -79,8 +110,8 @@ void GradientEditor::setStopColor(int idx, const Color& color)
 void GradientEditor::setStopPos(int idx, float pos)
 {
     if (idx < 0 || idx >= (int) stops_.size()) return;
-    stops_[idx].pos = std::clamp(pos, 0.0f, 1.0f);
-    sortStops();
+    stops_[idx].pos = pos > 0.0f ? Math::min2(pos, 1.0f) : 0.0f;
+    placeStop(idx);
     markDirty();
     emit();
 }
@@ -89,6 +120,7 @@ void GradientEditor::clearStops()
 {
     stops_.clear();
     selected_ = -1;
+    dragging_ = -1;
     markDirty();
 }
 
@@ -132,6 +164,12 @@ Rect GradientEditor::handleRect(int idx) const
 
 int GradientEditor::hitStop(float mx, float my) const
 {
+    // the selected one first: of two at the same place it is the one that was put there
+    if (selected_ >= 0 && selected_ < (int) stops_.size())
+    {
+        const Rect hr = handleRect(selected_);
+        if (mx >= hr.x && mx <= hr.x + hr.w && my >= hr.y && my <= hr.y + hr.h) return selected_;
+    }
     for (int i = 0; i < (int) stops_.size(); ++i)
     {
         const Rect hr = handleRect(i);
@@ -141,10 +179,23 @@ int GradientEditor::hitStop(float mx, float my) const
     return -1;
 }
 
-void GradientEditor::sortStops()
+// Takes a stop whose position changed to its place in the order, with the selection and the drag that are on it or on
+// the ones it passes. Stops at the same position keep their order, so one dragged onto another is still itself.
+int GradientEditor::placeStop(int idx)
 {
-    std::sort(stops_.begin(), stops_.end(),
-            [](const GradientStop& a, const GradientStop& b) { return a.pos < b.pos; });
+    const auto swapWith = [this](int a, int b)
+    {
+        const auto held = stops_[a];
+        stops_[a] = stops_[b];
+        stops_[b] = held;
+        for (int* index: { &selected_, &dragging_ })
+            if (*index == a) *index = b;
+            else if (*index == b)
+                *index = a;
+    };
+    for (; idx > 0 && stops_[idx].pos < stops_[idx - 1].pos; --idx) swapWith(idx, idx - 1);
+    for (; idx + 1 < (int) stops_.size() && stops_[idx].pos > stops_[idx + 1].pos; ++idx) swapWith(idx, idx + 1);
+    return idx;
 }
 
 void GradientEditor::emit()
@@ -281,16 +332,9 @@ void GradientEditor::onMousePress(MouseEvent& e)
     {
         float t = (e.x - br.x) / br.w;
         Color c = sample(t);
-        addStop(t, c);
-        for (int i = 0; i < (int) stops_.size(); ++i)
-        {
-            if (std::fabs(stops_[i].pos - t) < 0.002f)
-            {
-                selected_ = i;
-                break;
-            }
-        }
+        selected_ = insertStop(t, c);
         markDirty();
+        emit(); // (last: a handler may take the editor out of the tree, see WidgetApp::hasGone)
     }
 }
 
@@ -308,16 +352,8 @@ void GradientEditor::onMouseMove(MouseEvent& e)
     t = std::clamp(t, 0.0f, 1.0f);
 
     stops_[dragging_].pos = t;
-    sortStops();
-    for (int i = 0; i < (int) stops_.size(); ++i)
-    {
-        if (std::fabs(stops_[i].pos - t) < 1e-5f)
-        {
-            dragging_ = i;
-            selected_ = i;
-            break;
-        }
-    }
+    placeStop(dragging_);
+    selected_ = dragging_;
     markDirty();
     emit();
 }
@@ -406,6 +442,7 @@ void HistogramWidget::paint(PaintContext& ctx)
 {
     if (!visible_) return;
     const Rect b = absoluteRect();
+    FitClip fit(ctx, b, 300.0f, 80.0f);
 
     // Background
     ctx.fill.SetColor(28, 28, 32, 255);
@@ -419,9 +456,7 @@ void HistogramWidget::paint(PaintContext& ctx)
     // Title
     if (!title_.empty())
     {
-        float asc = setupFont(ctx, Color(200, 200, 200, 255));
-        float tw = ctx.font.GetTextWidth(title_.c_str());
-        ctx.font.Print(title_.c_str(), b.x + (b.w - tw) * 0.5f, b.y + 4 + asc);
+        paintTitle(ctx, b, title_, Color(200, 200, 200, 255));
     }
 
     if (bins_.empty()) return;
@@ -526,6 +561,7 @@ int PlotWidget::addSeries(const String& name, const Color& color, PlotType type)
     s.color = color;
     s.type = type;
     series_.push_back(std::move(s));
+    dataRangeKnown_ = false;
     markDirty();
     return static_cast<int>(series_.size()) - 1;
 }
@@ -535,6 +571,7 @@ void PlotWidget::removeSeries(int idx)
     if (idx >= 0 && idx < (int) series_.size())
     {
         series_.erase(series_.begin() + idx);
+        dataRangeKnown_ = false;
         markDirty();
     }
 }
@@ -542,6 +579,7 @@ void PlotWidget::removeSeries(int idx)
 void PlotWidget::clearSeries()
 {
     series_.clear();
+    dataRangeKnown_ = false;
     markDirty();
 }
 
@@ -549,8 +587,19 @@ void PlotWidget::addPoint(int idx, float y)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values.push_back(y);
+    if (!dataAny_ || !Math::isFinite(y)) dataRangeKnown_ = false;
+    else if (series_[idx].visible)
+    {
+        if (y < dataMin_) dataMin_ = y;
+        if (y > dataMax_) dataMax_ = y;
+    }
     if (maxPoints_ > 0 && (int) series_[idx].values.size() > maxPoints_)
+    {
+        // (the range is looked for again only when the point that goes was at one of its ends)
+        const float gone = series_[idx].values[0];
+        if (!(gone > dataMin_ && gone < dataMax_)) dataRangeKnown_ = false;
         series_[idx].values.erase(series_[idx].values.begin());
+    }
     markDirty();
 }
 
@@ -558,6 +607,7 @@ void PlotWidget::setPoints(int idx, const ct::Vector<float>& ys)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values = ys;
+    dataRangeKnown_ = false;
     markDirty();
 }
 
@@ -565,36 +615,54 @@ void PlotWidget::clearPoints(int idx)
 {
     if (idx < 0 || idx >= (int) series_.size()) return;
     series_[idx].values.clear();
+    dataRangeKnown_ = false;
+    markDirty();
+}
+
+void PlotWidget::setYRange(float yMin, float yMax)
+{
+    autoY_ = false;
+    userY_ = false;
+    fixedY_ = Math::isFinite(yMin) && Math::isFinite(yMax) && yMin != yMax;
+    if (fixedY_)
+    {
+        yMin_ = viewYMin_ = Math::min2(yMin, yMax);
+        yMax_ = viewYMax_ = Math::max2(yMin, yMax);
+    }
     markDirty();
 }
 
 void PlotWidget::computeAutoRange()
 {
     if (!autoY_) return;
-    bool first = true;
-    float lo = 0, hi = 1;
-    for (auto& s: series_)
+    if (!dataRangeKnown_)
     {
-        if (!s.visible) continue;
-        for (float v: s.values)
+        bool first = true;
+        float lo = 0, hi = 1;
+        for (auto& s: series_)
         {
-            if (first)
+            if (!s.visible) continue;
+            for (float v: s.values)
             {
-                lo = hi = v;
-                first = false;
-            }
-            else
-            {
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
+                if (!Math::isFinite(v)) continue;
+                if (first)
+                {
+                    lo = hi = v;
+                    first = false;
+                }
+                else
+                {
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
             }
         }
+        dataAny_ = !first;
+        dataMin_ = lo;
+        dataMax_ = hi;
+        dataRangeKnown_ = true;
     }
-    if (first)
-    {
-        lo = 0;
-        hi = 1;
-    }
+    const float lo = dataAny_ ? dataMin_ : 0.0f, hi = dataAny_ ? dataMax_ : 1.0f;
     float span = hi - lo;
     if (span < 1e-6f) span = 1.0f;
     viewYMin_ = lo - span * 0.05f;
@@ -603,8 +671,8 @@ void PlotWidget::computeAutoRange()
 
 Rect PlotWidget::plotArea(const Rect& b) const
 {
-    return { b.x + kPlotPadL, b.y + kPlotPadT, b.w - kPlotPadL - kPlotPadR,
-        b.h - kPlotPadT - kPlotPadB };
+    return { b.x + kPlotPadL, b.y + kPlotPadT, Math::max2(0.0f, b.w - kPlotPadL - kPlotPadR),
+        Math::max2(0.0f, b.h - kPlotPadT - kPlotPadB) };
 }
 
 float PlotWidget::dataToScreenX(float x, const Rect& pa) const
@@ -637,24 +705,37 @@ void PlotWidget::resetView()
     for (auto& s: series_) maxN = std::max(maxN, (int) s.values.size());
     viewXMin_ = 0;
     viewXMax_ = (float) maxN;
+    if (fixedY_)
+    {
+        viewYMin_ = yMin_;
+        viewYMax_ = yMax_;
+    }
+    else if (userY_)
+        autoY_ = true;
+    userY_ = false;
     computeAutoRange();
     markDirty();
 }
 
 void PlotWidget::paintGrid(PaintContext& ctx, const Rect& pa)
 {
+    if (pa.w < 1.0f || pa.h < 1.0f || !(viewXMax_ > viewXMin_) || !(viewYMax_ > viewYMin_)) return;
     // Y grid lines
     float ySpan = viewYMax_ - viewYMin_;
     float yStep = std::pow(10.0f, std::floor(std::log10(ySpan / 5.0f)));
     float yFirst = std::ceil(viewYMin_ / yStep) * yStep;
 
-    for (float y = yFirst; y <= viewYMax_ + yStep * 0.01f; y += yStep)
+    // (counted: a step under what the float can tell apart, large values close together, never gets to the end)
+    const int yEvery = labelEvery(yStep / ySpan * pa.h, Theme::instance().fontSize + 4.0f);
+    int yLeft = stepLimit(yFirst, viewYMax_ + yStep * 0.01f, yStep, pixelCap(pa.h));
+    for (float y = yFirst; yLeft > 0 && y <= viewYMax_ + yStep * 0.01f; y += yStep, --yLeft)
     {
         float sy = dataToScreenY(y, pa);
         if (sy < pa.y || sy > pa.y + pa.h) continue;
 
         ctx.fill.SetColor(55, 55, 60, 255);
         ctx.fillRect(pa.x, sy, pa.w, 1);
+        if (!hasLabel(y, yStep, yEvery)) continue;
 
         char buf[16];
         if (fabsf(y) < 1e4f && fabsf(y) >= 0.01f) numtext::cformat(buf, sizeof(buf), "%.4g", y);
@@ -669,13 +750,16 @@ void PlotWidget::paintGrid(PaintContext& ctx, const Rect& pa)
     float xStep = std::pow(10.0f, std::floor(std::log10(xSpan / 5.0f)));
     float xFirst = std::ceil(viewXMin_ / xStep) * xStep;
 
-    for (float x = xFirst; x <= viewXMax_ + xStep * 0.01f; x += xStep)
+    const int xEvery = labelEvery(xStep / xSpan * pa.w, 44.0f);
+    int xLeft = stepLimit(xFirst, viewXMax_ + xStep * 0.01f, xStep, pixelCap(pa.w));
+    for (float x = xFirst; xLeft > 0 && x <= viewXMax_ + xStep * 0.01f; x += xStep, --xLeft)
     {
         float sx = dataToScreenX(x, pa);
         if (sx < pa.x || sx > pa.x + pa.w) continue;
 
         ctx.fill.SetColor(55, 55, 60, 255);
         ctx.fillRect(sx, pa.y, 1, pa.h);
+        if (!hasLabel(x, xStep, xEvery)) continue;
 
         char buf[16];
         numtext::cformat(buf, sizeof(buf), "%.4g", x);
@@ -691,10 +775,20 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
         if (!s.visible || s.values.empty()) continue;
         int n = (int) s.values.size();
 
+        // Point i is at x = i: the loops go over the ones in the view, a few more at each side (all of them when the view has no width,
+        // where every point is at the left edge)
+        int from = 0, to = n;
+        if (viewXMax_ - viewXMin_ >= 1e-6f)
+        {
+            from = Math::toInt(viewXMin_, 4, 4, n) - 4;
+            to = Math::toInt(viewXMax_, n, -5, n) + 5;
+            to = Math::max2(from, Math::min2(to, n));
+        }
+
         if (s.type == PlotType::Bar)
         {
             float barW = std::max(1.0f, pa.w / (float) n - 1.0f);
-            for (int i = 0; i < n; ++i)
+            for (int i = from; i < to; ++i)
             {
                 float xi = (float) i;
                 float sx = dataToScreenX(xi, pa);
@@ -703,18 +797,18 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
                 sy0 = std::clamp(sy0, pa.y, pa.y + pa.h);
                 float top = std::min(sy, sy0);
                 float h = std::fabs(sy0 - sy);
-                if (sx < pa.x || sx > pa.x + pa.w) continue;
+                if (sx < pa.x || sx > pa.x + pa.w || !Math::isFinite(sy)) continue;
                 ctx.fill.SetColor(s.color.r, s.color.g, s.color.b, 180);
                 ctx.fillRect(sx - barW * 0.5f, top, barW, h);
             }
         }
         else if (s.type == PlotType::Scatter)
         {
-            for (int i = 0; i < n; ++i)
+            for (int i = from; i < to; ++i)
             {
                 float sx = dataToScreenX((float) i, pa);
                 float sy = dataToScreenY(s.values[i], pa);
-                if (sx < pa.x || sx > pa.x + pa.w) continue;
+                if (sx < pa.x || sx > pa.x + pa.w || !Math::isFinite(sy)) continue;
                 ctx.fill.SetColor(s.color.r, s.color.g, s.color.b, 220);
                 ctx.fillCircle(sx, sy, 3);
             }
@@ -722,7 +816,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
         else
         {
             // Line
-            for (int i = 0; i < n - 1; ++i)
+            for (int i = from; i < to && i < n - 1; ++i)
             {
                 float sx0 = dataToScreenX((float) i, pa);
                 float sy0 = dataToScreenY(s.values[i], pa);
@@ -733,7 +827,7 @@ void PlotWidget::paintSeries(PaintContext& ctx, const Rect& pa)
 
                 float dx = sx1 - sx0, dy = sy1 - sy0;
                 float len = std::sqrt(dx * dx + dy * dy);
-                if (len < 0.5f) continue;
+                if (len < 0.5f || !Math::isFinite(len)) continue;
                 float nx = -dy / len * 1.5f;
                 float ny = dx / len * 1.5f;
 
@@ -773,9 +867,7 @@ void PlotWidget::paintAxes(PaintContext& ctx, const Rect& b, const Rect& pa)
     // Title
     if (!title_.empty())
     {
-        float ascT = setupFont(ctx, Color(210, 210, 210, 255));
-        float tw = ctx.font.GetTextWidth(title_.c_str());
-        ctx.font.Print(title_.c_str(), b.x + (b.w - tw) * 0.5f, b.y + 4 + ascT);
+        paintTitle(ctx, b, title_, Color(210, 210, 210, 255));
     }
 
     // X label
@@ -791,6 +883,7 @@ void PlotWidget::paint(PaintContext& ctx)
 {
     if (!visible_) return;
     const Rect b = absoluteRect();
+    FitClip fit(ctx, b, 200.0f, 100.0f);
     const Rect pa = plotArea(b);
     plotArea_ = pa;
 
@@ -804,8 +897,11 @@ void PlotWidget::paint(PaintContext& ctx)
     ctx.fill.SetColor(20, 20, 24, 255);
     ctx.fillRect(pa.x, pa.y, pa.w, pa.h);
 
-    ctx.pushClip(pa);
+    // (the numbers of the grid are outside the plot area, which would clip them away)
+    ctx.pushClip(b);
     if (showGrid_) paintGrid(ctx, pa);
+    ctx.popClip();
+    ctx.pushClip(pa);
     paintSeries(ctx, pa);
     ctx.popClip();
 
@@ -846,6 +942,7 @@ void PlotWidget::onMouseMove(MouseEvent& e)
     viewXMax_ = viewXMin_ + spanX;
     viewYMin_ = panViewY0_ + dyData;
     viewYMax_ = viewYMin_ + spanY;
+    userY_ = userY_ || autoY_;
     autoY_ = false;
     markDirty();
 }
@@ -853,17 +950,25 @@ void PlotWidget::onMouseMove(MouseEvent& e)
 void PlotWidget::onMouseScroll(MouseEvent& e)
 {
     const Rect pa = plotArea_;
-    if (pa.w < 1) return;
+    if (pa.w < 1 || pa.h < 1) return;
 
+    if (e.scrollY == 0.0f) return;
     float factor = (e.scrollY > 0) ? 0.85f : 1.0f / 0.85f;
 
     float mx = screenToDataX(e.x, pa);
     float my = screenToDataY(e.y, pa);
 
-    viewXMin_ = mx + (viewXMin_ - mx) * factor;
-    viewXMax_ = mx + (viewXMax_ - mx) * factor;
-    viewYMin_ = my + (viewYMin_ - my) * factor;
-    viewYMax_ = my + (viewYMax_ - my) * factor;
+    // (a view narrower than what a float tells apart, or without end, has nothing to show: that side stays)
+    const auto zoomSide = [factor](float& lo, float& hi, float at) {
+        const float a = at + (lo - at) * factor, b = at + (hi - at) * factor;
+        const float least = Math::max2(1e-5f, Math::max2(fabsf(a), fabsf(b)) * 1e-5f);
+        if (!Math::isFinite(a) || !Math::isFinite(b) || (factor < 1.0f && b - a < least) || b - a > 1e30f) return;
+        lo = a;
+        hi = b;
+    };
+    zoomSide(viewXMin_, viewXMax_, mx);
+    zoomSide(viewYMin_, viewYMax_, my);
+    userY_ = userY_ || autoY_;
     autoY_ = false;
     markDirty();
 }
@@ -888,6 +993,15 @@ void CurveEditor::removeCurve(int curveId)
     if (curveId >= 0 && curveId < (int) curves_.size())
     {
         curves_.erase(curves_.begin() + curveId);
+        eachRef([curveId](CurveKeyRef& r)
+                {
+                    if (r.curve == curveId) return false;
+                    if (r.curve > curveId) --r.curve;
+                    return true;
+                });
+        if (dragCurve_ == curveId) endKeyDrag();
+        else if (dragCurve_ > curveId)
+            --dragCurve_;
         markDirty();
     }
 }
@@ -895,6 +1009,10 @@ void CurveEditor::removeCurve(int curveId)
 void CurveEditor::clearCurves()
 {
     curves_.clear();
+    drag_.clear();
+    undo_.clear();
+    selBefore_.clear();
+    endKeyDrag();
     markDirty();
 }
 
@@ -911,6 +1029,12 @@ int CurveEditor::addKey(int curveId, float time, float value)
             [](const CurveKey& a, const CurveKey& b) { return a.time < b.time; });
     int idx = static_cast<int>(it - keys.begin());
     keys.insert(it, k);
+    eachRef([curveId, idx](CurveKeyRef& r)
+            {
+                if (r.curve == curveId && r.key >= idx) ++r.key;
+                return true;
+            });
+    if (dragCurve_ == curveId && dragKey_ >= idx) ++dragKey_;
 
     autoTangents(curves_[curveId], idx);
     if (idx > 0) autoTangents(curves_[curveId], idx - 1);
@@ -927,6 +1051,22 @@ void CurveEditor::removeKey(int curveId, int keyIdx)
     auto& keys = curves_[curveId].keys;
     if (keyIdx < 0 || keyIdx >= (int) keys.size()) return;
     keys.erase(keys.begin() + keyIdx);
+    eachRef([curveId, keyIdx](CurveKeyRef& r)
+            {
+                if (r.curve != curveId) return true;
+                if (r.key == keyIdx) return false;
+                if (r.key > keyIdx) --r.key;
+                return true;
+            });
+    if (dragCurve_ == curveId)
+    {
+        if (dragKey_ == keyIdx) endKeyDrag();
+        else if (dragKey_ > keyIdx)
+            --dragKey_;
+    }
+    // the two that are neighbours now
+    autoTangents(curves_[curveId], keyIdx - 1);
+    autoTangents(curves_[curveId], keyIdx);
     markDirty();
     onKeyRemoved.emit(curveId, keyIdx);
 }
@@ -938,9 +1078,42 @@ void CurveEditor::setKey(int curveId, int keyIdx, float time, float value)
     if (keyIdx < 0 || keyIdx >= (int) keys.size()) return;
     keys[keyIdx].time = time;
     keys[keyIdx].value = value;
-    autoTangents(curves_[curveId], keyIdx);
+    // Keys are in time order, the curve is evaluated between neighbours: the key goes to its place, the drag with it.
+    const int from = keyIdx;
+    const auto pass = [&](int to)
+    {
+        const auto held = keys[keyIdx];
+        keys[keyIdx] = keys[to];
+        keys[to] = held;
+        eachRef([curveId, keyIdx, to](CurveKeyRef& r)
+                {
+                    if (r.curve == curveId && r.key == keyIdx) r.key = to;
+                    else if (r.curve == curveId && r.key == to)
+                        r.key = keyIdx;
+                    return true;
+                });
+        if (dragCurve_ == curveId)
+        {
+            if (dragKey_ == keyIdx) dragKey_ = to;
+            else if (dragKey_ == to)
+                dragKey_ = keyIdx;
+        }
+        keyIdx = to;
+    };
+    while (keyIdx > 0 && keys[keyIdx].time < keys[keyIdx - 1].time) pass(keyIdx - 1);
+    while (keyIdx + 1 < (int) keys.size() && keys[keyIdx].time > keys[keyIdx + 1].time) pass(keyIdx + 1);
+    for (int i = (from < keyIdx ? from : keyIdx) - 1; i <= (from < keyIdx ? keyIdx : from) + 1; ++i) autoTangents(curves_[curveId], i);
     markDirty();
     onKeyChanged.emit(curveId, keyIdx, time, value);
+}
+
+void CurveEditor::endKeyDrag()
+{
+    dragging_ = false;
+    dragCurve_ = -1;
+    dragKey_ = -1;
+    drag_.clear();
+    undo_.clear();
 }
 
 void CurveEditor::setViewRange(float minT, float maxT, float minV, float maxV)
@@ -960,12 +1133,14 @@ void CurveEditor::fitView()
     {
         for (auto& k: c.keys)
         {
-            tMin = std::min(tMin, k.time);
-            tMax = std::max(tMax, k.time);
+            const float time = static_cast<float>(k.time);
+            tMin = Math::min2(tMin, time);
+            tMax = Math::max2(tMax, time);
             vMin = std::min(vMin, k.value);
             vMax = std::max(vMax, k.value);
         }
     }
+    if (tMax < tMin) return; // no keys to fit
     float tPad = std::max(0.1f, (tMax - tMin) * 0.1f);
     float vPad = std::max(0.1f, (vMax - vMin) * 0.1f);
     setViewRange(tMin - tPad, tMax + tPad, vMin - vPad, vMax + vPad);
@@ -975,28 +1150,30 @@ float CurveEditor::timeToX(float t) const
 {
     Rect b = absoluteRect();
     float margin = 40;
-    return b.x + margin + (t - viewMinT_) / (viewMaxT_ - viewMinT_) * (b.w - margin * 2);
+    const float span = viewMaxT_ - viewMinT_;
+    return b.x + margin + (span != 0.0f ? (t - viewMinT_) / span : 0.0f) * (b.w - margin * 2);
 }
 
 float CurveEditor::valueToY(float v) const
 {
     Rect b = absoluteRect();
     float margin = 24;
-    return b.y + b.h - margin - (v - viewMinV_) / (viewMaxV_ - viewMinV_) * (b.h - margin * 2);
+    const float span = viewMaxV_ - viewMinV_;
+    return b.y + b.h - margin - (span != 0.0f ? (v - viewMinV_) / span : 0.0f) * (b.h - margin * 2);
 }
 
 float CurveEditor::xToTime(float x) const
 {
     Rect b = absoluteRect();
     float margin = 40;
-    return viewMinT_ + (x - b.x - margin) / (b.w - margin * 2) * (viewMaxT_ - viewMinT_);
+    return viewMinT_ + (x - b.x - margin) / Math::max2(1.0f, b.w - margin * 2) * (viewMaxT_ - viewMinT_);
 }
 
 float CurveEditor::yToValue(float y) const
 {
     Rect b = absoluteRect();
     float margin = 24;
-    return viewMinV_ + (b.y + b.h - margin - y) / (b.h - margin * 2) * (viewMaxV_ - viewMinV_);
+    return viewMinV_ + (b.y + b.h - margin - y) / Math::max2(1.0f, b.h - margin * 2) * (viewMaxV_ - viewMinV_);
 }
 
 float CurveEditor::snap(float val, float grid) const
@@ -1085,13 +1262,12 @@ void CurveEditor::autoTangentsAt(ct::Vector<CurveKey>& keys, int idx, bool monot
     k.tanOutY = k.tanOutX * slope;
 }
 
-static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, float t)
+static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, double t)
 {
-    float dt = k1.time - k0.time;
-    if (std::fabs(dt) < 1e-8f) return k0.value;
+    const double dt = k1.time - k0.time;
+    if (fabs(dt) < 1e-8) return k0.value;
 
-    float u = (t - k0.time) / dt;
-    u = std::max(0.0f, std::min(1.0f, u));
+    const float u = Math::max2(0.0f, Math::min2(1.0f, static_cast<float>((t - k0.time) / dt)));
 
     float p0 = k0.value;
     float p1 = k0.value + k0.tanOutY;
@@ -1102,7 +1278,7 @@ static float evalSegmentKeys(const CurveKey& k0, const CurveKey& k1, float t)
     return iu * iu * iu * p0 + 3 * iu * iu * u * p1 + 3 * iu * u * u * p2 + u * u * u * p3;
 }
 
-float CurveEditor::evalSegment(const CurveKey& k0, const CurveKey& k1, float t) const
+float CurveEditor::evalSegment(const CurveKey& k0, const CurveKey& k1, double t) const
 {
     return evalSegmentKeys(k0, k1, t);
 }
@@ -1113,7 +1289,7 @@ float CurveEditor::evaluate(int curveId, float time) const
     return evaluateKeys(curves_[curveId].keys, time);
 }
 
-float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, float time)
+float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, double time)
 {
     if (keys.empty()) return 0;
     if (keys.size() == 1) return keys[0].value;
@@ -1121,7 +1297,17 @@ float CurveEditor::evaluateKeys(const ct::Vector<CurveKey>& keys, float time)
     if (time <= keys.front().time) return keys.front().value;
     if (time >= keys.back().time) return keys.back().value;
 
-    for (int i = 0; i + 1 < (int) keys.size(); ++i)
+    // Keys are in time order: the first one at or past the time ends its segment
+    size_t low = 1, high = keys.size() - 1;
+    while (low < high)
+    {
+        const size_t middle = (low + high) / 2;
+        if (keys[middle].time < time) low = middle + 1;
+        else high = middle;
+    }
+    if (time >= keys[low - 1].time && time <= keys[low].time) return evalSegmentKeys(keys[low - 1], keys[low], time);
+
+    for (int i = 0; i + 1 < (int) keys.size(); ++i) // (they are not, or the time is not a number)
     {
         if (time >= keys[i].time && time <= keys[i + 1].time)
             return evalSegmentKeys(keys[i], keys[i + 1], time);
@@ -1146,6 +1332,9 @@ CurveEditor::HitResult CurveEditor::hitTest(float mx, float my) const
 
             if (k.selected)
             {
+                // (multiSelect: the handle of an end key lies on the key, and the key is what is dragged)
+                if (multi_ && fabsf(mx - kx) + fabsf(my - ky) < 3.0f) return { ci, ki, false, false };
+
                 float tix = timeToX(k.time + k.tanInX);
                 float tiy = valueToY(k.value + k.tanInY);
                 if ((mx - tix) * (mx - tix) + (my - tiy) * (my - tiy) < tanHitR * tanHitR)
@@ -1182,11 +1371,18 @@ void CurveEditor::onMousePress(MouseEvent& e)
 
     auto hit = hitTest(e.x, e.y);
 
-    if (doubleClickEdit_ && e.clickCount >= 2 && !curves_.empty())
+    // (with multiSelect a quick second Ctrl or Shift click is a selection, not an edit)
+    if (doubleClickEdit_ && e.clickCount >= 2 && !curves_.empty() && !(multi_ && (e.ctrl || e.shift)))
     {
         if (hit.curve >= 0 && !hit.tangent)
         {
+            const bool wasSelected = multi_ && curves_[hit.curve].keys[hit.key].selected;
+            WidgetApp& app = WidgetApp::instance();
+            const uint32_t seen = app.deletions();
+            e.consumed = true;
             removeKey(hit.curve, hit.key);
+            if (wasSelected && !app.hasGone(this, seen)) keySelectionChanged.emit();
+            return;
         }
         else if (hit.curve < 0)
         {
@@ -1199,6 +1395,12 @@ void CurveEditor::onMousePress(MouseEvent& e)
             addKey(0, t, v);
         }
         e.consumed = true;
+        return;
+    }
+
+    if (multi_)
+    {
+        pressMulti(e, hit);
         return;
     }
 
@@ -1236,6 +1438,13 @@ void CurveEditor::onMousePress(MouseEvent& e)
 
 void CurveEditor::onMouseRelease(MouseEvent& e)
 {
+    // (the release of any button ends the capture, so it ends the gesture too; the one of a pan does not)
+    if (selGesture_ && !(panning_ && e.button == 1))
+    {
+        e.consumed = true;
+        endSelectGesture();
+        return;
+    }
     if (panning_)
     {
         panning_ = false;
@@ -1260,8 +1469,8 @@ void CurveEditor::onMouseMove(MouseEvent& e)
 
         Rect b = absoluteRect();
         float margin = 40;
-        float tPerPx = (panStartMaxT_ - panStartMinT_) / (b.w - margin * 2);
-        float vPerPx = (panStartMaxV_ - panStartMinV_) / (b.h - 48);
+        float tPerPx = (panStartMaxT_ - panStartMinT_) / Math::max2(1.0f, b.w - margin * 2);
+        float vPerPx = (panStartMaxV_ - panStartMinV_) / Math::max2(1.0f, b.h - 48);
 
         viewMinT_ = panStartMinT_ - dx * tPerPx;
         viewMaxT_ = panStartMaxT_ - dx * tPerPx;
@@ -1272,14 +1481,44 @@ void CurveEditor::onMouseMove(MouseEvent& e)
         return;
     }
 
+    if (selGesture_ && (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f) reduce_ = false;
+    if (boxPress_)
+    {
+        boxX_ = e.x;
+        boxY_ = e.y;
+        boxing_ = boxing_ || (e.x - pressX_) * (e.x - pressX_) + (e.y - pressY_) * (e.y - pressY_) >= 9.0f;
+        if (boxing_) markDirty();
+        e.consumed = true;
+        return;
+    }
+
     if (!dragging_) return;
     e.consumed = true;
+    if (dragCurve_ < 0 || dragCurve_ >= (int) curves_.size() || dragKey_ < 0 ||
+            dragKey_ >= (int) curves_[dragCurve_].keys.size())
+    {
+        endKeyDrag(); // (the application changed the keys itself, through curve())
+        return;
+    }
 
     float t = xToTime(e.x);
     float v = yToValue(e.y);
 
     if (snapTime_ > 0) t = snap(t, snapTime_);
     if (snapValue_ > 0) v = snap(v, snapValue_);
+
+    if (multi_ && !dragTangent_)
+    {
+        // (a pointer that trembles on a selected key is a click)
+        if (reduce_ || !Math::isFinite(t) || !Math::isFinite(v)) return;
+        for (const KeyState& d: drag_)
+            if (d.ref.curve == dragCurve_ && d.ref.key == dragKey_)
+            {
+                moveGroup(static_cast<double>(t) - d.was.time, v - d.was.value);
+                return;
+            }
+        return;
+    }
 
     auto& k = curves_[dragCurve_].keys[dragKey_];
 
@@ -1328,8 +1567,8 @@ void CurveEditor::onMouseMove(MouseEvent& e)
             v = std::max(limMinV_, std::min(limMaxV_, v));
         }
         // Keys stay in time order, the curve is evaluated between neighbours.
-        if (dragKey_ > 0) t = std::max(t, all[dragKey_ - 1].time + 0.001f);
-        if (dragKey_ + 1 < (int) all.size()) t = std::min(t, all[dragKey_ + 1].time - 0.001f);
+        if (dragKey_ > 0) t = Math::max2(t, static_cast<float>(all[dragKey_ - 1].time) + 0.001f);
+        if (dragKey_ + 1 < (int) all.size()) t = Math::min2(t, static_cast<float>(all[dragKey_ + 1].time) - 0.001f);
         k.time = t;
         k.value = v;
         autoTangents(curves_[dragCurve_], dragKey_);
@@ -1341,18 +1580,405 @@ void CurveEditor::onMouseMove(MouseEvent& e)
     onKeyChanged.emit(dragCurve_, dragKey_, k.time, k.value);
 }
 
+// ---- selection (multiSelect) ----
+
+void CurveEditor::setMultiSelect(bool on)
+{
+    acceptsFocus_ = on;
+    if (multi_ == on) return;
+    if (!on) clearKeySelection();
+    multi_ = on;
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+}
+
+bool CurveEditor::keyExists(const CurveKeyRef& r) const
+{
+    return r.curve >= 0 && r.curve < static_cast<int>(curves_.size()) && r.key >= 0 &&
+            r.key < static_cast<int>(curves_[r.curve].keys.size());
+}
+
+void CurveEditor::listSelected(ct::Vector<KeyState>& out, bool visibleOnly) const
+{
+    out.clear();
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+    {
+        if (visibleOnly && !curves_[c].visible) continue;
+        const auto& keys = curves_[c].keys;
+        for (int k = 0; k < static_cast<int>(keys.size()); ++k)
+            if (keys[k].selected) out.push_back({ { c, k }, keys[k] });
+    }
+}
+
+void CurveEditor::selectedKeys(ct::Vector<CurveKeyRef>& out) const
+{
+    out.clear();
+    if (!multi_) return;
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+        for (int k = 0; k < static_cast<int>(curves_[c].keys.size()); ++k)
+            if (curves_[c].keys[k].selected) out.push_back({ c, k });
+}
+
+bool CurveEditor::selectOnly(const ct::Vector<KeyState>& keys)
+{
+    ct::Vector<KeyState> before, after;
+    listSelected(before, false);
+    for (auto& c: curves_)
+        for (auto& k: c.keys) k.selected = false;
+    for (const KeyState& s: keys)
+        if (keyExists(s.ref)) curves_[s.ref.curve].keys[s.ref.key].selected = true;
+    listSelected(after, false);
+    bool same = before.size() == after.size();
+    for (size_t i = 0; same && i < before.size(); ++i)
+        same = before[i].ref.curve == after[i].ref.curve && before[i].ref.key == after[i].ref.key;
+    if (!same) markDirty();
+    return !same;
+}
+
+void CurveEditor::setSelectedKeys(const ct::Vector<CurveKeyRef>& refs)
+{
+    if (!multi_) return;
+    ct::Vector<KeyState> keys;
+    for (const CurveKeyRef& r: refs) keys.push_back({ r, {} });
+    selectOnly(keys);
+    if (selGesture_) listSelected(selBefore_, false); // (not the gesture's doing)
+}
+
+void CurveEditor::selectAllKeys()
+{
+    if (!multi_) return;
+    ct::Vector<KeyState> keys;
+    for (int c = 0; c < static_cast<int>(curves_.size()); ++c)
+        if (curves_[c].visible)
+            for (int k = 0; k < static_cast<int>(curves_[c].keys.size()); ++k) keys.push_back({ { c, k }, {} });
+    selectOnly(keys);
+    if (selGesture_) listSelected(selBefore_, false);
+}
+
+void CurveEditor::clearKeySelection()
+{
+    if (!multi_) return;
+    selectOnly({});
+}
+
+bool CurveEditor::selectionDiffers() const
+{
+    ct::Vector<KeyState> now;
+    listSelected(now, false);
+    if (now.size() != selBefore_.size()) return true;
+    for (size_t i = 0; i < now.size(); ++i)
+        if (now[i].ref.curve != selBefore_[i].ref.curve || now[i].ref.key != selBefore_[i].ref.key) return true;
+    return false;
+}
+
+// What a move of the selection starts from.
+void CurveEditor::collectMoved()
+{
+    listSelected(drag_, true);
+    undo_.clear();
+    for (const KeyState& d: drag_)
+        for (int k = d.ref.key - 1; k <= d.ref.key + 1; ++k)
+            if (keyExists({ d.ref.curve, k })) undo_.push_back({ { d.ref.curve, k }, curves_[d.ref.curve].keys[k] });
+}
+
+void CurveEditor::pressMulti(MouseEvent& e, const HitResult& hit)
+{
+    // (a gesture whose release never came leaves nothing behind)
+    drag_.clear();
+    undo_.clear();
+    listSelected(selBefore_, false);
+    dragging_ = reduce_ = boxPress_ = boxing_ = false;
+    selGesture_ = true;
+    pressX_ = boxX_ = e.x;
+    pressY_ = boxY_ = e.y;
+    e.consumed = true;
+
+    if (hit.curve < 0)
+    {
+        boxPress_ = true;
+        if (!e.ctrl && !e.shift) selectOnly({});
+        return;
+    }
+    CurveKey& key = curves_[hit.curve].keys[hit.key];
+    dragTangent_ = hit.tangent;
+    dragTanIn_ = hit.tanIn;
+    if (hit.tangent)
+        undo_.push_back({ { hit.curve, hit.key }, key });
+    else
+    {
+        if (e.ctrl) key.selected = !key.selected;
+        else if (e.shift)
+            key.selected = true;
+        else if (!key.selected)
+        {
+            selectOnly({});
+            key.selected = true;
+        }
+        else
+        {
+            ct::Vector<KeyState> now;
+            listSelected(now, false);
+            reduce_ = now.size() > 1;
+        }
+        markDirty();
+        if (!key.selected) return; // (toggled off: nothing to drag)
+        collectMoved();
+    }
+    dragging_ = true;
+    dragCurve_ = hit.curve;
+    dragKey_ = hit.key;
+    dragStartX_ = e.x;
+    dragStartY_ = e.y;
+}
+
+// The keys of drag_ to where they were plus (dt, dv), as far as all of them can go: no further than an unselected
+// neighbour (so the keys stay in time order) and the limits.
+bool CurveEditor::moveGroup(double dt, float dv)
+{
+    double lowT = -1.0e30, highT = 1.0e30;
+    float lowV = -1.0e30f, highV = 1.0e30f;
+    for (const KeyState& d: drag_)
+    {
+        if (!keyExists(d.ref))
+        {
+            endKeyDrag(); // (the application changed the keys itself, through curve())
+            return false;
+        }
+        const auto& keys = curves_[d.ref.curve].keys;
+        const int k = d.ref.key;
+        if (k > 0 && !keys[k - 1].selected) lowT = fmax(lowT, keys[k - 1].time + 0.001 - d.was.time);
+        if (k + 1 < static_cast<int>(keys.size()) && !keys[k + 1].selected) highT = fmin(highT, keys[k + 1].time - 0.001 - d.was.time);
+        if (limited_)
+        {
+            lowT = fmax(lowT, limMinT_ - d.was.time);
+            highT = fmin(highT, limMaxT_ - d.was.time);
+            lowV = fmaxf(lowV, limMinV_ - d.was.value);
+            highV = fminf(highV, limMaxV_ - d.was.value);
+        }
+    }
+    // (a key already past a neighbour or a limit is not pushed, it just goes no further)
+    dt = fmax(fmin(dt, fmax(highT, 0.0)), fmin(lowT, 0.0));
+    dv = fmaxf(fminf(dv, fmaxf(highV, 0.0f)), fminf(lowV, 0.0f));
+    bool changed = false;
+    for (const KeyState& d: drag_)
+    {
+        CurveKey& k = curves_[d.ref.curve].keys[d.ref.key];
+        const double time = d.was.time + dt;
+        const float value = d.was.value + dv;
+        changed = changed || k.time != time || k.value != value;
+        k.time = time;
+        k.value = value;
+    }
+    if (!changed) return false;
+    for (const KeyState& d: drag_)
+        for (int k = d.ref.key - 1; k <= d.ref.key + 1; ++k) autoTangents(curves_[d.ref.curve], k);
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t i = drag_.size(); i > 0; --i)
+    {
+        if (i > drag_.size() || !keyExists(drag_[i - 1].ref)) continue; // (a handler removed keys)
+        const CurveKeyRef r = drag_[i - 1].ref;
+        const CurveKey& k = curves_[r.curve].keys[r.key];
+        if (app.emitGone(this, onKeyChanged, r.curve, r.key, static_cast<float>(k.time), k.value)) return true;
+    }
+    return false;
+}
+
+void CurveEditor::endSelectGesture()
+{
+    if (boxing_)
+    {
+        const float x0 = Math::min2(pressX_, boxX_), x1 = Math::max2(pressX_, boxX_);
+        const float y0 = Math::min2(pressY_, boxY_), y1 = Math::max2(pressY_, boxY_);
+        for (auto& c: curves_)
+        {
+            if (!c.visible) continue;
+            for (auto& k: c.keys)
+            {
+                const float x = timeToX(k.time), y = valueToY(k.value);
+                if (x >= x0 && x <= x1 && y >= y0 && y <= y1) k.selected = true;
+            }
+        }
+    }
+    if (reduce_ && keyExists({ dragCurve_, dragKey_ }))
+    {
+        ct::Vector<KeyState> one;
+        one.push_back({ { dragCurve_, dragKey_ }, {} });
+        selectOnly(one);
+    }
+    const bool changed = selectionDiffers();
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+    if (changed) keySelectionChanged.emit();
+}
+
+// Escape during a drag: the keys and the selection as they were when the button went down. The keys that had moved
+// are told again, as they were told on the way.
+void CurveEditor::cancelGesture()
+{
+    ct::Vector<KeyState> back;
+    for (const KeyState& u: undo_)
+    {
+        if (!keyExists(u.ref)) continue;
+        CurveKey& k = curves_[u.ref.curve].keys[u.ref.key];
+        const bool differs = k.time != u.was.time || k.value != u.was.value || k.tanInX != u.was.tanInX || k.tanInY != u.was.tanInY ||
+                k.tanOutX != u.was.tanOutX || k.tanOutY != u.was.tanOutY;
+        const bool moved = dragTangent_ ? differs : k.time != u.was.time || k.value != u.was.value;
+        k = u.was;
+        if (moved) back.push_back(u);
+    }
+    selectOnly(selBefore_);
+    endKeyDrag();
+    selBefore_.clear();
+    selGesture_ = reduce_ = boxPress_ = boxing_ = false;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    for (size_t i = back.size(); i > 0; --i)
+    {
+        const CurveKeyRef r = back[i - 1].ref;
+        if (!keyExists(r)) continue;
+        const CurveKey& k = curves_[r.curve].keys[r.key];
+        if (app.emitGone(this, onKeyChanged, r.curve, r.key, static_cast<float>(k.time), k.value)) return;
+    }
+}
+
+void CurveEditor::deleteSelected()
+{
+    ct::Vector<KeyState> picked;
+    listSelected(picked, true);
+    if (onKeyRemoved.empty())
+    {
+        // nobody to tell key by key: one pass for each curve
+        for (auto& c: curves_)
+        {
+            if (!c.visible) continue;
+            ct::Vector<int> gaps;
+            size_t to = 0;
+            for (size_t i = 0; i < c.keys.size(); ++i)
+            {
+                if (!c.keys[i].selected) c.keys[to++] = c.keys[i];
+                else if (gaps.empty() || gaps.back() != static_cast<int>(to))
+                    gaps.push_back(static_cast<int>(to));
+            }
+            while (c.keys.size() > to) c.keys.pop_back();
+            for (int g: gaps)
+            {
+                autoTangents(c, g - 1);
+                autoTangents(c, g);
+            }
+        }
+        markDirty();
+    }
+    else
+    {
+        WidgetApp& app = WidgetApp::instance();
+        for (size_t i = picked.size(); i > 0; --i)
+        {
+            const CurveKeyRef r = picked[i - 1].ref;
+            if (!keyExists(r) || !curves_[r.curve].keys[r.key].selected) continue; // (a handler changed them)
+            const uint32_t seen = app.deletions();
+            removeKey(r.curve, r.key);
+            if (app.hasGone(this, seen)) return;
+        }
+    }
+    keySelectionChanged.emit();
+}
+
+void CurveEditor::onKeyPress(KeyEvent& e)
+{
+    if (!multi_ || !focused_ || !isEnabledInTree() || e.alt) return;
+    if (e.key == ig::retained::Key::Escape)
+    {
+        if (selGesture_)
+        {
+            e.consumed = true;
+            cancelGesture();
+            return;
+        }
+        ct::Vector<KeyState> now;
+        listSelected(now, false);
+        if (now.empty()) return;
+        e.consumed = true;
+        selectOnly({});
+        keySelectionChanged.emit();
+        return;
+    }
+    const bool all = e.ctrl && e.key == ig::retained::Key::A;
+    const bool fit = !e.ctrl && e.key == ig::retained::Key::F;
+    const bool remove = !e.ctrl && (e.key == ig::retained::Key::Delete || e.key == ig::retained::Key::Backspace);
+    int across = 0, up = 0;
+    if (!e.ctrl)
+    {
+        if (e.key == ig::retained::Key::Left) across = -1;
+        else if (e.key == ig::retained::Key::Right)
+            across = 1;
+        else if (e.key == ig::retained::Key::Up)
+            up = 1;
+        else if (e.key == ig::retained::Key::Down)
+            up = -1;
+    }
+    if (!all && !fit && !remove && !across && !up) return;
+    ct::Vector<KeyState> picked;
+    listSelected(picked, true);
+    if (!all && !fit && picked.empty()) return;
+    e.consumed = true;
+    if (selGesture_) return; // (not under the pointer's feet)
+    if (fit) fitView();
+    else if (all)
+    {
+        listSelected(selBefore_, false);
+        selectAllKeys();
+        const bool changed = selectionDiffers();
+        selBefore_.clear();
+        if (changed) keySelectionChanged.emit();
+    }
+    else if (remove)
+        deleteSelected();
+    else
+    {
+        const float stepT = snapTime_ > 0 ? snapTime_ : fabsf(viewMaxT_ - viewMinT_) * 0.01f;
+        const float stepV = snapValue_ > 0 ? snapValue_ : fabsf(viewMaxV_ - viewMinV_) * 0.01f;
+        if (!Math::isFinite(stepT) || !Math::isFinite(stepV)) return;
+        collectMoved();
+        if (moveGroup(static_cast<double>(stepT) * across, stepV * static_cast<float>(up))) return;
+        drag_.clear();
+        undo_.clear();
+    }
+}
+
+void CurveEditor::paintSelectionBox(PaintContext& ctx, const Rect& b) const
+{
+    const float x0 = Math::max2(Math::min2(pressX_, boxX_), b.x), x1 = Math::min2(Math::max2(pressX_, boxX_), b.x + b.w);
+    const float y0 = Math::max2(Math::min2(pressY_, boxY_), b.y), y1 = Math::min2(Math::max2(pressY_, boxY_), b.y + b.h);
+    if (!(x1 > x0 && y1 > y0)) return;
+    paintSelectionRect(ctx, x0, y0, x1, y1);
+}
+
 void CurveEditor::onMouseScroll(MouseEvent& e)
 {
     float mx = e.x, my = e.y;
     float tAtMouse = xToTime(mx);
     float vAtMouse = yToValue(my);
 
+    if (e.scrollY == 0.0f) return;
     float zoomFactor = (e.scrollY > 0) ? 0.9f : 1.1f;
 
-    viewMinT_ = tAtMouse + (viewMinT_ - tAtMouse) * zoomFactor;
-    viewMaxT_ = tAtMouse + (viewMaxT_ - tAtMouse) * zoomFactor;
-    viewMinV_ = vAtMouse + (viewMinV_ - vAtMouse) * zoomFactor;
-    viewMaxV_ = vAtMouse + (viewMaxV_ - vAtMouse) * zoomFactor;
+    // Each axis stops where the float it is told in runs out, or where there is nothing more to see.
+    const auto zoom = [zoomFactor](float& lo, float& hi, float at)
+    {
+        const float newLo = at + (lo - at) * zoomFactor, newHi = at + (hi - at) * zoomFactor;
+        const float span = newHi - newLo;
+        const float least = Math::max2(1e-6f, Math::max2(fabsf(newLo), fabsf(newHi)) * 1e-5f);
+        if (zoomFactor < 1.0f ? !(span > least) : !(span < 1e12f)) return;
+        lo = newLo;
+        hi = newHi;
+    };
+    zoom(viewMinT_, viewMaxT_, tAtMouse);
+    zoom(viewMinV_, viewMaxV_, vAtMouse);
 
     markDirty();
     e.consumed = true;
@@ -1373,6 +1999,7 @@ void CurveEditor::paint(PaintContext& ctx)
     paintCurves(ctx, b);
     paintKeys(ctx, b);
     if (showPlayhead_) paintPlayhead(ctx, b);
+    if (boxing_) paintSelectionBox(ctx, b);
 
     // Border
     ctx.fill.SetColor(50, 52, 58, 255);
@@ -1404,7 +2031,8 @@ void CurveEditor::paintGrid(PaintContext& ctx, const Rect& b)
 
     // Time grid (vertical lines)
     float tStart = std::floor(viewMinT_ / tStep) * tStep;
-    for (float t = tStart; t <= viewMaxT_; t += tStep)
+    int tLeft = stepLimit(tStart, viewMaxT_, tStep, pixelCap(b.w));
+    for (float t = tStart; tLeft > 0 && t <= viewMaxT_; t += tStep, --tLeft)
     {
         float x = timeToX(t);
         if (x < b.x + 40 || x > b.x + b.w - 40) continue;
@@ -1421,7 +2049,8 @@ void CurveEditor::paintGrid(PaintContext& ctx, const Rect& b)
 
     // Value grid (horizontal lines)
     float vStart = std::floor(viewMinV_ / vStep) * vStep;
-    for (float v = vStart; v <= viewMaxV_; v += vStep)
+    int vLeft = stepLimit(vStart, viewMaxV_, vStep, pixelCap(b.h));
+    for (float v = vStart; vLeft > 0 && v <= viewMaxV_; v += vStep, --vLeft)
     {
         float y = valueToY(v);
         if (y < b.y || y > b.y + b.h - 24) continue;
@@ -1486,11 +2115,26 @@ void CurveEditor::paintKeys(PaintContext& ctx, const Rect& b)
         auto& c = curves_[ci];
         if (!c.visible) continue;
 
+        // More keys than pixels across cannot be told apart: one diamond for each 3 pixels each way then
+        const int cols = static_cast<int>(Math::sane(b.w / 3.0f, 1.0f, 1.0f, 4096.0f)) + 1, rows = static_cast<int>(Math::sane(b.h / 3.0f, 1.0f, 1.0f, 4096.0f)) + 1;
+        const bool crowded = static_cast<float>(c.keys.size()) > b.w;
+        taken_.clear();
+        if (crowded) taken_.resize(static_cast<size_t>(cols) * static_cast<size_t>(rows), 0);
+
         for (int ki = 0; ki < (int) c.keys.size(); ++ki)
         {
             auto& k = c.keys[ki];
             float kx = timeToX(k.time);
+            if (!k.selected && (kx < b.x - 8.0f || kx > b.x + b.w + 8.0f)) continue;
             float ky = valueToY(k.value);
+            if (crowded && !k.selected)
+            {
+                const int col = static_cast<int>(Math::sane((kx - b.x) / 3.0f, 0.0f, 0.0f, static_cast<float>(cols - 1)));
+                const int row = static_cast<int>(Math::sane((ky - b.y) / 3.0f, 0.0f, 0.0f, static_cast<float>(rows - 1)));
+                unsigned char& cell = taken_[static_cast<size_t>(row) * static_cast<size_t>(cols) + static_cast<size_t>(col)];
+                if (cell) continue;
+                cell = 1;
+            }
 
             // Tangent handles (only for selected keys)
             if (k.selected)
@@ -1519,7 +2163,7 @@ void CurveEditor::paintKeys(PaintContext& ctx, const Rect& b)
             ctx.fillTriangle(kx, ky - ods, kx + ods, ky, kx, ky + ods);
             ctx.fillTriangle(kx, ky - ods, kx, ky + ods, kx - ods, ky);
 
-            Color kc = k.selected ? Color(255, 200, 60, 255) : c.color;
+            Color kc = k.selected ? selectedAccent() : c.color;
             ctx.fill.SetColor(kc.r, kc.g, kc.b, kc.a);
             ctx.fillTriangle(kx, ky - ds, kx + ds, ky, kx, ky + ds);
             ctx.fillTriangle(kx, ky - ds, kx, ky + ds, kx - ds, ky);

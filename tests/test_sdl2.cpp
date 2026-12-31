@@ -138,11 +138,76 @@ static void test_context_emits_textured_font_geometry()
     SDL_FreeSurface(surface);
 }
 
+static bool anyInk(SDL_Surface* surface, const SDL_Rect& area)
+{
+    for (int y = area.y; y < area.y + area.h; ++y)
+        for (int x = area.x; x < area.x + area.w; ++x)
+            if ((static_cast<Uint8*>(surface->pixels) + y * surface->pitch)[x * 4]) return true;
+    return false;
+}
+
+// Glyphs baked on demand, the atlas growing under a built frame, and an image that changes.
+static void test_textures_that_change()
+{
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, 320, 160, 32, SDL_PIXELFORMAT_RGBA32);
+    assert(surface);
+    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+    assert(renderer);
+    {
+        const ig::FontRange ranges[] = { ig::FontRange(0x20u, 0x7Eu) };
+        ig::sdl2::Backend backend(renderer, ig::Span<const ig::FontRange>(ranges, 1u), 128u, 64u);
+        assert(backend.capabilities() & ig::BackendFlags::TextureUpdates);
+        ig::FontAtlas& atlas = backend.fontAtlas();
+        atlas.setDynamic(true);
+        assert(backend.prepareFontAtlas());
+        const ig::Color white(255u, 255u, 255u, 255u);
+        const ig::Rect clip(0.0f, 0.0f, 320.0f, 160.0f);
+        const uint32_t before = atlas.height();
+        for (int frame = 0; frame < 4; ++frame)
+        {
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            atlas.newFrame();
+            ig::DrawList list;
+            for (uint32_t code = 0xC0u; code < 0x17Fu; ++code) atlas.glyph(ig::FontId(1u), code);
+            assert(atlas.appendText(list, ig::FontId(1u), "\xC5\xBD\xC5\xBE",
+                    ig::Vec2(10.0f, 10.0f), 14.0f, white, clip));
+            assert(backend.render(list.data(ig::Vec2(320.0f, 160.0f), 1.0f)));
+            assert(atlas.pendingUpdate().empty());
+        }
+        assert(atlas.height() > before);
+        SDL_RenderPresent(renderer);
+        assert(anyInk(surface, SDL_Rect{ 10, 10, 20, 20 }));
+
+        ig::DynamicTexture image(8, 8);
+        image.fill(0, 0, 8, 8, ig::Color(0u, 0u, 0u, 255u));
+        assert(backend.syncTexture(image));
+        const ig::TextureId first = image.texture();
+        assert(first.value != 0u);
+        image.fill(4, 0, 4, 8, ig::Color(200u, 0u, 0u, 255u));
+        assert(backend.syncTexture(image) && image.texture() == first);
+        ig::DrawList list;
+        list.addImage(image.texture(), ig::Rect(100.0f, 100.0f, 32.0f, 32.0f),
+                ig::Vec2(0.0f, 0.0f), ig::Vec2(1.0f, 1.0f), white, clip);
+        assert(backend.render(list.data(ig::Vec2(320.0f, 160.0f), 1.0f)));
+        SDL_RenderPresent(renderer);
+        assert(!anyInk(surface, SDL_Rect{ 102, 102, 10, 28 }));
+        assert(anyInk(surface, SDL_Rect{ 120, 102, 10, 28 }));
+        image.resize(16, 4);
+        assert(backend.syncTexture(image) && image.pendingUpdate().empty());
+        backend.releaseTexture(image);
+        assert(image.texture().value == 0u && image.pendingUpdate().whole);
+    }
+    SDL_DestroyRenderer(renderer);
+    SDL_FreeSurface(surface);
+}
+
 int main()
 {
     test_pointer_translation();
     test_window_and_wheel_translation();
     test_software_rendering();
     test_context_emits_textured_font_geometry();
+    test_textures_that_change();
     return 0;
 }

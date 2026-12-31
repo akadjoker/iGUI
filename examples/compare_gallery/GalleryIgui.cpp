@@ -10,11 +10,14 @@
 // o espelho acompanha o demo, secção a secção.
 
 #include "Gallery.hpp"
+#include "GalleryApps.hpp"
 #include "IguiGallery.hpp"
 
+#include <igui/FontInspector.hpp>
 #include <igui/Gui.hpp>
 
 #include <stdio.h>
+#include <stdlib.h>
 
 namespace igui_gallery
 {
@@ -69,8 +72,7 @@ struct Panel
     // (o demo do ImGui já não tem a caixa de OK/Cancelar, esta é do iGUI) e um clique
     // num botão não pode deixar o outro por abrir.
     bool messageBoxOpen;
-    // Os flags da barra de tabs que o demo expõe em checkboxes (o iGUI não tem o
-    // CheckboxFlags, por isso é um bool por flag).
+    // Os flags da barra de tabs que o demo expõe em checkboxes.
     bool tabFlagReorderable;
     bool tabFlagAutoSelect;
     bool tabFlagListPopup;
@@ -90,6 +92,9 @@ struct Panel
     // As janelas do menu Tools (são janelas como as do demo: o Tools abre-as por
     // fora da janela do demo).
     bool showMetrics;
+    bool showDebugLog;
+    bool showIdStack = false;
+    bool showFontInspector = false;
     bool showStyleEditor;
     bool showAbout;
     // O tema do painel quando o Style Editor o começou a editar, para haver um
@@ -140,6 +145,7 @@ struct Panel
               showLeadingTabButton(true),
               showTrailingTabButton(true),
               showMetrics(false),
+              showDebugLog(false),
               showStyleEditor(false),
               showAbout(false),
               styleBackup(),
@@ -166,9 +172,12 @@ struct Panel
         // Tudo fechado, como o demo do ImGui abre por omissão: enquanto o
         // espelho abria o "Help" e o demo não, os dois painéis desenhavam textos
         // diferentes e a contagem de vértices comparava o "Help" (onze bullets)
-        // com nada. Quem quiser as duas versões com tudo aberto usa o --open-all
-        // (que só abre o lado do iGUI, e por isso deixa de ser comparável).
+        // com nada. Quem quiser as duas versões com tudo aberto usa o --open-all.
     }
+    bool collapsible = true;
+    bool collapseNext = false;
+    float fontScale = 1.0f;
+    int routed[2] = { 0, 0 };
 };
 
 Panel g_panel;
@@ -179,19 +188,11 @@ float g_fontSize = gallery::kFontSize;
 // O tamanho do atlas, só para a secção "Fonts" o dizer.
 unsigned g_atlasWidth = 0u;
 unsigned g_atlasHeight = 0u;
+ig::FontAtlas* g_atlas = nullptr;
 
 void item()
 {
     ++g_panel.widgets;
-}
-
-// Uma widget do demo que o iGUI não tem: nota no sítio dela e lacuna no relatório.
-// Continua a contar como item, porque no demo ela está lá.
-void gap(ig::Context& ui, gallery::Section section, const char* missing)
-{
-    gallery::reportGap(gallery::sectionName(section), missing);
-    ui.label("[iGUI: nao existe]");
-    item();
 }
 
 // ── Help ─────────────────────────────────────────────────────────────────────
@@ -221,9 +222,8 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.bulletText("Read the FAQ at ");
     ui.sameLine(0.0f);
-    // O TextLinkOpenURL do ImGui abre o browser; o iGUI não tem links, por isso
-    // fica o texto na cor de link.
-    ui.textColored("https://www.dearimgui.com/faq/", ig::Color(102u, 153u, 255u, 255u));
+    // Quem abre o endereço é a aplicação (setOpenUrlHandler).
+    ui.textLinkOpenUrl("https://www.dearimgui.com/faq/");
     item();
     ui.bulletText("Set 'io.ConfigFlags |= NavEnableKeyboard' for keyboard controls.");
     item();
@@ -231,17 +231,62 @@ void sectionHelp(ig::Context& ui, gallery::State& s)
     item();
     ui.separatorText("USER GUIDE:");
     item();
-    gap(ui, gallery::Section::Help,
-            "ShowUserGuide() (as tabelas de ajuda do demo, "
-            "e o TextLinkOpenURL)");
+    ui.userGuide();
+    item();
 }
 
 // ── Configuration ────────────────────────────────────────────────────────────
 void sectionConfiguration(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::Configuration,
-            "os flags do ImGuiIO (ConfigFlags, BackendFlags, DPI, config de janelas, "
-            "tratamento de erros e debug) - o iGUI nao tem um objeto de configuracao global");
+    ig::ContextConfig config = ui.config();
+    bool changed = ui.checkbox("keyboardNavigation", config.keyboardNavigation);
+    item();
+    changed = ui.checkbox("clickEffect", config.clickEffect) || changed;
+    item();
+    changed = ui.checkbox("disabledTooltips", config.disabledTooltips) || changed;
+    item();
+    changed = ui.checkbox("debugLog", config.debugLog) || changed;
+    item();
+    changed = ui.dragFloat("doubleClickTime", config.doubleClickTime, 0.1f, 1.0f, 0.01f) || changed;
+    item();
+    changed = ui.dragFloat("dragThreshold", config.dragThreshold, 1.0f, 20.0f, 0.1f) || changed;
+    item();
+    changed = ui.dragFloat("buttonRepeatDelay", config.buttonRepeatDelay, 0.05f, 1.0f, 0.01f) ||
+              changed;
+    item();
+    changed = ui.dragFloat("buttonRepeatInterval", config.buttonRepeatInterval, 0.01f, 0.5f,
+                      0.01f) ||
+              changed;
+    item();
+    changed = ui.dragFloat("hoverDelay", config.hoverDelay, 0.0f, 2.0f, 0.01f) || changed;
+    item();
+    changed = ui.dragFloat("tooltipDelay", config.tooltipDelay, 0.0f, 2.0f, 0.01f) || changed;
+    item();
+    // Turned off here it comes back by the keyboard, and the other way round.
+    changed = ui.checkbox("mouseInput", config.mouseInput) || changed;
+    ui.sameLine();
+    changed = ui.checkbox("keyboardInput", config.keyboardInput) || changed;
+    ui.sameLine();
+    changed = ui.checkbox("drawMouseCursor", config.drawMouseCursor) || changed;
+    item();
+    changed = ui.checkbox("errorChecks", config.errorChecks) || changed;
+    ui.sameLine();
+    char errors[64];
+    snprintf(errors, sizeof(errors), "%d errors, last: %s", ui.errorCount(),
+            ui.lastError().scope);
+    ui.label(errors);
+    item();
+    if (!config.mouseInput && !config.keyboardInput) config.mouseInput = true;
+    if (changed) ui.setConfig(config);
+    unsigned backend = ui.backendFlags();
+    ui.beginDisabled();
+    ui.checkboxFlags("PointerCursors", backend, ig::BackendFlags::PointerCursors);
+    ui.sameLine();
+    ui.checkboxFlags("Clipboard", backend, ig::BackendFlags::Clipboard);
+    ui.sameLine();
+    ui.checkboxFlags("TextureUpdates", backend, ig::BackendFlags::TextureUpdates);
+    ui.endDisabled();
+    item();
     ui.separatorText("General");
     ui.checkbox("O teu primeiro checkbox", s.flag[0]);
     item();
@@ -249,19 +294,42 @@ void sectionConfiguration(ig::Context& ui, gallery::State& s)
     item();
     ui.sliderFloat("Um slider", s.f1, 0.0f, 1.0f);
     item();
-    // O Style Editor, o Metrics/Debugger e o About sao as janelas do menu Tools (o
-    // demo abre-as por fora da janela do demo, e a galeria tambem); o que falta e o
-    // Debug log e o ID stack tool.
-    gap(ui, gallery::Section::Configuration,
-            "o Debug log (ShowDebugLogWindow) e o ID stack tool (ShowIDStackToolWindow)");
+    ui.checkbox("ID Stack Tool", g_panel.showIdStack);
+    item();
+    ui.separatorText("Capture/Logging");
+    static ig::String captured;
+    // Both logs run to the end of the frame: endFrame() closes them.
+    static ig::Context::LogOptions log;
+    ui.checkbox("Decorations", log.decorations);
+    ui.sameLine();
+    bool openNodes = log.autoOpenDepth > 0;
+    if (ui.checkbox("Open the closed nodes", openNodes)) log.autoOpenDepth = openNodes ? 2 : 0;
+    item();
+    if (ui.button("Log To Clipboard")) ui.logToClipboard(log);
+    item();
+    ui.sameLine();
+    if (ui.button("Log To Buffer"))
+    {
+        captured.clear();
+        ui.logToString(captured, log);
+    }
+    ui.sameLine();
+    if (ui.button("Log To Console")) ui.logToConsole(log);
+    item();
+    if (!ui.isLogging() && !captured.empty()) ui.textWrapped(captured);
 }
 
 // ── Window options ───────────────────────────────────────────────────────────
 void sectionWindowOptions(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WindowOptions,
-            "os controlos de janela do demo (posicao, tamanho, collapsed, focus, bg alpha, "
-            "scroll, limites) - o iGUI gere a janela pelo beginWindow");
+    // A seta da barra de título recolhe a janela do demo.
+    ui.checkbox("Collapsible", g_panel.collapsible);
+    item();
+    if (ui.button("setNextWindowCollapsed(true)")) g_panel.collapseNext = true;
+    item();
+    float scale = ui.fontScale();
+    if (ui.dragFloat("Font scale", scale, 0.5f, 3.0f, 0.01f)) g_panel.fontScale = scale;
+    item();
     ui.checkbox("Flag da janela 1", s.flag[2]);
     item();
     ui.checkbox("Flag da janela 2", s.flag[3]);
@@ -337,7 +405,8 @@ void sectionWidgetsBasic(ig::Context& ui, gallery::State& s)
     item();
     ui.inputInt("InputInt", s.i1, 0.0f);
     item();
-    gap(ui, gallery::Section::WidgetsBasic, "InputDouble");
+    ui.inputDouble("InputDouble", s.scalarF64);
+    item();
     ui.inputText("InputText", g_panel.name);
     item();
 
@@ -348,7 +417,8 @@ void sectionWidgetsBasic(ig::Context& ui, gallery::State& s)
     item();
     ui.dragInt("DragInt", s.i1, 0, 100, 1);
     item();
-    gap(ui, gallery::Section::WidgetsBasic, "DragScalar");
+    ui.dragScalar("DragScalar", ig::Context::ScalarType::S32, &s.scalarS32, 0.5f);
+    item();
 
     ui.separatorText("Sliders");
     ui.sliderFloat("SliderFloat", s.f1, 0.0f, 1.0f);
@@ -412,12 +482,8 @@ void sectionWidgetsBasic(ig::Context& ui, gallery::State& s)
         ui.popId();
     }
     item();
+    ui.sliderAngle("SliderAngle", s.angle);
     item();
-    item();
-    item();
-    gap(ui, gallery::Section::WidgetsBasic,
-            "SliderAngle / SliderScalar, o formato do valor do VSliderFloat (\"%.2f\\nsec\") "
-            "e o GrabMinSize que muda a altura do grab");
 
     ui.separatorText("Selectors/Pickers");
     ig::Color color = ig::Color::FromFloat(s.col4[0], s.col4[1], s.col4[2], s.col4[3]);
@@ -433,7 +499,6 @@ void sectionWidgetsBasic(ig::Context& ui, gallery::State& s)
     item();
     if (ui.colorButton("MyColor 2", color, 90.0f, 40.0f)) s.f1 = 0.5f;
     item();
-    gap(ui, gallery::Section::WidgetsBasic, "ColorEdit flags (RGB, HSV, Alpha bar)");
     ui.comboBox("Combo", s.combo, ig::Span<const ig::StringView>(kItems5, 5));
     item();
 }
@@ -465,8 +530,6 @@ void sectionWidgetsBullets(ig::Context& ui, gallery::State& s)
         ui.bulletText(ig::StringView("conteudo do bullet 2.1"));
         item();
     }
-    gap(ui, gallery::Section::WidgetsBullets,
-            "o BulletText sem bullet (o TextColored a imitar a marca do demo)");
 }
 
 // ── Widgets: Collapsing Headers ──────────────────────────────────────────────
@@ -489,21 +552,36 @@ void sectionWidgetsCollapsingHeaders(ig::Context& ui, gallery::State& s)
         ui.label("conteudo do header com bullet");
         item();
     }
-    gap(ui, gallery::Section::WidgetsCollapsingHeaders,
-            "CollapsingHeader com o estado do botao de fecho devolvido por ImGuiTreeNodeFlags e "
-            "os flags que faltam (ImGuiTreeNodeFlags_DefaultOpen/FramePadding/NoTreePushOnOpen)");
 }
 
 // ── Widgets: Color/Picker ────────────────────────────────────────────────────
 void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
 {
     ui.separatorText("Options");
-    gap(ui, gallery::Section::WidgetsColorAndPickers,
-            "os checkboxes de ColorEditFlags do demo (Alpha, Sub, Input RGB/HSV/HEX, "
-            "Picker HueWheel/Bar, etc.)");
-    ui.checkbox("ColorEdit option 1", s.option[0]);
+    // The flags go to colorEdit4 below, as in the demo.
+    typedef ig::Context::ColorEditFlags ColorFlags;
+    ui.checkboxFlags("NoInputs", s.colorFlags, ColorFlags::NoInputs);
+    ui.sameLine();
+    ui.checkboxFlags("NoLabel", s.colorFlags, ColorFlags::NoLabel);
+    ui.sameLine();
+    ui.checkboxFlags("Float", s.colorFlags, ColorFlags::Float);
     item();
-    ui.checkbox("ColorEdit option 2", s.option[1]);
+    ui.checkboxFlags("AlphaPreview", s.colorFlags, ColorFlags::AlphaPreview);
+    ui.sameLine();
+    ui.checkboxFlags("AlphaPreviewHalf", s.colorFlags, ColorFlags::AlphaPreviewHalf);
+    item();
+    ui.checkboxFlags("DisplayHSV", s.colorFlags, ColorFlags::DisplayHsv);
+    ui.sameLine();
+    ui.checkboxFlags("DisplayHex", s.colorFlags, ColorFlags::DisplayHex);
+    ui.sameLine();
+    ui.checkboxFlags("PickerHueWheel", s.colorFlags, ColorFlags::PickerHueWheel);
+    ui.checkboxFlags("NoAlphaBar", s.colorFlags, ColorFlags::NoAlphaBar);
+    ui.sameLine();
+    ui.checkboxFlags("InputHSV", s.colorFlags, ColorFlags::InputHsv);
+    ui.sameLine();
+    ui.checkboxFlags("OptionsMenu", s.colorFlags, ColorFlags::OptionsMenu);
+    item();
+    ui.checkboxFlags("DragDrop", s.colorFlags, ColorFlags::DragDrop);
     item();
     ui.separatorText("Inline color editor");
     ig::Color c3 = ig::Color::FromFloat(s.col3[0], s.col3[1], s.col3[2]);
@@ -512,22 +590,63 @@ void sectionWidgetsColorAndPickers(ig::Context& ui, gallery::State& s)
     s.col3[1] = static_cast<float>(c3.g) / 255.0f;
     s.col3[2] = static_cast<float>(c3.b) / 255.0f;
     item();
+    ui.colorEdit4("ColorEdit4 RGB", s.col4, 380.0f, s.colorFlags);
+    item();
+    ui.colorEdit4("ColorEdit4 HSV", s.col4, 380.0f,
+            s.colorFlags | ColorFlags::DisplayHsv | ColorFlags::PickerHueWheel |
+                    ColorFlags::AlphaPreview);
+    item();
+    ui.colorEdit4("ColorEdit4 Hex", s.col4, 380.0f,
+            (s.colorFlags & ~unsigned(ColorFlags::DisplayHsv)) | ColorFlags::DisplayHex |
+                    ColorFlags::AlphaPreviewHalf);
+    item();
     ui.separatorText("Color picker");
     ui.colorEdit("ColorPicker", c3, 0.0f, 140.0f);
+    item();
+    ui.colorEdit("ColorPicker (wheel)", c3, 0.0f, 160.0f, ColorFlags::PickerHueWheel);
+    item();
+    // The reference colour and the three field rows together; right click for the menu.
+    static const ig::Color reference(80u, 140u, 220u, 255u);
+    ui.colorEdit("ColorPicker (reference)", c3, 0.0f, 160.0f,
+            ColorFlags::DisplayRgb | ColorFlags::DisplayHsv | ColorFlags::DisplayHex |
+                    ColorFlags::OptionsMenu,
+            &reference);
     item();
     ui.label("Color button:");
     item();
     if (ui.colorButton("color button", ig::Color(80u, 140u, 220u, 255u), 120.0f, 30.0f))
         s.f1 = 0.25f;
     item();
+    ui.separatorText("Palette");
+    // Click takes a colour, right click stores one, and they can be dragged.
+    static ig::Color palette[24];
+    static bool paletteMade = false;
+    if (!paletteMade)
+        for (int i = 0; i < 24; ++i)
+            palette[i] = ig::Color::FromHSV(static_cast<float>(i) * 15.0f, 0.7f, 0.85f);
+    paletteMade = true;
+    ig::Color picked = ig::Color::FromFloat(s.col4[0], s.col4[1], s.col4[2]);
+    if (ui.colorPaletteEdit("palette", ig::Span<ig::Color>(palette, 24u), picked))
+    {
+        s.col4[0] = static_cast<float>(picked.r) / 255.0f;
+        s.col4[1] = static_cast<float>(picked.g) / 255.0f;
+        s.col4[2] = static_cast<float>(picked.b) / 255.0f;
+    }
+    item();
 }
 
 // ── Widgets: Combo ───────────────────────────────────────────────────────────
 void sectionWidgetsCombo(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WidgetsCombo,
-            "ImGuiComboFlags_* (PopupAlignLeft, "
-            "NoArrowButton, NoPreview, WidthFitPreview, Height*)");
+    typedef ig::Context::ComboFlags ComboFlags;
+    ui.checkboxFlags("PopupAlignLeft", s.comboFlags, ComboFlags::PopupAlignLeft);
+    item();
+    ui.checkboxFlags("NoArrowButton", s.comboFlags, ComboFlags::NoArrowButton);
+    item();
+    ui.checkboxFlags("NoPreview", s.comboFlags, ComboFlags::NoPreview);
+    item();
+    ui.checkboxFlags("WidthFitPreview", s.comboFlags, ComboFlags::WidthFitPreview);
+    item();
     // Os 14 itens do demo, e o mesmo desenho: o cabeçalho é o beginCombo, o popup é
     // do chamador, que submete um selectable por item.
     static const ig::StringView kComboItems[] = { ig::StringView("AAAA"), ig::StringView("BBBB"),
@@ -539,7 +658,7 @@ void sectionWidgetsCombo(ig::Context& ui, gallery::State& s)
     if (s.comboItem < 0 || s.comboItem >= comboCount) s.comboItem = 0;
     // O HeightRegular do ImGui, que é o que vem por omissão: 8 linhas, e a lista
     // rola por dentro.
-    if (ui.beginCombo("combo 1", kComboItems[s.comboItem], 240.0f))
+    if (ui.beginCombo("combo 1", kComboItems[s.comboItem], 240.0f, 8, s.comboFlags))
     {
         for (int n = 0; n < comboCount; ++n)
         {
@@ -574,6 +693,16 @@ void sectionWidgetsCombo(ig::Context& ui, gallery::State& s)
     ui.comboBox("combo 4 (array)", s.combo, ig::Span<const ig::StringView>(kItems5, 5));
     item();
     ui.comboBox("combo 5 (function)", s.combo, ig::Span<const ig::StringView>(kItems5, 5));
+    item();
+    ui.separatorText("Flags");
+    ui.comboBox("##no arrow", s.combo, ig::Span<const ig::StringView>(kItems5, 5), 120.0f,
+            ComboFlags::NoArrowButton);
+    ui.sameLine();
+    ui.comboBox("##fit", s.combo, ig::Span<const ig::StringView>(kItems5, 5), 0.0f,
+            ComboFlags::WidthFitPreview);
+    ui.sameLine();
+    ui.comboBox("##no preview", s.combo, ig::Span<const ig::StringView>(kItems5, 5), 120.0f,
+            ComboFlags::NoPreview);
     item();
 }
 
@@ -689,9 +818,12 @@ void sectionWidgetsDataTypes(ig::Context& ui, gallery::State& s)
     item();
     ui.inputScalar("input double", ig::Context::ScalarType::Double, &s.scalarF64, "%.10f grams");
     item();
-    gap(ui, gallery::Section::WidgetsDataTypes,
-            "os botoes de passo (+/-) ao lado do campo de um InputScalar (o 'Show step "
-            "buttons' do demo) e o ParseEmptyRefVal/DisplayEmptyRefVal");
+    {
+        const int32_t step = 1, fastStep = 100;
+        ui.inputScalar("input s32 +/-", ig::Context::ScalarType::S32, &s.scalarS32, nullptr, 0.0f,
+                ig::Context::InputTextFlags::None, &step, &fastStep);
+    }
+    item();
 }
 
 // ── Widgets: Disable Blocks ──────────────────────────────────────────────────
@@ -720,27 +852,71 @@ void sectionWidgetsDisableBlocks(ig::Context& ui, gallery::State& s)
 void sectionWidgetsDragAndDrop(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsDragAndDrop,
-            "os exemplos do demo (arrastar entre itens, copiar/trocar, reordenar) usam "
-            "BeginDragDropSource/Target; o iGUI tem beginDragSource/acceptDragDropTarget "
-            "mas nao tem preview nem payload tipado com flags");
-    {
-        const ig::Vec2 cursor = ui.cursor();
-        const ig::Rect source(cursor.x, cursor.y, 110.0f, 22.0f);
-        ui.drawRectFilled(source, ig::Color(70u, 90u, 130u));
-        ui.label("arrasta-me", ig::Vec2(cursor.x + 6.0f, cursor.y + 2.0f));
-        ui.dummy(110.0f, 22.0f);
-        ui.beginDragSource(1u, 2u, 3u, ig::StringView("a arrastar"), source);
-    }
+    using Flags = ig::Context::DragDropFlags;
+    static int names[6] = { 0, 1, 2, 3, 4, 5 };
+    static int order[5] = { 0, 1, 2, 3, 4 };
+    static const char* const kNames[6] = { "Bobby", "Beatrice", "Betty", "Brianna", "Barry", "Bernard" };
+    static const char* const kRows[5] = { "Item One", "Item Two", "Item Three", "Item Four", "Item Five" };
+
+    ui.separatorText("Drag and drop to copy/swap items");
+    item();
+    static bool swap = false;
+    ui.checkbox("Swap", swap);
     item();
     {
-        const ig::Vec2 cursor = ui.cursor();
-        const ig::Rect target(cursor.x, cursor.y, 110.0f, 22.0f);
-        ui.drawRect(target, ig::Color(120u, 120u, 140u));
-        ui.label("larga aqui", ig::Vec2(cursor.x + 6.0f, cursor.y + 2.0f));
-        ui.dummy(110.0f, 22.0f);
-        ig::DragDropPayload payload;
-        ui.acceptDragDropTarget(2u, target, payload);
+        const ig::Vec2 at = ui.cursor();
+        for (int i = 0; i < 6; ++i)
+        {
+            const ig::Rect cell(at.x + static_cast<float>(i % 3) * 98.0f, at.y + static_cast<float>(i / 3) * 28.0f, 92.0f, 24.0f);
+            ui.drawRectFilled(cell, ig::Color(70u, 90u, 130u));
+            ui.label(kNames[names[i]], ig::Vec2(cell.x + 6.0f, cell.y + 3.0f));
+            if (ui.beginDragSource(static_cast<ig::WidgetId>(i + 1), 2u, static_cast<uint64_t>(i), ig::StringView(), cell) &&
+                    ui.beginDragPreview())
+            {
+                ui.label(swap ? "Swap" : "Copy");
+                ui.textColored(kNames[names[i]], ig::Color(150u, 190u, 255u));
+                ui.endDragPreview();
+            }
+            ig::DragDropPayload payload;
+            if (ui.acceptDragDropTarget(2u, cell, payload))
+            {
+                const int from = static_cast<int>(payload.data), was = names[i];
+                names[i] = names[from];
+                if (swap) names[from] = was;
+            }
+        }
+        ui.dummy(3.0f * 98.0f, 2.0f * 28.0f);
+    }
+    item();
+
+    ui.separatorText("Drag to reorder items (simple)");
+    item();
+    int from = -1, to = -1;
+    {
+        const ig::Vec2 at = ui.cursor();
+        for (int row = 0; row < 5; ++row)
+        {
+            const ig::Rect rect(at.x, at.y + static_cast<float>(row) * 24.0f, 200.0f, 24.0f);
+            ui.selectable(kRows[order[row]], false, rect);
+            ui.beginDragSource(static_cast<ig::WidgetId>(order[row] + 11), 3u, static_cast<uint64_t>(order[row]),
+                    ig::StringView(), rect, Flags::NoPreview);
+            ig::DragDropPayload payload;
+            if (ui.acceptDragDropTarget(3u, rect, payload, Flags::AcceptBeforeDelivery | Flags::NoHighlight) &&
+                    static_cast<int>(payload.data) != order[row])
+            {
+                for (int i = 0; i < 5; ++i)
+                    if (order[i] == static_cast<int>(payload.data)) from = i;
+                to = row;
+            }
+        }
+        ui.dummy(200.0f, 5.0f * 24.0f);
+    }
+    if (from >= 0)
+    {
+        const int moved = order[from];
+        for (int i = from; i < to; ++i) order[i] = order[i + 1];
+        for (int i = from; i > to; --i) order[i] = order[i - 1];
+        order[to] = moved;
     }
     item();
 }
@@ -748,24 +924,23 @@ void sectionWidgetsDragAndDrop(ig::Context& ui, gallery::State& s)
 // ── Widgets: Drag/Slider Flags ───────────────────────────────────────────────
 void sectionWidgetsDragAndSliderFlags(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WidgetsDragAndSliderFlags,
-            "CheckboxFlags (o bitfield do demo: os flags do ImGuiSliderFlags_* sao um "
-            "checkbox cada) e os flags ClampOnInput/ClampZeroRange/NoRoundToFormat/"
-            "NoSpeedTweaks - o iGUI tem Logarithmic, WrapAround, NoInput e "
-            "AllowOutOfRange");
+    static unsigned tweaks = ig::Context::SliderFlags::SpeedTweaks;
+    ui.checkboxFlags("SpeedTweaks (Alt lento, Shift rapido)", tweaks,
+            ig::Context::SliderFlags::SpeedTweaks);
+    item();
     // Os drags/sliders do demo, com os flags que o iGUI tem. No demo os flags sao
     // os mesmos para todos (estao nos checkboxes de cima); aqui cada linha mostra
     // um deles, que é o que se vê de qualquer maneira.
     ui.label("Underlying float value: 0.500");
     item();
-    ui.dragFloat("DragFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.005f);
+    ui.dragFloat("DragFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.005f, 0.0f, tweaks);
     item();
     ui.dragFloat("DragFloat (0 -> 1) WrapAround", s.f1, 0.0f, 1.0f, 0.005f, 0.0f,
             ig::Context::SliderFlags::WrapAround);
     item();
     ui.dragInt("DragInt (0 -> 100)", s.i2, 0, 100, 1);
     item();
-    ui.sliderFloat("SliderFloat (0 -> 1)", s.f1, 0.0f, 1.0f);
+    ui.sliderFloat("SliderFloat (0 -> 1)", s.f1, 0.0f, 1.0f, 0.0f, tweaks);
     item();
     ui.sliderFloat("SliderFloat (0.001 -> 100) Logarithmic", s.f1, 0.001f, 100.0f, 0.0f,
             ig::Context::SliderFlags::Logarithmic);
@@ -781,10 +956,8 @@ void sectionWidgetsDragAndSliderFlags(ig::Context& ui, gallery::State& s)
 void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsFonts,
-            "o inspector do atlas do demo (o loader, compactar/esticar o atlas, as rects "
-            "empacotadas, os glifos com zoom e o realce de cada rect) - o iGUI mostra as "
-            "faces, as metricas e o combo, mas nao tem o inspetor");
+    ui.checkbox("Font atlas inspector", g_panel.showFontInspector);
+    item();
 
     // O ShowFontSelector: escolhe a face de que o painel inteiro é desenhado (o
     // io.FontDefault do ImGui), a partir do frame seguinte.
@@ -797,6 +970,17 @@ void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
             ui.comboBox("Font", selected, ig::Span<const ig::StringView>(names, gDemoFontCount)))
     {
         gFontDefault = gDemoFonts[selected].id;
+    }
+    item();
+
+    // The library's own selector: faces by number and baked size.
+    if (ui.fontSelector("fontSelector"))
+    {
+        // It set the base face, under the one the panel pushed.
+        const bool pushed = gFontDefault != ui.theme().font;
+        if (pushed) ui.popFont();
+        gFontDefault = ui.theme().font;
+        if (pushed) ui.pushFont(gFontDefault);
     }
     item();
 
@@ -863,9 +1047,20 @@ void sectionWidgetsFonts(ig::Context& ui, gallery::State& s)
 void sectionWidgetsImages(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::WidgetsImages,
-            "a imagem de teste do demo com tabuleiro, border e tint - o iGUI tem image() "
-            "e imageButton(), mas aqui nao ha uma textura para lhe dar");
+    // A textura é a do atlas de fontes, como no demo.
+    if (gAtlasTexture.value != 0u)
+    {
+        const ig::Vec2 zero(0.0f, 0.0f);
+        const ig::Vec2 corner(0.12f, 0.12f);
+        const ig::Color white(255u, 255u, 255u);
+        ui.image(gAtlasTexture, 240.0f, 120.0f, zero, corner);
+        item();
+        ui.image(gAtlasTexture, 240.0f, 120.0f, zero, corner, ig::Color(255u, 200u, 90u),
+                ig::Color(40u, 60u, 90u));
+        item();
+        ui.imageButton("##atlas", gAtlasTexture, 64.0f, 32.0f, zero, corner, white);
+        item();
+    }
     {
         const ig::Vec2 cursor = ui.cursor();
         ui.drawRectFilled(ig::Rect(cursor.x, cursor.y, 100.0f, 100.0f), ig::Color(60u, 64u, 72u));
@@ -873,8 +1068,6 @@ void sectionWidgetsImages(ig::Context& ui, gallery::State& s)
         ui.dummy(100.0f, 100.0f);
     }
     item();
-    gap(ui, gallery::Section::WidgetsImages,
-            "ImageButton com tint e o exemplo de textura carregada do disco");
 }
 
 // ── Widgets: List Boxes ──────────────────────────────────────────────────────
@@ -882,13 +1075,8 @@ void sectionWidgetsListBoxes(ig::Context& ui, gallery::State& s)
 {
     ui.listBox("ListBox", s.listBox, ig::Span<const ig::StringView>(kItems5, 5), 0.0f, 4);
     item();
-    gallery::reportGap(gallery::sectionName(gallery::Section::WidgetsListBoxes),
-            "ListBox com selecao multipla (ImGuiSelectionBasicStorage)");
-    if (ui.beginChild("listbox multi", 76.0f))
-    {
-        for (int i = 0; i < 3; ++i) ui.selectable(kItems5[i], s.listBox == i + 1, 160.0f);
-        ui.endChild();
-    }
+    ui.listBox("ListBox multi", ig::Span<bool>(s.multiSelected, 5),
+            ig::Span<const ig::StringView>(kItems5, 5), 0.0f, 4);
     item();
 }
 
@@ -917,11 +1105,9 @@ void sectionWidgetsMultiComponents(ig::Context& ui, gallery::State& s)
     ui.inputFloat4("input float4", s.vec4[0], s.vec4[1], s.vec4[2], s.vec4[3], 0.0f, 3);
     item();
     ui.separatorText("Ranges");
-    gallery::reportGap(gallery::sectionName(gallery::Section::WidgetsMultiComponents),
-            "DragFloatRange2 / DragIntRange2 (min e max numa so widget)");
-    ui.dragFloat("Min", s.rangeMin, 0.0f, 1.0f, 0.01f);
+    ui.dragFloatRange2("range float", s.rangeMin, s.rangeMax, 0.0f, 1.0f);
     item();
-    ui.dragFloat("Max", s.rangeMax, 0.0f, 1.0f, 0.01f);
+    ui.dragIntRange2("range int", s.rangeInt[0], s.rangeInt[1], 0, 1000, 5);
     item();
 }
 
@@ -1076,35 +1262,38 @@ void sectionWidgetsQueryingStatuses(ig::Context& ui, gallery::State& s)
     const bool itemEdited = ui.isItemEdited();
     const bool itemFocused = ui.isItemFocused();
     const bool itemDisabledNow = ui.isItemDisabled();
+    const bool itemVisible = ui.isItemVisible();
+    const bool itemActivated = ui.isItemActivated();
+    const bool itemDeactivated = ui.isItemDeactivated();
+    const bool itemAfterEdit = ui.isItemDeactivatedAfterEdit();
+    const bool itemToggled = ui.isItemToggledOpen();
     const ig::Rect itemRect = ui.itemRect();
     char report[512];
     snprintf(report, sizeof(report),
             "Return value = %d\nIsItemHovered() = %d\nIsItemActive() = %d\n"
             "IsItemEdited() = %d\nIsItemClicked() = %d\nIsItemFocused() = %d\n"
             "IsItemDisabled() = %d\nGetItemRectMin() = (%.1f, %.1f)\n"
-            "GetItemRectSize() = (%.1f, %.1f)",
+            "GetItemRectSize() = (%.1f, %.1f)\nIsItemVisible() = %d\nIsItemActivated() = %d\n"
+            "IsItemDeactivated() = %d\nIsItemDeactivatedAfterEdit() = %d\n"
+            "IsItemToggledOpen() = %d",
             ret ? 1 : 0, itemHovered ? 1 : 0, itemActive ? 1 : 0, itemEdited ? 1 : 0,
             itemClicked ? 1 : 0, itemFocused ? 1 : 0, itemDisabledNow ? 1 : 0,
             static_cast<double>(itemRect.x), static_cast<double>(itemRect.y),
-            static_cast<double>(itemRect.width), static_cast<double>(itemRect.height));
+            static_cast<double>(itemRect.width), static_cast<double>(itemRect.height),
+            itemVisible ? 1 : 0, itemActivated ? 1 : 0, itemDeactivated ? 1 : 0,
+            itemAfterEdit ? 1 : 0, itemToggled ? 1 : 0);
     ui.bulletText(ig::StringView(report));
     item();
 
-    gap(ui, gallery::Section::WidgetsQueryingStatuses,
-            "IsItemActivated/Deactivated/DeactivatedAfterEdit/Visible/ToggledOpen, "
-            "IsItemHovered com flags (Delay/Stationary/AllowWhenBlocked...) e "
-            "SetItemAllowOverlap/ItemHoverable");
     // O estado da janela (o demo mostra-os na linha de baixo): as consultas são as
     // do iGUI, e respondem pela janela que está a ser submetida - esta.
     snprintf(report, sizeof(report),
-            "Window focused = %d\nWindow hovered = %d\nWindow appearing = %d",
+            "Window focused = %d\nWindow hovered = %d\nWindow appearing = %d\n"
+            "Window collapsed = %d",
             ui.isWindowFocused() ? 1 : 0, ui.isWindowHovered() ? 1 : 0,
-            ui.isWindowAppearing() ? 1 : 0);
+            ui.isWindowAppearing() ? 1 : 0, ui.isWindowCollapsed() ? 1 : 0);
     ui.bulletText(ig::StringView(report));
     item();
-    gap(ui, gallery::Section::WidgetsQueryingStatuses,
-            "o estado de janela 'collapsed' (o iGUI nao tem janelas recolhidas - tem "
-            "minimizadas, que sao outra coisa) e o resto das consultas de item");
 }
 
 // ── Widgets: Selectables ─────────────────────────────────────────────────────
@@ -1132,9 +1321,6 @@ void sectionWidgetsSelectables(ig::Context& ui, gallery::State& s)
         if (ui.selectable(renameText, false, 180.0f)) item();
         if (ui.isItemDoubleClicked()) renaming = true;
     }
-    gap(ui, gallery::Section::WidgetsSelectables,
-            "Selectable com os flags que faltam (SpanAllColumns, Disabled, AllowOverlap) e o "
-            "alinhamento a direita - o AllowDoubleClick e o isItemDoubleClicked existem");
     ui.label("Selection state:");
     ui.sameLine();
     if (s.combo == 0) ui.label("AAAA");
@@ -1146,17 +1332,502 @@ void sectionWidgetsSelectables(ig::Context& ui, gallery::State& s)
 }
 
 // ── Widgets: Selection & Multi-Select ────────────────────────────────────────
+void objectName(char (&out)[32], int id)
+{
+    snprintf(out, sizeof(out), "Object %03d", id);
+}
+
+// Delete removes the selected items and puts the focus on the one that takes their place.
+void deletionList(ig::Context& ui, ct::Vector<int>& items, ig::SelectionStorage& selection,
+        unsigned flags, float tileWidth)
+{
+    const int count = static_cast<int>(items.size());
+    const auto idAt = [&](int index) { return items[static_cast<size_t>(index)]; };
+    static int focused = -1;
+    static int focusId = -1;
+    ui.beginMultiSelect("items", count, flags);
+    const float spacing = ui.theme().itemSpacing;
+    int columns = tileWidth > 0.0f
+            ? static_cast<int>((ui.availableWidth() + spacing) / (tileWidth + spacing))
+            : 1;
+    if (columns < 1) columns = 1;
+    for (int i = 0; i < count; ++i)
+    {
+        const int id = idAt(i);
+        char name[32];
+        objectName(name, id);
+        if (i % columns != 0) ui.sameLine();
+        ui.pushId(static_cast<uint64_t>(id));
+        if (id == focusId)
+        {
+            ui.setKeyboardFocusHere();
+            focusId = -1;
+        }
+        ui.selectable(name, selection.contains(static_cast<uint64_t>(id)), tileWidth);
+        if (ui.isItemFocused()) focused = i;
+        ui.popId();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count, idAt);
+
+    if (selection.empty() || !ui.shortcut(ig::KeyCode::Delete, false)) return;
+    const int next = selection.focusAfterDeletion(count, focused, idAt);
+    const bool wasSelected = focused >= 0 && focused < count &&
+            selection.contains(static_cast<uint64_t>(idAt(focused)));
+    focusId = next >= 0 ? idAt(next) : -1;
+    size_t kept = 0u;
+    for (int i = 0; i < count; ++i)
+        if (!selection.contains(static_cast<uint64_t>(idAt(i))))
+            items[kept++] = items[static_cast<size_t>(i)];
+    items.resize(kept);
+    selection.clear();
+    if (wasSelected && focusId >= 0) selection.set(static_cast<uint64_t>(focusId), true);
+}
+
+void deletionExample(ig::Context& ui)
+{
+    static ct::Vector<int> items;
+    static ig::SelectionStorage selection;
+    static int nextId = 0;
+    if (nextId == 0)
+        while (nextId < 20) items.push_back(nextId++);
+    if (ui.button("Add 5 items"))
+        for (int i = 0; i < 5; ++i) items.push_back(nextId++);
+    ui.label("Delete apaga os escolhidos.");
+    if (ui.beginChild("basket", 180.0f))
+        deletionList(ui, items, selection,
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect,
+                0.0f);
+    ui.endChild();
+}
+
+// The ids still sorted, one insertion at a time.
+void insertSorted(ct::Vector<int>& items, int id)
+{
+    items.push_back(id);
+    for (size_t i = items.size() - 1u; i > 0u && items[i - 1u] > items[i]; --i)
+    {
+        const int other = items[i - 1u];
+        items[i - 1u] = items[i];
+        items[i] = other;
+    }
+}
+
+const ig::WidgetId kDualDrag = 0x4455414cu;
+const ig::WidgetId kAssetDrag = 0x41535345u;
+
+void dualListExample(ig::Context& ui)
+{
+    static ct::Vector<int> lists[2];
+    static ig::SelectionStorage selections[2];
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 10; ++i) lists[0].push_back(i);
+    filled = true;
+
+    // The selected ones, all, or one that is not selected.
+    const auto move = [&](int from, bool all, int single)
+    {
+        ct::Vector<int>& source = lists[from];
+        size_t kept = 0u;
+        for (size_t i = 0u; i < source.size(); ++i)
+        {
+            const int id = source[i];
+            const bool goes = single >= 0 ? id == single
+                                          : all || selections[from].contains(
+                                                           static_cast<uint64_t>(id));
+            if (goes) insertSorted(lists[1 - from], id);
+            else
+                source[kept++] = id;
+        }
+        source.resize(kept);
+        if (single < 0) selections[from].clear();
+        else
+            selections[from].set(static_cast<uint64_t>(single), false);
+    };
+
+    int moveFrom = -1;
+    int moveOne = -1;
+    ui.label("Duplo clique ou arrastar passa de uma lista para a outra.");
+    const float width = (ui.availableWidth() - ui.theme().itemSpacing) * 0.5f;
+    for (int side = 0; side < 2; ++side)
+    {
+        if (side == 1) ui.sameLine();
+        ct::Vector<int>& items = lists[side];
+        const ig::Vec2 at = ui.cursor();
+        if (ui.beginChild(side == 0 ? "available" : "basket", 180.0f, true, width))
+        {
+            const int count = static_cast<int>(items.size());
+            const auto idAt = [&](int index) { return items[static_cast<size_t>(index)]; };
+            ui.beginMultiSelect("items", count);
+            for (int i = 0; i < count; ++i)
+            {
+                char name[32];
+                objectName(name, idAt(i));
+                const bool chosen = selections[side].contains(static_cast<uint64_t>(idAt(i)));
+                const ig::Vec2 row = ui.cursor();
+                const ig::Rect rect(row.x, row.y, ui.availableWidth(), ui.theme().widgetHeight);
+                ui.selectable(name, chosen);
+                if (ui.isItemDoubleClicked())
+                {
+                    moveFrom = side;
+                    moveOne = idAt(i);
+                }
+                ui.beginDragSource(static_cast<ig::WidgetId>(idAt(i) + 1), kDualDrag,
+                        static_cast<uint64_t>(side * 1000 + idAt(i)),
+                        chosen && selections[side].size() > 1u ? "Selection" : name, rect);
+            }
+            ui.endMultiSelect();
+            selections[side].apply(ui.multiSelectRequests(), count, idAt);
+        }
+        ui.endChild();
+        const ig::DragDropPayload* dragged = ui.dragDropPayload();
+        ig::DragDropPayload payload;
+        if (dragged && dragged->type == kDualDrag && static_cast<int>(dragged->data) / 1000 != side &&
+                ui.acceptDragDropTarget(kDualDrag, ig::Rect(at.x, at.y, width, 180.0f), payload))
+        {
+            moveFrom = 1 - side;
+            const int id = static_cast<int>(payload.data) % 1000;
+            moveOne = selections[moveFrom].contains(static_cast<uint64_t>(id)) ? -1 : id;
+        }
+    }
+    if (moveFrom >= 0) move(moveFrom, false, moveOne);
+
+    if (ui.button(">>")) move(0, true, -1);
+    ui.sameLine();
+    if (ui.button(">")) move(0, false, -1);
+    ui.sameLine();
+    if (ui.button("<")) move(1, false, -1);
+    ui.sameLine();
+    if (ui.button("<<")) move(1, true, -1);
+}
+
+void clipperExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    const int count = 10000;
+    char line[48];
+    snprintf(line, sizeof(line), "Selection: %d/%d", static_cast<int>(selection.size()), count);
+    ui.label(line);
+    int first = 0;
+    int last = 0;
+    if (!ui.beginVirtualList("clipped", count, ui.theme().widgetHeight, 180.0f, first, last)) return;
+    ui.beginMultiSelect("items", count,
+            ig::Context::MultiSelectFlags::ClearOnEscape | ig::Context::MultiSelectFlags::BoxSelect);
+    for (int i = first; i < last; ++i)
+    {
+        snprintf(line, sizeof(line), "Object %05d", i);
+        ig::Rect rect = ui.virtualListItemRect(i);
+        // The rest of the row is where a box starts.
+        rect.width *= 0.6f;
+        ui.selectable(line, selection.contains(static_cast<uint64_t>(i)), rect);
+    }
+    ui.endMultiSelect();
+    ui.endVirtualList();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void tableExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    static const char* const kinds[] = {"mesh", "texture", "sound"};
+    const int count = 8;
+    ui.beginMultiSelect("rows", count, ig::Context::MultiSelectFlags::ClearOnEscape);
+    ig::TableStyle style;
+    style.borders = true;
+    if (ui.beginTable("table", 3, style))
+    {
+        ui.tableNextColumn();
+        ui.tableHeader("Object");
+        ui.tableNextColumn();
+        ui.tableHeader("Kind");
+        ui.tableNextColumn();
+        ui.tableHeader("Size");
+        for (int i = 0; i < count; ++i)
+        {
+            char text[32];
+            objectName(text, i);
+            ui.tableNextColumn();
+            ui.selectable(text, selection.contains(static_cast<uint64_t>(i)),
+                    ig::Context::SelectableFlags::SpanColumns, 0.0f);
+            ui.tableNextColumn();
+            ui.alignTextToFramePadding();
+            ui.label(kinds[i % 3]);
+            ui.tableNextColumn();
+            snprintf(text, sizeof(text), "%d KB", 12 + i * 37);
+            ui.alignTextToFramePadding();
+            ui.label(text);
+        }
+        ui.endTable();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void checkboxesExample(ig::Context& ui)
+{
+    static bool checked[12] = {};
+    ui.label("O Shift marca o alcance e o arrastar marca em caixa.");
+    if (ui.beginChild("checks", 200.0f))
+    {
+        ui.beginMultiSelect(ig::Span<bool>(checked, 12),
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect |
+                        ig::Context::MultiSelectFlags::NoAutoSelect);
+        for (int i = 0; i < 12; ++i)
+        {
+            char name[32];
+            snprintf(name, sizeof(name), "          Object %03d", i);
+            const ig::Vec2 at = ui.cursor();
+            ui.pushId(static_cast<uint64_t>(i));
+            ui.selectable(name, checked[i], ig::Context::SelectableFlags::AllowOverlap, 200.0f);
+            const float side = ui.theme().widgetHeight;
+            ui.checkbox("##check", checked[i], ig::Rect(at.x + 4.0f, at.y, side, side));
+            ui.popId();
+        }
+        ui.endMultiSelect();
+    }
+    ui.endChild();
+}
+
+// Three groups of four leaves. The index of a row in the whole tree is its id, so a
+// closed group keeps its indices and a range over it takes the rows it hides.
+void treesExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selection;
+    static bool expanded[3] = {true, true, false};
+    const int count = 15;
+    ui.beginMultiSelect("tree", count, ig::Context::MultiSelectFlags::ClearOnEscape);
+    for (int group = 0; group < 3; ++group)
+    {
+        const int parent = group * 5;
+        char name[32];
+        ui.pushId(static_cast<uint64_t>(group));
+        if (ui.arrowButton("##open",
+                    expanded[group] ? ig::ArrowDirection::Down : ig::ArrowDirection::Right))
+            expanded[group] = !expanded[group];
+        ui.sameLine();
+        snprintf(name, sizeof(name), "Group %d", group);
+        ui.setNextSelectionIndex(parent);
+        ui.selectable(name, selection.contains(static_cast<uint64_t>(parent)), 200.0f);
+        if (expanded[group])
+        {
+            ui.indent(40.0f);
+            for (int leaf = 1; leaf < 5; ++leaf)
+            {
+                snprintf(name, sizeof(name), "Leaf %d.%d", group, leaf);
+                ui.setNextSelectionIndex(parent + leaf);
+                ui.selectable(name, selection.contains(static_cast<uint64_t>(parent + leaf)),
+                        200.0f);
+            }
+            ui.unindent(40.0f);
+        }
+        ui.popId();
+    }
+    ui.endMultiSelect();
+    selection.apply(ui.multiSelectRequests(), count);
+}
+
+void advancedExample(ig::Context& ui)
+{
+    typedef ig::Context::MultiSelectFlags Flags;
+    static const struct
+    {
+        const char* name;
+        unsigned flag;
+    } kFlags[] = {{"SingleSelect", Flags::SingleSelect}, {"NoSelectAll", Flags::NoSelectAll},
+            {"NoRangeSelect", Flags::NoRangeSelect}, {"ClearOnEscape", Flags::ClearOnEscape},
+            {"BoxSelect", Flags::BoxSelect}, {"NoAutoSelect", Flags::NoAutoSelect}};
+    static unsigned flags = Flags::ClearOnEscape | Flags::BoxSelect;
+    static ct::Vector<int> items;
+    static ig::SelectionStorage selection;
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 40; ++i) items.push_back(i);
+    filled = true;
+    for (int i = 0; i < 6; ++i)
+    {
+        if (i % 3 != 0) ui.sameLine();
+        ui.checkboxFlags(kFlags[i].name, flags, kFlags[i].flag);
+    }
+    char line[48];
+    snprintf(line, sizeof(line), "Selection: %d/%d", static_cast<int>(selection.size()),
+            static_cast<int>(items.size()));
+    ui.label(line);
+    if (ui.beginChild("advanced", 180.0f)) deletionList(ui, items, selection, flags, 150.0f);
+    ui.endChild();
+}
+
+void scopesExample(ig::Context& ui)
+{
+    static ig::SelectionStorage selections[3];
+    for (int scope = 0; scope < 3; ++scope)
+    {
+        ui.pushId(static_cast<uint64_t>(scope));
+        ui.separatorText("Selection scope");
+        ui.beginMultiSelect("items", 4, ig::Context::MultiSelectFlags::ClearOnEscape);
+        for (int i = 0; i < 4; ++i)
+        {
+            char name[32];
+            objectName(name, i);
+            ui.selectable(name, selections[scope].contains(static_cast<uint64_t>(i)));
+        }
+        ui.endMultiSelect();
+        selections[scope].apply(ui.multiSelectRequests(), 4);
+        ui.popId();
+    }
+}
+
+struct Asset
+{
+    int id;
+    int kind;
+};
+
+int g_assetSort = 0;
+int compareAssets(const void* a, const void* b)
+{
+    const Asset& x = *static_cast<const Asset*>(a);
+    const Asset& y = *static_cast<const Asset*>(b);
+    if (g_assetSort == 1 && x.kind != y.kind) return x.kind - y.kind;
+    return g_assetSort == 2 ? y.id - x.id : x.id - y.id;
+}
+
+} // namespace
+
+void assetsExample(ig::Context& ui)
+{
+    static const ig::StringView kSorts[] = {"By id", "By kind", "Newest first"};
+    static const char* const kKinds[] = {"mesh", "image", "sound"};
+    static const ig::Color kColors[] = {ig::Color(90u, 140u, 210u), ig::Color(110u, 180u, 110u),
+            ig::Color(210u, 150u, 80u)};
+    static ct::Vector<Asset> assets;
+    static ig::SelectionStorage selection;
+    static float size = 72.0f;
+    static bool filled = false;
+    if (!filled)
+        for (int i = 0; i < 1000; ++i)
+        {
+            Asset asset;
+            asset.id = i;
+            asset.kind = (i * 7 + i / 5) % 3;
+            assets.push_back(asset);
+        }
+    filled = true;
+
+    ui.sliderFloat("Icon size", size, 40.0f, 140.0f);
+    if (ui.comboBox("Sort", g_assetSort, ig::Span<const ig::StringView>(kSorts, 3), 220.0f) &&
+            !assets.empty())
+        qsort(assets.data(), assets.size(), sizeof(Asset), compareAssets);
+    char line[64];
+    snprintf(line, sizeof(line), "%d de %d escolhidos; o Delete apaga",
+            static_cast<int>(selection.size()), static_cast<int>(assets.size()));
+    ui.label(line);
+
+    const int count = static_cast<int>(assets.size());
+    const float gapSize = 8.0f;
+    int columns = static_cast<int>((ui.availableWidth() - 24.0f) / (size + gapSize));
+    if (columns < 1) columns = 1;
+    const auto idAt = [&](int index) { return assets[static_cast<size_t>(index)].id; };
+    int first = 0;
+    int last = 0;
+    if (ui.beginVirtualList("assets", (count + columns - 1) / columns, size + gapSize, 260.0f, first,
+                last))
+    {
+        ui.beginMultiSelect("items", count,
+                ig::Context::MultiSelectFlags::ClearOnEscape |
+                        ig::Context::MultiSelectFlags::BoxSelect);
+        for (int index = first * columns; index < last * columns && index < count; ++index)
+        {
+            const Asset& asset = assets[static_cast<size_t>(index)];
+            const ig::Rect row = ui.virtualListItemRect(index / columns);
+            const ig::Rect tile(row.x + gapSize + static_cast<float>(index % columns) * (size + gapSize),
+                    row.y + gapSize * 0.5f, size, size);
+            const bool chosen = selection.contains(static_cast<uint64_t>(asset.id));
+            ui.pushId(static_cast<uint64_t>(asset.id));
+            ui.setNextSelectionIndex(index);
+            ui.selectable("##asset", chosen, tile);
+            char name[32];
+            snprintf(name, sizeof(name), "%s %d", kKinds[asset.kind], asset.id);
+            const bool several = chosen && selection.size() > 1u;
+            snprintf(line, sizeof(line), "%d assets", static_cast<int>(selection.size()));
+            ui.beginDragSource(static_cast<ig::WidgetId>(asset.id + 1), kAssetDrag,
+                    static_cast<uint64_t>(asset.id), several ? line : name, tile);
+            const float icon = size - 34.0f;
+            ui.drawRectFilledRounded(ig::Rect(tile.x + 17.0f, tile.y + 6.0f, icon, icon), 4.0f,
+                    kColors[asset.kind]);
+            if (size >= 64.0f)
+                ui.drawText(name, ig::Vec2(tile.x + (size - ui.textWidth(name)) * 0.5f,
+                                          tile.y + size - 22.0f),
+                        ui.theme().labelText);
+            ui.popId();
+        }
+        ui.endMultiSelect();
+        ui.endVirtualList();
+        selection.apply(ui.multiSelectRequests(), count, idAt);
+    }
+
+    static int dropped = 0;
+    const ig::Vec2 at = ui.cursor();
+    const ig::Rect zone(at.x, at.y, 260.0f, 32.0f);
+    ui.drawRect(zone, ui.theme().focusColor);
+    snprintf(line, sizeof(line), "Largar aqui (%d recebidos)", dropped);
+    ui.drawText(line, ig::Vec2(zone.x + 8.0f, zone.y + 8.0f), ui.theme().labelText);
+    ig::DragDropPayload payload;
+    if (ui.acceptDragDropTarget(kAssetDrag, zone, payload))
+        dropped += selection.contains(payload.data) ? static_cast<int>(selection.size()) : 1;
+    ui.dummy(zone.width, zone.height);
+
+    if (selection.empty() || !ui.shortcut(ig::KeyCode::Delete, false)) return;
+    size_t kept = 0u;
+    for (int i = 0; i < count; ++i)
+        if (!selection.contains(static_cast<uint64_t>(idAt(i))))
+            assets[kept++] = assets[static_cast<size_t>(i)];
+    assets.resize(kept);
+    selection.clear();
+}
+
+namespace
+{
+
+void selectionExamples(ig::Context& ui)
+{
+    static const struct
+    {
+        const char* title;
+        void (*draw)(ig::Context&);
+    } kExamples[] = {{"Multi-Select (with clipper)", clipperExample},
+            {"Multi-Select (with deletion)", deletionExample},
+            {"Multi-Select (dual list box)", dualListExample},
+            {"Multi-Select (in a table)", tableExample},
+            {"Multi-Select (checkboxes)", checkboxesExample},
+            {"Multi-Select (multiple scopes)", scopesExample},
+            {"Multi-Select (tiled assets browser)", assetsExample},
+            {"Multi-Select (trees)", treesExample},
+            {"Multi-Select (advanced)", advancedExample}};
+    static bool open[9] = {};
+    for (int i = 0; i < 9; ++i)
+    {
+        ui.treeNode(kExamples[i].title, open[i]);
+        item();
+        if (!open[i]) continue;
+        ui.pushId(static_cast<uint64_t>(i));
+        ui.indent();
+        kExamples[i].draw(ui);
+        ui.unindent();
+        ui.popId();
+    }
+}
+
 void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::WidgetsSelectionAndMultiSelect,
-            "os ~12 exemplos do demo (clipper, delecao, dual list box, tabela, "
-            "checkboxes, multiplos escopos, tiled assets browser, arvores, avancado) e "
-            "os flags do BeginMultiSelect (box select, NoAutoSelect, ...)");
     ui.label("Uma lista com escolha multipla (Ctrl liga/desliga, Shift alcance):");
     item();
     // A seleção é do espelho (um bool por item) e o bloco do iGUI só lhe aplica o
     // que o rato e as teclas pediram, como o BeginMultiSelect do demo.
-    const unsigned multiFlags = ig::Context::MultiSelectFlags::ClearOnEscape;
+    const unsigned multiFlags = ig::Context::MultiSelectFlags::ClearOnEscape |
+                                ig::Context::MultiSelectFlags::BoxSelect;
     if (ui.beginMultiSelect(ig::Span<bool>(s.multiSelected, 5), multiFlags))
     {
         for (int i = 0; i < 5; ++i)
@@ -1168,6 +1839,7 @@ void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
     }
     ui.label("Uma lista de um item de cada vez:");
     item();
+    ui.pushId("single");
     if (ui.beginMultiSelect(ig::Span<bool>(s.multiSelected, 5),
                 ig::Context::MultiSelectFlags::SingleSelect))
     {
@@ -1178,6 +1850,8 @@ void sectionWidgetsSelectionAndMultiSelect(ig::Context& ui, gallery::State& s)
         }
         ui.endMultiSelect();
     }
+    ui.popId();
+    selectionExamples(ui);
     (void) s;
 }
 
@@ -1380,9 +2054,6 @@ void sectionWidgetsTabs(ig::Context& ui, gallery::State& s)
         g_panel.selectAppearance = false;
     }
     item();
-    gap(ui, gallery::Section::WidgetsTabs,
-            "os CheckboxFlags do demo (os flags da barra são um checkbox cada), o "
-            "TabItemFlags_NoTooltip e as tabs de um dock space");
 }
 
 // ── Widgets: Text Input ──────────────────────────────────────────────────────
@@ -1394,9 +2065,9 @@ void sectionWidgetsTextInput(ig::Context& ui, gallery::State& s)
     item();
     ui.inputTextMultiline("InputTextMultiline", g_panel.multiline, 0.0f, 60.0f);
     item();
-    gap(ui, gallery::Section::WidgetsTextInput,
-            "InputText com CallbackCharFilter / CallbackCompletion e o exemplo de historico");
-    g_panel.shared.i1 = g_panel.shared.i1;
+    ui.setNextInputTextFilter([](uint32_t c, void*) -> bool { return c != 'a' && c != 'e'; });
+    ui.inputText("sem 'a' nem 'e' (filtro)", g_panel.hint);
+    item();
     (void) s;
 }
 
@@ -1423,9 +2094,20 @@ void sectionWidgetsTrees(ig::Context& ui, gallery::State& s)
         ui.treeItem("Tree with selection", expanded, style);
     }
     item();
-    gap(ui, gallery::Section::WidgetsTrees,
-            "TreeNodeEx com flags (Selected, DefaultOpen, OpenOnArrow, SpanAvailWidth, "
-            "SpanFullWidth, Framed, Leaf, Bullet, NavLeftJumpsToParent)");
+    ig::TreeStyle framed;
+    framed.framed = true;
+    framed.navLeftJumpsToParent = true;
+    if (ui.treeNode("Framed", s.treeFramedOpen, framed))
+    {
+        ig::TreeStyle full;
+        full.spanFullWidth = true;
+        full.selected = true;
+        full.navLeftJumpsToParent = true;
+        ui.indent();
+        ui.treeNode("SpanFullWidth, Selected", s.treeFullOpen, full);
+        ui.unindent();
+    }
+    item();
 }
 
 // ── Widgets: Tooltips ────────────────────────────────────────────────────────
@@ -1455,8 +2137,14 @@ void sectionWidgetsTooltips(ig::Context& ui, gallery::State& s)
     }
     ui.tooltip("Tooltip so com texto");
     item();
-    gap(ui, gallery::Section::WidgetsTooltips,
-            "tooltips com atraso configuravel por item e o exemplo de tooltip em item desativado");
+    static bool follow = false;
+    ui.checkbox("Tooltip que segue o ponteiro", follow);
+    item();
+    if (follow && ui.beginTooltipAtPointer())
+    {
+        ui.label("sem item nenhum por baixo");
+        ui.endTooltip();
+    }
 }
 
 // ── Layout & Scrolling ───────────────────────────────────────────────────────
@@ -1470,10 +2158,12 @@ void sectionLayoutAndScrolling(ig::Context& ui, gallery::State& s)
     ui.sameLine();
     ui.label("c");
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling,
-            "BeginChild com ImGuiChildFlags (Borders, ResizeX/Y, AutoResize) e as variacoes de "
-            "tamanho; o iGUI tem beginChild(id, altura, border, largura)");
-    if (ui.beginChild("child region", 80.0f))
+    ig::Context::ChildOptions childOptions;
+    childOptions.width = 220.0f;
+    childOptions.height = 80.0f;
+    childOptions.resizeX = true;
+    childOptions.resizeY = true;
+    if (ui.beginChild("child region", childOptions))
     {
         ui.label("Child region");
         ui.indent();
@@ -1482,15 +2172,26 @@ void sectionLayoutAndScrolling(ig::Context& ui, gallery::State& s)
         ui.endChild();
     }
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling,
-            "BeginGroup/EndGroup (mais perto: beginPropertyRow) e o exemplo de mesmo tamanho");
-    if (ui.beginPropertyRow("Group"))
+    ui.beginGroup();
+    ui.button("AAA");
+    ui.sameLine();
+    ui.button("BBB");
+    ui.sliderFloat("valor", s.f1, 0.0f, 1.0f);
+    ui.endGroup();
+    item();
+    ui.separatorText("colunas");
+    if (ui.beginColumns("columns", 3))
     {
-        ui.sliderFloat("valor", s.f1, 0.0f, 1.0f);
-        ui.endPropertyRow();
+        char cell[32];
+        for (int i = 0; i < 9; ++i)
+        {
+            snprintf(cell, sizeof(cell), "coluna %d, linha %d", ui.columnIndex(), i / 3);
+            ui.label(cell);
+            ui.nextColumn();
+        }
+        ui.endColumns();
     }
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling, "as colunas antigas (Columns/BeginColumns)");
     // "Widgets Width" do demo: a largura fixa por item. Os rótulos vão
     // escondidos com "##" como lá, senão o texto muda a largura que se mede.
     ui.separatorText("largura do item");
@@ -1521,8 +2222,6 @@ void sectionLayoutAndScrolling(ig::Context& ui, gallery::State& s)
         ui.endChild();
     }
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling,
-            "ImGuiListClipper (virtualizacao de linhas) - o iGUI tem beginVirtualList");
     {
         int firstVisible = 0;
         int lastVisible = 0;
@@ -1539,8 +2238,21 @@ void sectionLayoutAndScrolling(ig::Context& ui, gallery::State& s)
         }
     }
     item();
-    gap(ui, gallery::Section::LayoutAndScrolling,
-            "os exemplos de scroll horizontal, scrollbar customizada e clipping com DrawList");
+    ig::Context::ChildOptions wide;
+    wide.height = 70.0f;
+    wide.scrollX = true;
+    if (ui.beginChild("scroll horizontal", wide))
+    {
+        char label[16];
+        for (int i = 0; i < 20; ++i)
+        {
+            if (i > 0) ui.sameLine();
+            snprintf(label, sizeof(label), "botao %d", i);
+            ui.button(label);
+        }
+        ui.endChild();
+    }
+    item();
 }
 
 // ── Popups & Modal Windows ───────────────────────────────────────────────────
@@ -1717,9 +2429,6 @@ void sectionPopupsAndModalWindows(ig::Context& ui, gallery::State& s)
     }
     // Um popup por documento (o ShowExampleAppDocuments) faz-se com um id por
     // documento - o "##" é o que deixa dois popups partilharem o rótulo.
-    gap(ui, gallery::Section::PopupsAndModalWindows,
-            "o SetNextWindowPos do demo para o popup de um modal, o menu de contexto com o "
-            "clique do meio e a janelinha do TabListButton");
     {
         const ig::Vec2 cursor = ui.cursor();
         ui.label("Right-click this line for a context menu");
@@ -1739,13 +2448,6 @@ void sectionPopupsAndModalWindows(ig::Context& ui, gallery::State& s)
 // ── Tables & Columns ─────────────────────────────────────────────────────────
 void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
 {
-    gap(ui, gallery::Section::TablesAndColumns,
-            "BeginTable com TableSetupColumn/TableHeadersRow/SortableFlags/ContextMenuInBody e "
-            "as tabelas aninhadas (uma tabela dentro de uma celula) - o iGUI tem beginTable/"
-            "tableHeader/tableNextColumn com pesos mutaveis (redimensionamento pelo grip do "
-            "cabecalho), ordenacao pelo cabecalho, colunas escondidas, colunas reordenaveis, "
-            "rolagem propria nos dois eixos (ScrollX/ScrollY) com linhas e colunas presas, e "
-            "as colunas do tamanho do conteudo (SizingFixedFit)");
     // A tabela do demo ("Hideable"): o cabeçalho tem um menu de contexto com um
     // checkbox por coluna, e a coluna escondida não ocupa largura (as seguintes
     // fecham o espaço dela). O menu é do chamador, com o openPopup.
@@ -1760,6 +2462,12 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
     // tableColumnIndex diz qual desenhar em cada posição, e é com ele que as
     // células têm de escolher o dado).
     style.reorderable = true;
+    // Flags por coluna do modelo: "Name" não se esconde, "Value" começa a ordenar ao
+    // contrário. O menu das colunas também abre no corpo da tabela.
+    static const unsigned kColumnFlags[3] = { ig::TableColumnFlags::NoHide,
+        ig::TableColumnFlags::PreferSortDescending, ig::TableColumnFlags::None };
+    style.columnFlags = ig::Span<const unsigned>(kColumnFlags, 3);
+    style.contextMenuInBody = true;
     if (ui.beginTable("table", ig::Span<const float>(weights, 3),
                 ig::Span<const bool>(g_panel.tableColumns, 3), style, tableBounds.width))
     {
@@ -1771,14 +2479,6 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
             const int model = ui.tableColumnIndex();
             ui.tableHeader(kColumnNames[model], g_panel.sortColumn, g_panel.sortAscending);
         }
-        // Um clique com o botão direito num cabeçalho abre o menu das colunas (é o
-        // que o tableHoveredColumn diz: qual delas está debaixo do ponteiro).
-        // Um clique com o botão direito no cabeçalho abre o menu: o iGUI não tem um
-        // "foi este botão que desceu?", mas o isPointerButtonDown diz que está
-        // premido e o isKeyPressed-like test do press vem do próprio menu - por isso
-        // abre com o botão direito premido sobre o cabeçalho.
-        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
-            ui.openPopup("table columns");
         item();
         for (int row = 0; row < 4; ++row)
         {
@@ -1794,15 +2494,30 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
                 else
                     snprintf(label, sizeof(label), "nota");
                 ui.label(ig::StringView(label, strlen(label)));
+                // Uma tabela dentro de uma célula: a linha de fora cresce para a conter.
+                if (row == 0 && model == 2 && ui.beginTable("inner", 2))
+                {
+                    for (int cell = 0; cell < 4; ++cell)
+                    {
+                        if (!ui.tableNextColumn()) continue;
+                        ui.label(cell % 2 == 0 ? "chave" : "valor");
+                    }
+                    ui.endTable();
+                }
             }
             item();
         }
+        // Com o botão direito sobre a tabela abre o menu das colunas. No corpo, o
+        // tableHoveredColumn só responde depois da última célula.
+        if (ui.tableHoveredColumn() >= 0 && ui.isPointerButtonDown(ig::PointerButton::Right))
+            ui.openPopup("table columns");
         ui.endTable();
     }
     if (ui.beginPopup("table columns"))
     {
         ui.separatorText("Colunas");
-        for (int column = 0; column < 3; ++column)
+        // A primeira coluna tem NoHide: não vale a pena oferecê-la.
+        for (int column = 1; column < 3; ++column)
         {
             bool shown = g_panel.tableColumns[column];
             if (ui.menuCheckbox(kColumnNames[column], shown)) g_panel.tableColumns[column] = shown;
@@ -1917,15 +2632,27 @@ void sectionTablesAndColumns(ig::Context& ui, gallery::State& s)
 void sectionInputsNavigationAndFocus(ig::Context& ui, gallery::State& s)
 {
     (void) s;
-    gap(ui, gallery::Section::InputsNavigationAndFocus,
-            "a navegacao por teclado/gamepad (NavEnable*), o foco programatico, IsKeyPressed/"
-            "IsKeyDown/GetKeyPressedAmount, os atalhos por scancode e a captura de teclado/rato - "
-            "o iGUI tem isKeyPressed/shortcut/isPointerButtonDown e a captura por janela");
+    if (ui.shortcut(ig::KeyCode::R, ig::ShortcutRoute::Focused)) ++g_panel.routed[0];
+    if (ui.shortcut(ig::KeyCode::R, ig::ShortcutRoute::Global)) ++g_panel.routed[1];
+    char routed[64];
+    snprintf(routed, sizeof(routed), "Ctrl+R: Focused %d, Global %d", g_panel.routed[0],
+            g_panel.routed[1]);
+    ui.label(routed);
+    item();
+    ui.button("Dono das setas (ponteiro em cima)");
+    ui.setItemKeyOwner(ig::KeyCode::Left);
+    ui.setItemKeyOwner(ig::KeyCode::Right);
+    item();
+    if (ui.button("Pedir o teclado por um frame")) ui.setNextFrameWantCaptureKeyboard(true);
+    ui.sameLine();
+    if (ui.button("Pedir o rato por um frame")) ui.setNextFrameWantCaptureMouse(true);
+    item();
     ui.label("Aqui o demo mostra as teclas e o rato em tempo real:");
     item();
     ui.label(ui.isKeyPressed(ig::KeyCode::Enter) ? "Enter: premido" : "Enter: (carrega nele)");
     item();
-    gap(ui, gallery::Section::InputsNavigationAndFocus, "InputText com navegacao por teclado");
+    if (ui.button("Foco no campo")) ui.setKeyboardFocusHere();
+    item();
     ui.inputText("keyboard input", g_panel.name);
     item();
 }
@@ -2031,9 +2758,12 @@ void section(ig::Context& ui, gallery::Section section, gallery::State& s)
 DemoFont gDemoFonts[kMaxDemoFonts];
 int gDemoFontCount = 0;
 ig::FontId gFontDefault;
+ig::TextureId gAtlasTexture;
 
-void setTools(bool styleEditor, bool metrics, bool about)
+void setTools(bool styleEditor, bool metrics, bool about, bool idStack, bool fonts)
 {
+    g_panel.showIdStack = idStack;
+    g_panel.showFontInspector = fonts;
     g_panel.showStyleEditor = styleEditor;
     g_panel.showMetrics = metrics;
     g_panel.showAbout = about;
@@ -2092,6 +2822,11 @@ void readout(ig::Context& ui)
     }
     ui.dummy(width, height + 6.0f);
     ui.endWindow();
+}
+
+void setFontScale(float scale)
+{
+    g_panel.fontScale = scale;
 }
 
 void applyDemoStyle(ig::Context& ui)
@@ -2207,6 +2942,7 @@ void loadDemoFonts(ig::FontAtlas& atlas, const char* directory)
 {
     g_atlasWidth = atlas.width();
     g_atlasHeight = atlas.height();
+    g_atlas = &atlas;
     gDemoFontCount = 0;
     // A face 0 é a do painel: a que o atlas já tem, e a que o combo mostra como
     // "default".
@@ -2331,6 +3067,8 @@ void styleEditorWindow(ig::Context& ui)
         g_panel.styleBackup = theme;
         g_panel.styleBackupTaken = true;
     }
+    ui.styleSelector("Style");
+    item();
     if (ui.button("Revert")) ui.setTheme(g_panel.styleBackup);
     item();
     ui.sameLine();
@@ -2380,57 +3118,6 @@ void styleEditorWindow(ig::Context& ui)
     float value = 0.5f;
     ui.sliderFloat("Um slider", value, 0.0f, 1.0f);
     item();
-    ui.endWindow();
-}
-
-// O Metrics/Debugger do demo. O que se mostra é o que o iGUI já mede (os tempos e os
-// vertices do frame, que estão na faixa de cima) e, em vez de uma lista de janelas que
-// ele não sabe fazer, o relatório das lacunas face ao demo.
-void metricsWindow(ig::Context& ui)
-{
-    ig::Context::WindowOptions options;
-    options.saveSettings = false;
-    // Só o "x" (o minimize/maximize de uma janela de ferramentas não faz sentido);
-    // com o p_open em baixo, fechá-la desliga o item do menu Tools.
-    ui.setWindowButtons("Metrics/Debugger###metrics", false, false);
-    const ig::Rect bounds(326.0f, 130.0f, 306.0f, 430.0f);
-    if (!ui.beginWindow("Metrics/Debugger###metrics", bounds, options, &g_panel.showMetrics))
-        return;
-    const gallery::Readout& info = gallery::readout();
-    char line[256];
-    snprintf(line, sizeof(line), "submit %.2f ms   render %.2f ms   gpu %.2f ms",
-            static_cast<double>(info.submitMs), static_cast<double>(info.renderMs),
-            static_cast<double>(info.gpuMs));
-    ui.label(line);
-    item();
-    snprintf(line, sizeof(line), "%d itens   %d vertices   %d draw calls   %d lacunas", info.items,
-            info.vertices, info.drawCalls, info.gaps);
-    ui.label(line);
-    item();
-    ui.separatorText("O QUE O DEMO MOSTRA AQUI E O iGUI NAO EXPOE");
-    ui.bulletText("a lista das janelas com o que cada uma desenhou, as draw lists do frame\n"
-                  "e o item picker: o iGUI conta os vertices e as draw calls do frame todo\n"
-                  "(e o que a faixa de cima mostra), nao por janela");
-    item();
-    ui.bulletText("os caminhos e os numeros do layout (o retangulo de cada widget, o que o\n"
-                  "rato apanhou): existem por dentro, mas nao ha API que os contem");
-    item();
-    ui.separatorText("LACUNAS FACE AO DEMO NESTE FRAME");
-    const int gaps = gallery::gapCount();
-    if (gaps == 0)
-    {
-        ui.label("(nenhuma: so as seccoes desenhadas neste frame contam, e");
-        item();
-        ui.label("estao todas fechadas - abre-as no menu para as ver)");
-        item();
-    }
-    for (int i = 0; i < gaps; ++i)
-    {
-        const gallery::Gap& entry = gallery::gap(i);
-        snprintf(line, sizeof(line), "%s: %s", entry.section, entry.widget);
-        ui.bulletText(line);
-        item();
-    }
     ui.endWindow();
 }
 
@@ -2488,6 +3175,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     gallery::FrameStats stats;
     g_panel.widgets = 0;
     g_panel.deltaSeconds = deltaSeconds;
+    ui.setFontScale(g_panel.fontScale);
 
     // Duas janelas, como no lado do ImGui: a faixa de números em cima, sem barra
     // de título, e a janela do demo por baixo dela. O Context não desenha nada
@@ -2497,7 +3185,11 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     const ig::Vec2 display = ui.displaySize();
     const ig::Rect demo(0.0f, gallery::kReadoutHeight, display.x,
             display.y - gallery::kReadoutHeight);
-    if (!ui.beginWindow("Dear iGUI Demo", demo)) return stats;
+    ig::Context::WindowOptions options;
+    options.collapsible = g_panel.collapsible;
+    if (g_panel.collapseNext) ui.setNextWindowCollapsed(true);
+    g_panel.collapseNext = false;
+    if (!ui.beginWindow("Dear iGUI Demo", demo, options)) return stats;
 
     // A face escolhida no combo da secção "Fonts" (o io.FontDefault do ImGui) vale
     // para o painel todo. O combo escreve a escolha e este push lê-a no início do
@@ -2512,7 +3204,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     }
 
     // O menu do demo (File/Edit/View/Tools/Help: os menus sao "Menu", "Examples",
-    // "Tools", "Help" e abrem apps de exemplo que o iGUI nao tem).
+    // "Tools", "Help"; as apps de exemplo estao em GalleryApps.cpp).
     const ig::Rect bar(0.0f, 0.0f, ui.availableWidth(), 26.0f);
     if (ui.beginMenuBar(bar))
     {
@@ -2567,13 +3259,7 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
         }
         if (ui.beginMenu("Examples"))
         {
-            gallery::reportGap("Menu", "os ~20 apps de exemplo do demo (Main menu bar, "
-                                       "Assets Browser, Console, Documents, Log, Property "
-                                       "editor, Simple layout, Auto-resizing window, ...)");
-            ui.menuItem("Main menu bar");
-            ui.menuItem("Console");
-            ui.menuItem("Documents");
-            ui.menuItem("Property editor");
+            appsMenu(ui);
             ui.endMenu();
         }
         if (ui.beginMenu("Tools"))
@@ -2583,14 +3269,16 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
             // Abrir é isto; fechar é o "x" da própria janela (como no demo, em que
             // o p_open é que manda): por isso um item não é um interruptor.
             if (ui.menuItem("Metrics/Debugger")) g_panel.showMetrics = true;
+            if (ui.menuItem("Debug Log")) g_panel.showDebugLog = true;
+            if (ui.menuItem("ID Stack Tool")) g_panel.showIdStack = true;
+            if (ui.menuItem("Font Atlas")) g_panel.showFontInspector = true;
             if (ui.menuItem("Style Editor")) g_panel.showStyleEditor = true;
             if (ui.menuItem("About Dear iGUI")) g_panel.showAbout = true;
             item();
-            gallery::reportGap("Menu", "o Item Picker e as debug options do Tools");
+            if (ui.menuItem("Item Picker")) ui.startItemPicker();
             ui.endMenu();
         }
-        ui.beginMenu("Help");
-        ui.endMenu();
+        if (ui.beginMenu("Help")) ui.endMenu();
         ui.endMenuBar();
     }
 
@@ -2663,7 +3351,24 @@ gallery::FrameStats draw(ig::Context& ui, float deltaSeconds)
     // Levam um frame a pegar no tema, tal como no demo, porque o que o Style Editor
     // escreve so vale para o que for submetido a seguir.
     if (g_panel.showStyleEditor) styleEditorWindow(ui);
-    if (g_panel.showMetrics) metricsWindow(ui);
+    if (g_panel.showMetrics) ui.metricsWindow(&g_panel.showMetrics);
+    if (g_panel.showDebugLog) ui.debugLogWindow(&g_panel.showDebugLog);
+    ui.idStackWindow(&g_panel.showIdStack);
+    if (g_panel.showFontInspector && g_atlas)
+    {
+        static ig::FontInspector inspector;
+        ig::Context::WindowOptions options;
+        options.saveSettings = false;
+        options.scroll = true;
+        if (ui.beginWindow("Font Atlas", ig::Rect(30.0f, 110.0f, 510.0f, 680.0f), options,
+                    &g_panel.showFontInspector))
+        {
+            inspector.drawEditable(ui, *g_atlas);
+            ui.endWindow();
+        }
+    }
+    drawApps(ui);
+    if (ui.itemPicked()) g_panel.showIdStack = true;
     if (g_panel.showAbout) aboutWindow(ui);
 
     stats.items = g_panel.widgets;

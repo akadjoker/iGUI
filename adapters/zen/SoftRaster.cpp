@@ -175,6 +175,21 @@ bool SoftRaster::updateTextureA8(ig::retained::TextureHandle handle, const unsig
     return true;
 }
 
+bool SoftRaster::updateTextureA8Region(ig::retained::TextureHandle handle, const unsigned char* alpha, int x, int y,
+        int width, int height, int stride)
+{
+    Texture* texture = reinterpret_cast<Texture*>(handle.value);
+    if (!texture || !alpha || !texture->alphaOnly || x < 0 || y < 0 || width <= 0 || height <= 0 || stride < width ||
+            width > texture->width - x || height > texture->height - y)
+        return false;
+    const size_t pitch = static_cast<size_t>(texture->width);
+    for (int row = 0; row < height; ++row)
+        memcpy(texture->alpha.data() + static_cast<size_t>(y + row) * pitch + static_cast<size_t>(x),
+                alpha + static_cast<size_t>(row) * static_cast<size_t>(stride), static_cast<size_t>(width));
+    ++texture->version;
+    return true;
+}
+
 bool SoftRaster::updateTexture(ig::retained::TextureHandle handle, const unsigned char* rgba,
         int width, int height)
 {

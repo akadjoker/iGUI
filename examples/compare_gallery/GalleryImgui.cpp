@@ -14,6 +14,7 @@
 #include "imgui.h"
 
 #include <stdio.h>
+#include <string.h>
 
 namespace imgui_gallery
 {
@@ -22,7 +23,44 @@ namespace
 
 bool g_open = true;
 bool g_geometrySet = false;
+bool g_openSections[static_cast<int>(gallery::Section::Count)] = {};
 
+void openNode(const char* label)
+{
+    ImGui::GetStateStorage()->SetInt(ImGui::GetID(label), 1);
+}
+
+// O estado de um nó do ImGui vive na janela, pelo id do rótulo: escrevê-lo antes de
+// o demo correr é o mesmo que clicar nele. Os rótulos são os do imgui_demo.cpp, que
+// em quatro secções não são os do espelho.
+void openDemoSections()
+{
+    for (int i = 0; i < gallery::sectionCount(); ++i)
+    {
+        if (!g_openSections[i]) continue;
+        const gallery::Section section = static_cast<gallery::Section>(i);
+        if (gallery::insideWidgets(section)) openNode("Widgets");
+        switch (section)
+        {
+            case gallery::Section::WidgetsQueryingStatuses:
+                openNode("Querying Item Status (Edited/Active/Hovered etc.)");
+                openNode("Querying Window Status (Focused/Hovered etc.)");
+                break;
+            case gallery::Section::WidgetsTrees:
+                openNode("Tree Nodes");
+                break;
+            case gallery::Section::PopupsAndModalWindows:
+                openNode("Popups & Modal windows");
+                break;
+            case gallery::Section::InputsNavigationAndFocus:
+                openNode("Inputs & Focus");
+                break;
+            default:
+                openNode(gallery::sectionName(section));
+                break;
+        }
+    }
+}
 
 // O demo do ImGui pede posição e tamanho por dentro, com ImGuiCond_FirstUseEver,
 // e esses pedidos sobrepõem-se aos nossos no mesmo frame. Como o FirstUseEver só
@@ -38,6 +76,7 @@ void placeDemoWindow()
     ImGui::SetNextWindowPos(ImVec2(0.0f, gallery::kReadoutHeight), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(panel.x, panel.y - gallery::kReadoutHeight), ImGuiCond_Always);
     ImGui::Begin("Dear ImGui Demo", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    openDemoSections();
     ImGui::End();
 }
 
@@ -74,6 +113,18 @@ void reset()
     g_open = true;
     g_geometrySet = false;
     gallery::clearGaps();
+}
+
+void openAllSections()
+{
+    for (int i = 0; i < gallery::sectionCount(); ++i) g_openSections[i] = true;
+}
+
+void openSection(const char* name)
+{
+    for (int i = 0; i < gallery::sectionCount(); ++i)
+        if (strcmp(gallery::sectionName(static_cast<gallery::Section>(i)), name) == 0)
+            g_openSections[i] = true;
 }
 
 gallery::FrameStats draw()

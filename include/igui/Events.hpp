@@ -19,7 +19,8 @@ enum class EventType : uint8_t
     TextInput,
     FocusLost,
     ViewportChanged,
-    TextEditing
+    TextEditing,
+    KeyUp
 };
 
 enum class PointerButton : uint8_t
@@ -60,8 +61,55 @@ enum class KeyCode : uint8_t
     F4,
     F5,
     Space,
-    Insert
+    Insert,
+    B,
+    E,
+    G,
+    I,
+    J,
+    K,
+    L,
+    M,
+    P,
+    Q,
+    R,
+    T,
+    U,
+    W,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    F1,
+    F2,
+    F3,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Shift,
+    Control,
+    Alt,
+    Super,
+    Minus,
+    Equal,
+    Comma,
+    Period,
+    Slash,
+    Grave
 };
+
+// Room for every KeyCode, for tables indexed by it.
+constexpr uint32_t KeyCodeLimit = 128u;
 
 struct FrameInfo
 {
@@ -100,6 +148,8 @@ struct Event
     bool control;
     bool shift;
     uint32_t editCursor = 0;
+    bool alt = false;
+    bool super = false;
 
     Event()
             : type(EventType::None),
@@ -159,13 +209,25 @@ struct Event
         return event;
     }
 
-    static Event keyDown(KeyCode keyCode, bool controlDown = false, bool shiftDown = false)
+    static Event keyDown(KeyCode keyCode, bool controlDown = false, bool shiftDown = false,
+            bool altDown = false, bool superDown = false)
     {
         Event event;
         event.type = EventType::KeyDown;
         event.key = keyCode;
         event.control = controlDown;
         event.shift = shiftDown;
+        event.alt = altDown;
+        event.super = superDown;
+        return event;
+    }
+
+    // Optional: only isKeyDown() and isKeyReleased() need it.
+    static Event keyUp(KeyCode keyCode, bool controlDown = false, bool shiftDown = false,
+            bool altDown = false, bool superDown = false)
+    {
+        Event event = keyDown(keyCode, controlDown, shiftDown, altDown, superDown);
+        event.type = EventType::KeyUp;
         return event;
     }
 

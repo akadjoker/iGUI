@@ -1,6 +1,7 @@
 #include "RetainedHarness.hpp"
 #include <igui/widgets/DockPanel.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/MenuWidgets.hpp>
 
 using namespace rh;
 
@@ -153,6 +154,139 @@ void oddIds()
     check(dock->setPanelId("B", "other") && dock->panelId("B") == "other", "an id can be changed");
 }
 
+// A tab dragged along its own bar changes place and stays the current one
+void dockReorders()
+{
+    Harness h(800, 400);
+    DockPanel* dock = h.root()->createChild<DockPanel>();
+    for (const char* n: { "A", "A much wider tab", "C", "D" }) dock->addPanel<Label>(n, n);
+    h.relayout();
+    h.frames(2);
+    const Rect r = dock->absoluteRect();
+    h.moveTo(r.x + 12.0f, r.y + 12.0f);
+    h.down();
+    for (float x = 12.0f; x < 700.0f; x += 5.0f) h.moveTo(r.x + x, r.y + 12.0f);
+    h.moveTo(r.x + 215.0f, r.y + 12.0f);
+    const String held = dock->saveLayout();
+    h.frames(5);
+    h.moveTo(r.x + 215.0f, r.y + 13.0f);
+    check(dock->saveLayout() == held, "a tab held still stays where it is");
+    h.up();
+    check(held == "{A much wider tab,C,D,A/3}", "a tab is dragged to the end of its bar");
+    h.moveTo(r.x + 500.0f, r.y + 12.0f);
+    check(dock->saveLayout() == held, "and nothing moves after it is dropped");
+}
+
+// More tabs than the bar has room for: all of them are reached
+void dockManyTabs()
+{
+    Harness h(800, 400);
+    DockPanel* dock = h.root()->createChild<DockPanel>();
+    const int count = 12;
+    for (int i = 0; i < count; ++i) dock->addPanel<Label>(String("Panel number ") + String::number(i), "x");
+    dock->addPanel<Label>("Other", "y");
+    dock->splitOff("Other", DockSide::Right, 0.5f);
+    h.relayout();
+    h.frames(2);
+    String active;
+    dock->panelActivated.connect([&](const String& name) { active = name; });
+    const Rect whole = dock->absoluteRect();
+    const float half = whole.x + (whole.w - dock->handleSize()) * 0.5f;
+    const auto name = [](int i) { return String("Panel number ") + String::number(i); };
+
+    // Shown from the program, the tab is under the pointer somewhere in the bar
+    bool all = true;
+    for (int i = count - 1; i >= 0; --i)
+    {
+        dock->showPanel(name((i * 5) % count));
+        const String wanted = dock->saveLayout();
+        h.frames(2);
+        dock->showPanel("Other");
+        h.frames(2);
+        bool seen = false;
+        dock->tabMenuRequested.disconnectAll();
+        dock->tabMenuRequested.connect([&](const String& n) { seen = seen || n == name((i * 5) % count); });
+        for (float x = whole.x + 3.0f; x < half - 24.0f && !seen; x += 9.0f) h.click(x, whole.y + 12.0f, 1);
+        all = all && seen && dock->saveLayout() == wanted;
+    }
+    check(all, "the tab of the panel shown is always in the bar");
+
+    // The wheel over the bar goes through the tabs, from the first to the last
+    dock->showPanel(name(0));
+    h.frames(2);
+    ct::Vector<String> found;
+    dock->tabMenuRequested.disconnectAll();
+    dock->tabMenuRequested.connect([&](const String& n)
+            {
+                for (const String& f: found)
+                    if (f == n) return;
+                found.push_back(n);
+            });
+    for (int step = 0; step < 60; ++step)
+    {
+        h.click(whole.x + 30.0f, whole.y + 12.0f, 1);
+        h.click(half - 60.0f, whole.y + 12.0f, 1);
+        h.wheel(-1.0f);
+    }
+    check(static_cast<int>(found.size()) == count, "the wheel over the bar reaches every tab");
+    for (int step = 0; step < 80; ++step) h.wheel(1.0f);
+    found.clear();
+    h.click(whole.x + 30.0f, whole.y + 12.0f, 1);
+    check(found.size() == 1 && found[0] == name(0), "and comes back to the first");
+
+    // The button at the end lists them all
+    const float buttonX = half - 10.0f;
+    h.click(buttonX, whole.y + 12.0f);
+    h.frames(2);
+    Menu* menu = widget_cast<Menu>(h.app.popup());
+    check(menu && menu->actionCount() == count, "the button at the end of the bar lists the panels");
+    if (menu)
+    {
+        const Rect r = menu->actionRect(9);
+        active = String();
+        h.click(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        h.frames(2);
+        check(active == name(9), "a panel is chosen from the list");
+    }
+
+    // With icons the names of the others go: the tooltip says them
+    for (int i = 0; i < count; ++i) dock->setPanelIcon(name(i), IconId::Gear);
+    check(dock->panelIcon(name(3)) == IconId::Gear && !dock->setPanelIcon("none", IconId::Gear), "an icon for a panel");
+    dock->showPanel(name(0));
+    h.resize(1100, 400);
+    h.relayout();
+    h.frames(2);
+    bool tip = false;
+    for (float x = whole.x + 3.0f; x < whole.x + 500.0f; x += 7.0f)
+    {
+        h.moveTo(x, whole.y + 12.0f);
+        tip = tip || dock->tooltip() == name(7);
+    }
+    check(tip, "a tab that shows only its icon has its name as a tooltip");
+    h.moveTo(whole.x + 100.0f, whole.y + 200.0f);
+    check(dock->tooltip().empty(), "the tooltip goes with the pointer");
+    dock->setTooltip("mine");
+    h.moveTo(whole.x + 300.0f, whole.y + 12.0f);
+    check(dock->tooltip() == "mine", "a tooltip of the application stays");
+
+    h.resize(500, 300);
+    h.relayout();
+    h.frames(2);
+    for (int i = 0; i < count; ++i) dock->hidePanel(name(i));
+    for (int i = 0; i < count; ++i) dock->showPanel(name(i));
+    h.frames(2);
+    dock->closePanel(name(11));
+    dock->closePanel(name(0));
+    h.frames(2);
+    check(!dock->hasPanel(name(0)) && dock->hasPanel(name(5)), "tabs close in a scrolled bar");
+    for (const float width: { 60.0f, 20.0f, 1.0f, 300.0f })
+    {
+        h.resize(width, 200);
+        h.relayout();
+        h.wheel(-3.0f);
+    }
+}
+
 } // namespace
 
 int main()
@@ -162,6 +296,8 @@ int main()
     idsOutliveNames();
     oldLayoutsLoad();
     oddIds();
+    dockReorders();
+    dockManyTabs();
     shutdown();
     printf("g2 layout: %d failures\n", failures());
     return failures() != 0;

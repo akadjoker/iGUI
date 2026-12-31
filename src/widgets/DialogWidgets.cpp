@@ -219,7 +219,7 @@ void Dialog::onKeyPress(KeyEvent& e)
         e.consumed = true;
     }
     // Enter → accept
-    else if (e.key == ig::retained::Key::Return)
+    else if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         for (auto& b: buttons_)
             if (b.role == Role::Accept)
@@ -371,6 +371,8 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
 //  Toast — static, no Widget, no popup
 // ═════════════════════════════════════════════════════════════════════════════
 
+uint32_t Toast::revision_ = 0;
+
 /*static*/ ct::Vector<Toast::Entry>& Toast::entries()
 {
     static ct::Vector<Entry> s_entries;
@@ -389,6 +391,7 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     // Cap at 5 visible toasts — drop oldest when over limit
     if (v.size() >= 5) v.erase(v.begin());
     v.push_back(std::move(e));
+    ++revision_;
 }
 
 /*static*/ bool Toast::hasActive()
@@ -396,12 +399,37 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     return !entries().empty();
 }
 
+/*static*/ bool Toast::isFading()
+{
+    for (const auto& e: entries())
+        if (e.elapsed < kFadeIn || e.elapsed >= e.lifetime - kFadeOut) return true;
+    return false;
+}
+
+/*static*/ float Toast::untilFadeOut()
+{
+    float soonest = -1.0f;
+    for (const auto& e: entries())
+    {
+        const float left = fmaxf(0.0f, e.lifetime - kFadeOut - e.elapsed);
+        if (soonest < 0.0f || left < soonest) soonest = left;
+    }
+    return soonest;
+}
+
+/*static*/ uint32_t Toast::revision()
+{
+    return revision_;
+}
+
 /*static*/ void Toast::tick(float dt)
 {
     auto& v = entries();
+    const size_t before = v.size();
     for (auto& e: v)
     {
-        e.elapsed += dt;
+        if (!e.fresh) e.elapsed += dt;
+        e.fresh = false;
         if (e.elapsed < kFadeIn) e.alpha = e.elapsed / kFadeIn;
         else if (e.elapsed < e.lifetime - kFadeOut)
             e.alpha = 1.0f;
@@ -413,6 +441,7 @@ ConfirmDialog::ConfirmDialog(const String& title, const String& message,
     v.erase(std::remove_if(v.begin(), v.end(),
                     [](const Entry& e) { return e.elapsed >= e.lifetime; }),
             v.end());
+    if (v.size() != before) ++revision_;
 }
 
 /*static*/ void Toast::paint(PaintContext& ctx, float screenW, float screenH)
@@ -523,6 +552,8 @@ MessageBox::MessageBox(const String& title, const String& message, Buttons butto
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    // The window's close button answers as Escape does.
+    closed.connect([this] { close(buttons_ == Ok ? ResultOk : ResultCancel); });
 
     float fw = 400, fh = 180;
     setFloatSize(fw, fh);
@@ -683,6 +714,17 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
         choose(firstWithRole(Role::Cancel));
         return;
     }
+    if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter || e.key == ig::retained::Key::Space)
+    {
+        const auto& them = buttons_->children(); // a plain button leaves these keys to its window
+        for (int i = 0; i < static_cast<int>(them.size()); ++i)
+        {
+            if (!them[i]->isFocused()) continue;
+            e.consumed = true;
+            choose(i);
+            return;
+        }
+    }
     if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
     {
         const int answer = firstWithRole(Role::Default);
@@ -692,6 +734,24 @@ void ChoiceDialog::onKeyPress(KeyEvent& e)
             choose(answer);
             return;
         }
+    }
+    // Left and Right go from button to button; Enter or Space presses the one that has the keys. The first move is from the
+    // one Enter or Escape would press.
+    const int way = e.ctrl || e.alt || e.super ? 0 : e.key == ig::retained::Key::Left ? -1 : e.key == ig::retained::Key::Right ? 1 : 0;
+    const auto& all = buttons_->children();
+    const int count = static_cast<int>(all.size());
+    if (way && count)
+    {
+        e.consumed = true;
+        int at = -1;
+        for (int i = 0; i < count; ++i)
+            if (all[i]->isFocused()) at = i;
+        if (at < 0) at = firstWithRole(Role::Default);
+        if (at < 0) at = firstWithRole(Role::Cancel);
+        if (at < 0) at = way > 0 ? -1 : count;
+        at += way;
+        WidgetApp::instance().setFocused(all[at < 0 ? 0 : at >= count ? count - 1 : at]);
+        return;
     }
     FloatWindow::onKeyPress(e);
 }
@@ -707,6 +767,7 @@ InputBox::InputBox(const String& title, const String& prompt)
     setResizable(false);
     setMinimizable(false);
     buildUI();
+    closed.connect([this] { onCancel(); });
 
     float fw = 440, fh = 236;
     setFloatSize(fw, fh);

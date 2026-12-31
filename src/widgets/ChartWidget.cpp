@@ -128,6 +128,7 @@ void Chart::setKind(ChartKind kind)
         return;
     kind_ = kind;
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -136,6 +137,7 @@ void Chart::setCategories(const ct::Vector<String>& labels)
     categories_ = labels;
     categoryHidden_.assign(labels.size(), false);
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -200,6 +202,7 @@ int Chart::addSeriesT(const String& name, const ct::Vector<T>& values, const Col
             categoryHidden_.push_back(false);
         }
     }
+    ++dataVersion_;
     markDirty();
     return static_cast<int>(series_.size()) - 1;
 }
@@ -218,6 +221,7 @@ void Chart::setSeriesValuesT(int series, const ct::Vector<T>& values)
     if (series < 0 || series >= seriesCount())
         return;
     assignDoubles(series_[static_cast<size_t>(series)].values, values);
+    ++dataVersion_;
     markDirty();
 }
 
@@ -227,6 +231,7 @@ void Chart::setSeriesXT(int series, const ct::Vector<T>& xs)
     if (series < 0 || series >= seriesCount())
         return;
     assignDoubles(series_[static_cast<size_t>(series)].xs, xs);
+    ++dataVersion_;
     markDirty();
 }
 
@@ -236,6 +241,7 @@ void Chart::setSeriesStyle(int series, bool line, bool markers)
         return;
     series_[static_cast<size_t>(series)].line = line;
     series_[static_cast<size_t>(series)].markers = markers;
+    ++dataVersion_;
     markDirty();
 }
 
@@ -252,6 +258,7 @@ void Chart::setSeriesColor(int series, const Color& color)
     if (series < 0 || series >= seriesCount())
         return;
     series_[static_cast<size_t>(series)].color = color;
+    ++dataVersion_;
     markDirty();
 }
 
@@ -261,6 +268,7 @@ void Chart::setSeriesVisible(int series, bool visible)
         return;
     series_[static_cast<size_t>(series)].visible = visible;
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -270,6 +278,7 @@ void Chart::removeSeries(int series)
         return;
     series_.erase(series_.begin() + series);
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -279,6 +288,7 @@ void Chart::setCategoryVisible(int index, bool visible)
         return;
     categoryHidden_[static_cast<size_t>(index)] = !visible;
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -302,6 +312,7 @@ void Chart::clear()
     edges_.clear();
     edgesF_.clear();
     hovered_ = Item();
+    ++dataVersion_;
     markDirty();
 }
 
@@ -1666,40 +1677,217 @@ void Chart::paintBars(PaintContext& ctx, const Rect& b, const Rect& plot)
     ctx.drawLine(ax + 0.5f, ay, ax + 0.5f, ay + area.h);
 }
 
+// What a line with many points for each pixel covers: for each half pixel across, the edges of the line in `rows` (four y, see
+// DrawList::addBand). False when x goes back or a point is not a number: such a line is drawn point by point.
+static bool lineBand(const ct::Vector<Vec2>& line, float thickness, ct::Vector<Vec2>& cells, ct::Vector<float>& rows)
+{
+    const size_t n = line.size();
+    const float x0 = line[0].x;
+    const float width = line[n - 1].x - x0;
+    if (!(width >= 1.0f) || !(width < 20000.0f)) return false;
+    for (size_t i = 0; i < n; ++i)
+        if (!(line[i].y - line[i].y == 0.0f) || (i > 0 && !(line[i].x >= line[i - 1].x))) return false;
+
+    // The lowest and the highest y of the line in each quarter of a pixel.
+    const int count = static_cast<int>(ceilf(width * 4.0f));
+    cells.resize(static_cast<size_t>(count));
+    for (int k = 0; k < count; ++k) cells[static_cast<size_t>(k)] = Vec2{ 1e30f, -1e30f };
+    for (size_t i = 0; i + 1 < n; ++i)
+    {
+        const float xa = (line[i].x - x0) * 4.0f, xb = (line[i + 1].x - x0) * 4.0f;
+        const float ya = line[i].y, yb = line[i + 1].y;
+        int from = static_cast<int>(xa), to = static_cast<int>(xb);
+        if (from > count - 1) from = count - 1;
+        if (to > count - 1) to = count - 1;
+        const float slope = xb > xa ? (yb - ya) / (xb - xa) : 0.0f;
+        for (int k = from; k <= to; ++k)
+        {
+            const float y0 = k == from ? ya : ya + (static_cast<float>(k) - xa) * slope;
+            const float y1 = k == to ? yb : ya + (static_cast<float>(k + 1) - xa) * slope;
+            Vec2& c = cells[static_cast<size_t>(k)];
+            const float low = y0 < y1 ? y0 : y1, high = y0 < y1 ? y1 : y0;
+            if (low < c.x) c.x = low;
+            if (high > c.y) c.y = high;
+        }
+    }
+
+    // The edges: the cells within reach, each let out by the half width of a round pen at its distance.
+    const float core = (thickness > 2.0f ? thickness - 1.0f : 1.0f) * 0.5f, reach = core + 1.0f;
+    const int around = static_cast<int>(ceilf(reach * 4.0f));
+    const int samples = count / 2 + 1;
+    rows.resize(static_cast<size_t>(samples) * 4);
+    for (int s = 0; s < samples; ++s)
+    {
+        float* row = &rows[static_cast<size_t>(s) * 4];
+        row[0] = row[1] = 1e30f;
+        row[2] = row[3] = -1e30f;
+        for (int d = -around; d < around; ++d)
+        {
+            const int k = s * 2 + d;
+            if (k < 0 || k >= count) continue;
+            const Vec2& c = cells[static_cast<size_t>(k)];
+            const float across = (static_cast<float>(d) + 0.5f) * 0.25f;
+            const float outer = reach * reach - across * across, inner = core * core - across * across;
+            if (outer > 0.0f)
+            {
+                const float r = sqrtf(outer);
+                if (c.x - r < row[0]) row[0] = c.x - r;
+                if (c.y + r > row[3]) row[3] = c.y + r;
+            }
+            if (inner > 0.0f)
+            {
+                const float r = sqrtf(inner);
+                if (c.x - r < row[1]) row[1] = c.x - r;
+                if (c.y + r > row[2]) row[2] = c.y + r;
+            }
+        }
+    }
+    return true;
+}
+
+// The dots of a heap that show: an opaque dot that has no half pixel of its own, after the ones before it, is left out (each is
+// some thirty vertices: looking costs less than drawing them). They are taken one in many first and the ones between them after,
+// so that the first cover most of the heap whatever the order of the data is.
+void Chart::keepSeen(ct::Vector<Vec2>& dots, const Rect& area)
+{
+    const float r = markerSize_, reach = r * 2.0f;
+    const float x0 = area.x - r - 2.0f, y0 = area.y - r - 2.0f;
+    const float w = (area.w + 2.0f * r + 4.0f) * 2.0f, h = (area.h + 2.0f * r + 4.0f) * 2.0f;
+    if (!(r <= 15.0f && w * h < 64.0e6f)) return; // (a row of a dot fits the 64 bits below)
+    const int cols = static_cast<int>(w) + 2, rows = static_cast<int>(h) + 2;
+    const size_t words = static_cast<size_t>(cols) / 64 + 2;
+    covered_.clear();
+    covered_.resize(words * static_cast<size_t>(rows), 0);
+    // Half the width of a dot in each of its rows, for eight places of its middle inside a row
+    constexpr int kPlaces = 8, kRows = 64;
+    float half[kPlaces][kRows];
+    const int above = static_cast<int>(reach) + 1, tall = above * 2 + 1;
+    for (int k = 0; k < kPlaces; ++k)
+        for (int row = 0; row < tall; ++row)
+        {
+            const float dy = static_cast<float>(row - above) + 0.5f - (static_cast<float>(k) + 0.5f) / static_cast<float>(kPlaces);
+            const float left = reach * reach - dy * dy;
+            half[k][row] = left > 0.0f ? sqrtf(left) : -1.0f;
+        }
+    const size_t n = dots.size();
+    size_t stride = 1;
+    while (stride * 2 < n) stride *= 2;
+    polyline_.clear();
+    for (size_t step = stride; step > 0; step /= 2)
+        for (size_t i = step == stride ? 0 : step; i < n; i += step == stride ? step : step * 2)
+        {
+            const Vec2 at = dots[i];
+            const float cx = (at.x - x0) * 2.0f, cy = (at.y - y0) * 2.0f;
+            if (!(cx > reach + 2.0f && cy > reach + 2.0f && cx < static_cast<float>(cols) - reach - 2.0f && cy < static_cast<float>(rows) - reach - 2.0f))
+            {
+                polyline_.push_back(at); // (over the edge, or not a number: as it is)
+                continue;
+            }
+            const int middle = static_cast<int>(cy);
+            const float* wide = half[static_cast<int>((cy - static_cast<float>(middle)) * static_cast<float>(kPlaces))];
+            uint64_t missing = 0;
+            uint64_t* line = &covered_[static_cast<size_t>(middle - above) * words];
+            for (int row = 0; row < tall; ++row, line += words)
+            {
+                if (wide[row] < 0.0f) continue;
+                const int from = static_cast<int>(cx - wide[row] + 0.5f), count = static_cast<int>(cx + wide[row] + 0.5f) - from;
+                if (count <= 0) continue;
+                const uint64_t bits = (~0ull) >> (64 - count);
+                uint64_t* word = line + from / 64;
+                const int shift = from & 63;
+                const uint64_t low = bits << shift, high = (bits >> 1) >> (63 - shift);
+                missing |= (low & ~word[0]) | (high & ~word[1]);
+                word[0] |= low;
+                word[1] |= high;
+            }
+            if (missing) polyline_.push_back(at);
+        }
+    dots.swap(polyline_);
+}
+
+// The points of a series on screen, its line when it is a band, and its dots when they are many.
+void Chart::placePoints(int s, const Rect& b, const Rect& area, float xpad, double xScale, double yScale)
+{
+    const ChartSeries& se = series_[static_cast<size_t>(s)];
+    XYSeries& xy = xy_[static_cast<size_t>(s)];
+    const int n = pointCount(s);
+    const float ax = b.x + area.x, bottom = b.y + area.y + area.h;
+    xy.first = points_.size();
+    const bool byIndex = se.xs.empty(), xRange = xAxisMax_ > xAxisMin_;
+    const int hideable = byIndex ? Math::min2(n, categoryCount()) : 0;
+    const int numbers = static_cast<int>(se.xs.size()) < n ? static_cast<int>(se.xs.size()) : n;
+    const double* xs = se.xs.data();
+    const double* ys = se.values.data();
+    points_.resize(xy.first + static_cast<size_t>(n));
+    Point* out = points_.data() + xy.first;
+    for (int i = 0; i < n; ++i)
+    {
+        if (i < hideable && !categoryVisible(i)) continue;
+        const double x = i < numbers ? xs[i] : static_cast<double>(i);
+        out->series = s;
+        out->index = i;
+        out->x = ax + xpad + (xRange ? static_cast<float>((x - xAxisMin_) * xScale) : 0.0f) - b.x;
+        out->y = bottom - static_cast<float>((ys[i] - axisMin_) * yScale) - b.y;
+        ++out;
+    }
+    points_.resize(static_cast<size_t>(out - points_.data()));
+    xy.last = points_.size();
+    const size_t count = xy.last - xy.first;
+    xy.band = false;
+    xy.dots.clear();
+    const bool line = se.line && count >= 2 && static_cast<float>(count) > 2.0f * area.w;
+    const bool dots = se.markers && !se.line && n > 60;
+    if (!line && !dots) return;
+    polyline_.resize(count);
+    for (size_t k = 0; k < count; ++k) polyline_[k] = Vec2{ points_[xy.first + k].x + b.x, points_[xy.first + k].y + b.y };
+    if (line) xy.band = lineBand(polyline_, lineWidth_, bandCells_, xy.rows);
+    if (!dots) return;
+    xy.dots.swap(polyline_);
+    if (se.color.a == 255 && count > 1000) keepSeen(xy.dots, { ax, b.y + area.y, area.w, area.h });
+}
+
 // Lines and scatter: every visible series over a shared x axis, numeric when
 // any series has xs, the categories (or the indices) otherwise.
 void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
 {
     const Theme& t = Theme::instance();
-    points_.clear();
     const float lh = lineHeight(ctx);
 
     // Ranges over the visible points.
-    bool numericX = false;
-    bool any = false;
-    double xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0;
-    int maxCount = 0;
-    for (int s = 0; s < seriesCount(); ++s)
+    if (range_.version != dataVersion_)
     {
-        const ChartSeries& se = series_[static_cast<size_t>(s)];
-        if (!se.visible)
-            continue;
-        if (!se.xs.empty())
-            numericX = true;
-        const int n = pointCount(s);
-        if (n > maxCount) maxCount = n;
-        for (int i = 0; i < n; ++i)
+        XYRange r;
+        r.version = dataVersion_;
+        for (int s = 0; s < seriesCount(); ++s)
         {
-            if (se.xs.empty() && i < categoryCount() && !categoryVisible(i))
+            const ChartSeries& se = series_[static_cast<size_t>(s)];
+            if (!se.visible)
                 continue;
-            const double px = xD(s, i), py = valueD(s, i);
-            if (!any) { xmin = xmax = px; ymin = ymax = py; any = true; }
-            if (px < xmin) xmin = px;
-            if (px > xmax) xmax = px;
-            if (py < ymin) ymin = py;
-            if (py > ymax) ymax = py;
+            if (!se.xs.empty())
+                r.numericX = true;
+            const int n = pointCount(s);
+            if (n > r.maxCount) r.maxCount = n;
+            const int hideable = se.xs.empty() ? Math::min2(n, categoryCount()) : 0;
+            const int numbers = static_cast<int>(se.xs.size()) < n ? static_cast<int>(se.xs.size()) : n;
+            const double* xs = se.xs.data();
+            const double* ys = se.values.data();
+            for (int i = 0; i < n; ++i)
+            {
+                if (i < hideable && !categoryVisible(i))
+                    continue;
+                const double px = i < numbers ? xs[i] : static_cast<double>(i), py = ys[i];
+                if (!r.any) { r.xmin = r.xmax = px; r.ymin = r.ymax = py; r.any = true; }
+                if (px < r.xmin) r.xmin = px;
+                if (px > r.xmax) r.xmax = px;
+                if (py < r.ymin) r.ymin = py;
+                if (py > r.ymax) r.ymax = py;
+            }
         }
+        range_ = r;
     }
+    const bool numericX = range_.numericX, any = range_.any;
+    const double xmin = range_.xmin, xmax = range_.xmax, ymin = range_.ymin, ymax = range_.ymax;
+    const int maxCount = range_.maxCount;
 
     double lo, hi, step;
     niceAxis(any ? ymin : 0.0, any ? ymax : 1.0, lo, hi, step);
@@ -1727,7 +1915,11 @@ void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
     Rect area(plot.x + gutter, plot.y + (showValues_ ? lh : markerSize_ + 2.0f), plot.w - gutter - 8.0f,
               plot.h - (showValues_ ? lh : markerSize_ + 2.0f) - lh - kAxisPad);
     if (area.w < 10.0f || area.h < 10.0f)
+    {
+        points_.clear();
+        xyVersion_ = 0;
         return;
+    }
     const float ax = b.x + area.x;
     const float ay = b.y + area.y;
     // Index slots leave half a slot at each side, so the first and last
@@ -1740,7 +1932,16 @@ void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
     const double xScale = xRange ? static_cast<double>(area.w - 2.0f * xpad) / (xhi - xlo) : 0.0;
     const double yScale = static_cast<double>(area.h) / (hi - lo);
     auto xOf = [&](double v) { return ax + xpad + (xRange ? static_cast<float>((v - xlo) * xScale) : 0.0f); };
-    auto yOf = [&](double v) { return ay + area.h - static_cast<float>((v - lo) * yScale); };
+    const double key[14] = { b.x, b.y, area.x, area.y, area.w, area.h, xlo, xhi, lo, hi, xpad, lineWidth_, markerSize_, 0.0 };
+    if (xyVersion_ != dataVersion_ || memcmp(key, xyKey_, sizeof(key)) != 0)
+    {
+        memcpy(xyKey_, key, sizeof(key));
+        xyVersion_ = dataVersion_;
+        points_.clear();
+        xy_.resize(series_.size());
+        for (int s = 0; s < seriesCount(); ++s)
+            if (series_[static_cast<size_t>(s)].visible) placePoints(s, b, area, xpad, xScale, yScale);
+    }
 
     paintValueAxis(ctx, ax, ay, area.w, area.h, lo, hi, step, decimals);
 
@@ -1819,32 +2020,29 @@ void Chart::paintXY(PaintContext& ctx, const Rect& b, const Rect& plot)
         if (!se.visible)
             continue;
         const int n = pointCount(s);
-        polyline_.clear();
-        const size_t firstPoint = points_.size();
-        for (int i = 0; i < n; ++i)
-        {
-            if (se.xs.empty() && i < categoryCount() && !categoryVisible(i))
-                continue;
-            Point pt;
-            pt.series = s;
-            pt.index = i;
-            pt.x = xOf(xD(s, i)) - b.x;
-            pt.y = yOf(valueD(s, i)) - b.y;
-            points_.push_back(pt);
-            polyline_.push_back(Vec2{ pt.x + b.x, pt.y + b.y });
-        }
+        const XYSeries& xy = xy_[static_cast<size_t>(s)];
         const Color c = se.color;
-        if (se.line && polyline_.size() >= 2)
+        if (se.line && xy.last - xy.first >= 2)
         {
             ctx.line.SetColor(c.r, c.g, c.b, c.a);
-            ctx.drawPolyline(polyline_, lineWidth_, false);
+            if (xy.band)
+                ctx.drawList.addBand(points_[xy.first].x + b.x, 0.5f, &xy.rows[0], static_cast<int>(xy.rows.size() / 4), c);
+            else
+            {
+                polyline_.clear();
+                for (size_t k = xy.first; k < xy.last; ++k) polyline_.push_back(Vec2{ points_[k].x + b.x, points_[k].y + b.y });
+                ctx.drawPolyline(polyline_, lineWidth_, false);
+            }
         }
         const bool dots = se.markers && (!se.line || n <= 60);
-        for (size_t k = firstPoint; k < points_.size(); ++k)
+        // Many dots go in one piece, the one under the pointer over them.
+        const bool batch = dots && n > 60;
+        if (batch && !xy.dots.empty()) ctx.drawList.addCirclesFilled(&xy.dots[0], static_cast<int>(xy.dots.size()), markerSize_, c);
+        for (size_t k = batch && (hovered_.series != s) ? xy.last : xy.first; k < xy.last; ++k)
         {
             const Point& pt = points_[k];
             const bool hot = hovered_.series == pt.series && hovered_.index == pt.index;
-            if (!dots && !hot)
+            if (!hot && (batch || !dots))
                 continue;
             const Color fill = hot ? lighten(c, 0.3f) : c;
             ctx.fill.SetColor(fill.r, fill.g, fill.b, fill.a);
@@ -1976,6 +2174,7 @@ void Chart::paintTooltip(PaintContext& ctx, const Rect& b)
 
 void Chart::paint(PaintContext& ctx)
 {
+    if (!visible_) return;
     const Rect b = absoluteRect();
     if (b.w <= 0.0f || b.h <= 0.0f)
         return;

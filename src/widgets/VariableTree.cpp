@@ -56,7 +56,7 @@ VariableTree::VariableTree()
     setKeyEditColumn(ValueColumn);
     setZebraStripes(false);
 
-    childrenNeeded.connect([this](Node* node) { fill(node, false); });
+    setChildProvider([this](Node* node) { fill(node, false); });
     nodeExpanded.connect([this](Node* node) { open_.insert(node->key); });
     nodeCollapsed.connect([this](Node* node) { open_.erase(node->key); });
     selectionChanged.connect([this](Node* node) { selectedPath_ = node ? node->key : String(); });
@@ -146,13 +146,13 @@ void VariableTree::fill(Node* parent, bool compare)
             // Its members are asked for again when it is opened: what they were is old by then.
             ct::Vector<Node*> none;
             if (!node->children.empty()) replaceChildren(node, none);
-            node->lazy = true;
+            node->lazyChildren = true;
             node->expanded = false;
         }
         else
         {
-            const bool known = !node->lazy;
-            node->lazy = false;
+            const bool known = !node->lazyChildren;
+            node->lazyChildren = false;
             node->expanded = true;
             fill(node, compare && known);
         }
@@ -178,10 +178,10 @@ VariableTree::Node* VariableTree::row(const Variable& variable, const String& pa
     {
         ct::Vector<Node*> none;
         if (!node->children.empty()) replaceChildren(node, none);
-        node->lazy = false;
+        node->lazyChildren = false;
     }
     else if (node->children.empty())
-        node->lazy = true;
+        node->lazyChildren = true;
     return node;
 }
 

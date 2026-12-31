@@ -464,6 +464,81 @@ void testTypedEdits()
     check(m.line(0) == "foo" && m.line(1) == "foo" && m.line(2) == "foo", "undo covers all the cursors");
 }
 
+// An edit made of several steps (what was there goes, the new text comes) tells of itself once, when the undo has it.
+void testOneSignalForAnEdit()
+{
+    Bench b("def f():\n    pass\n");
+    int changed = 0, undoable = 0;
+    b.editor->textChanged.connect([&]() { ++changed; undoable += b.editor->canUndo() ? 1 : 0; });
+    b.editor->setCursorPos(0, 8);
+    b.key(Key::Return);
+    check(changed == 1 && undoable == 1, "Return tells once");
+    changed = undoable = 0;
+    b.editor->replaceRange({ 0, 4 }, { 0, 5 }, "name");
+    check(changed == 1 && undoable == 1, "so does replacing a range");
+    check(b.line(0) == "def name():", "and the text is there");
+    changed = undoable = 0;
+    b.type("x");
+    check(changed == 1, "and typing");
+}
+
+// The outline and the words follow any edit, undo included, and are what a new editor finds in the same text.
+void testIndexesFollowEdits()
+{
+    const char* const pieces[] = { "class A {\n", "}\n", "int first;\n", "void run(int a) {\n", "x", "\n", "second third", "/*", "*/", "{", "\"", "" };
+    String text;
+    for (int k = 0; k < 900; ++k) text += pieces[k % 4];
+    Bench b(text.c_str(), "test.cs");
+    unsigned seed = 5;
+    const auto roll = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return static_cast<int>((seed >> 8) % static_cast<unsigned>(n)); };
+    int wrong = 0;
+    for (int k = 0; k < 150; ++k)
+    {
+        const int line = roll(b.editor->lineCount());
+        const int down = roll(8) == 0 ? roll(400) : roll(3);
+        if (roll(5) == 0) b.editor->undo();
+        else b.editor->replaceRange({ line, roll(6) }, { line + down, roll(6) }, pieces[roll(12)]);
+        ct::Vector<String> lines;
+        for (int l = 0; l < b.editor->lineCount(); ++l) lines.push_back(b.editor->lineAt(l));
+        const ct::Vector<ig::syntax::Symbol> whole = ig::syntax::scanSymbols(lines, ig::syntax::SymbolSyntax::CSharp);
+        const ct::Vector<ig::syntax::Symbol>& kept = b.editor->symbols();
+        bool same = whole.size() == kept.size();
+        for (size_t s = 0; same && s < whole.size(); ++s)
+            same = whole[s].name == kept[s].name && whole[s].line == kept[s].line && whole[s].endLine == kept[s].endLine && whole[s].parent == kept[s].parent;
+        CodeEditor fresh;
+        fresh.setText(b.editor->text());
+        const ct::Vector<String>&w = fresh.languageClient().words(), &v = b.editor->languageClient().words();
+        same = same && w.size() == v.size();
+        for (size_t s = 0; same && s < w.size(); ++s) same = w[s] == v[s];
+        wrong += same ? 0 : 1;
+    }
+    check(wrong == 0, "the outline and the words are those of the text");
+}
+
+void testUndoLimit()
+{
+    Bench b("one\n");
+    b.editor->setUndoLimit(20000);
+    for (int k = 0; k < 400; ++k) b.editor->replaceRange({ 0, 0 }, { 0, 0 }, "abcd ");
+    int steps = 0;
+    while (b.editor->canUndo())
+    {
+        b.editor->undo();
+        ++steps;
+    }
+    check(steps > 20 && steps < 200, "the oldest edits are gone");
+    check(b.line(0).size() == 3u + 5u * static_cast<size_t>(400 - steps), "and the ones left undo as before");
+    String big;
+    for (int k = 0; k < 50000; ++k) big += "x";
+    b.editor->replaceRange({ 0, 0 }, { 0, 0 }, big);
+    check(b.editor->canUndo(), "an edit over the limit can still be undone");
+    b.editor->clearUndoHistory();
+    b.editor->setUndoLimit(0);
+    for (int k = 0; k < 400; ++k) b.editor->replaceRange({ 0, 0 }, { 0, 0 }, "abcd ");
+    for (steps = 0; b.editor->canUndo(); ++steps) b.editor->undo();
+    check(steps == 400, "no limit, nothing goes");
+}
+
 } // namespace
 
 int main()
@@ -477,6 +552,9 @@ int main()
     testSignatureHelp();
     testFormat();
     testTypedEdits();
+    testOneSignalForAnEdit();
+    testIndexesFollowEdits();
+    testUndoLimit();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

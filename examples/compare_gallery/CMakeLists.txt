@@ -63,6 +63,7 @@ set(IGUI_GALLERY_FONT_DIR "${IGUI_BENCH_IMGUI_DIR}/misc/fonts" CACHE PATH
 add_executable(igui_compare_gallery
     main.cpp
     Gallery.cpp
+    GalleryApps.cpp
     GalleryIgui.cpp
     GalleryImgui.cpp
     Screenshot.cpp)
@@ -75,6 +76,7 @@ target_include_directories(igui_compare_gallery PRIVATE
     "${CMAKE_SOURCE_DIR}/third_party/stb")
 target_link_libraries(igui_compare_gallery PRIVATE
     igui::igui
+    igui::font_inspector
     igui::font
     igui::opengl
     igui::sdl2

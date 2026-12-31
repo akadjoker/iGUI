@@ -128,6 +128,7 @@ private:
 
     void grabStart(float x, float y);
     void grabEnd();
+    void dropGrab();
     void grabberMouseEntered();
     void grabberMouseExited();
     void grabberPress(MouseEvent& e);

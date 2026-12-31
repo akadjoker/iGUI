@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <new>
 
 namespace ig
 {
@@ -82,6 +83,35 @@ const UnitCircle& unitCircle()
     return table;
 }
 
+inline void writeVertex(DrawVertex& out, float x, float y, const Vec2& uv, const Color& color)
+{
+    out.position.x = x;
+    out.position.y = y;
+    out.uv = uv;
+    out.color = color;
+}
+
+// Fan from `first` over the ring after it, plus the soft edge out to a second ring.
+void writeFringedFan(DrawIndex* out, uint32_t first, uint32_t count)
+{
+    const uint32_t last = first + count;
+    for (uint32_t inner = first + 1u; inner <= last; ++inner, out += 9)
+    {
+        const uint32_t innerNext = inner == last ? first + 1u : inner + 1u;
+        const uint32_t outer = inner + count;
+        const uint32_t outerNext = innerNext + count;
+        out[0] = first;
+        out[1] = inner;
+        out[2] = innerNext;
+        out[3] = inner;
+        out[4] = outer;
+        out[5] = outerNext;
+        out[6] = inner;
+        out[7] = outerNext;
+        out[8] = innerNext;
+    }
+}
+
 bool rectContains(const Rect& outer, const Rect& inner)
 {
     return inner.x >= outer.x && inner.y >= outer.y &&
@@ -141,9 +171,7 @@ bool DrawList::indexedVerticesInside(uint32_t firstIndex, uint32_t indexCount,
 
 DrawIndex* DrawList::allocIndices(uint32_t count)
 {
-    const ct::Vector<DrawIndex>::size_type first = geometry_->indices.size();
-    geometry_->indices.resize(first + count);
-    return geometry_->indices.data() + first;
+    return geometry_->indices.append_uninitialized(count);
 }
 
 void DrawList::writeQuadIndices(uint32_t firstVertex)
@@ -236,88 +264,27 @@ void DrawList::setDisabledFade(bool enabled, const Color& background, float keep
     disabledKeep_ = keep;
 }
 
-void DrawList::QuadBatch::reserve(uint32_t quadCount)
+DrawVertex* DrawList::QuadBatch::open(uint32_t quadCount)
 {
-    drawList_.geometry_->vertices.reserve(drawList_.geometry_->vertices.size() + quadCount * 4u);
-    drawList_.geometry_->indices.reserve(drawList_.geometry_->indices.size() + quadCount * 6u);
+    ct::Vector<DrawVertex>& vertices = drawList_.geometry_->vertices;
+    firstVertex_ = static_cast<uint32_t>(vertices.size());
+    return vertices.append_uninitialized(quadCount * 4u);
 }
 
-void DrawList::QuadBatch::add(const Rect& rect, const Vec2& uvMin, const Vec2& uvMax,
-        const Color& color)
+void DrawList::QuadBatch::close(const DrawVertex* end)
 {
-    const Color drawn = drawList_.faded(color);
-    if (rect.width <= 0.0f || rect.height <= 0.0f || drawn.a == 0u) return;
-    float x0 = rect.x;
-    float y0 = rect.y;
-    float x1 = rect.x + rect.width;
-    float y1 = rect.y + rect.height;
-    float u0 = uvMin.x;
-    float v0 = uvMin.y;
-    float u1 = uvMax.x;
-    float v1 = uvMax.y;
-    const float clipRight = clip_.x + clip_.width;
-    const float clipBottom = clip_.y + clip_.height;
-    if (x0 < clip_.x || y0 < clip_.y || x1 > clipRight || y1 > clipBottom)
-    {
-        // Trimmed to the clip here, texture coordinates with it, instead of
-        // leaving the overhang to the scissor: the run then never needs a
-        // scissor of its own and merges into the surrounding draw call.
-        if (x1 <= clip_.x || y1 <= clip_.y || x0 >= clipRight || y0 >= clipBottom) return;
-        const float uPerPixel = (u1 - u0) / (x1 - x0);
-        const float vPerPixel = (v1 - v0) / (y1 - y0);
-        if (x0 < clip_.x)
-        {
-            u0 += (clip_.x - x0) * uPerPixel;
-            x0 = clip_.x;
-        }
-        if (y0 < clip_.y)
-        {
-            v0 += (clip_.y - y0) * vPerPixel;
-            y0 = clip_.y;
-        }
-        if (x1 > clipRight)
-        {
-            u1 -= (x1 - clipRight) * uPerPixel;
-            x1 = clipRight;
-        }
-        if (y1 > clipBottom)
-        {
-            v1 -= (y1 - clipBottom) * vPerPixel;
-            y1 = clipBottom;
-        }
-        if (x1 <= x0 || y1 <= y0) return;
-    }
-
-    if (!open_)
-    {
-        firstVertex_ = static_cast<uint32_t>(drawList_.geometry_->vertices.size());
-        open_ = true;
-    }
-
-    // Vertices only: the indices of a run are all alike, and flush() writes
-    // them in one go, which is far cheaper than six pushes per quad.
-    drawList_.geometry_->vertices.emplace_back(Vec2(x0, y0), Vec2(u0, v0), drawn);
-    drawList_.geometry_->vertices.emplace_back(Vec2(x1, y0), Vec2(u1, v0), drawn);
-    drawList_.geometry_->vertices.emplace_back(Vec2(x1, y1), Vec2(u1, v1), drawn);
-    drawList_.geometry_->vertices.emplace_back(Vec2(x0, y1), Vec2(u0, v1), drawn);
-    ++quadCount_;
-}
-
-void DrawList::QuadBatch::flush()
-{
-    if (!open_ || quadCount_ == 0u)
-    {
-        open_ = false;
-        quadCount_ = 0u;
-        return;
-    }
+    ct::Vector<DrawVertex>& vertices = drawList_.geometry_->vertices;
+    const uint32_t vertexCount =
+            static_cast<uint32_t>(end - (vertices.data() + firstVertex_));
+    vertices.resize_for_overwrite(firstVertex_ + vertexCount);
+    if (vertexCount == 0u) return;
     ct::Vector<DrawIndex>& indices = drawList_.geometry_->indices;
     const uint32_t firstIndex = static_cast<uint32_t>(indices.size());
-    indices.resize_for_overwrite(firstIndex + quadCount_ * 6u); // (every index is written below)
-    DrawIndex* out = indices.data() + firstIndex;
-    for (uint32_t quad = 0u; quad < quadCount_; ++quad, out += 6)
+    const uint32_t indexCount = vertexCount / 4u * 6u;
+    DrawIndex* out = indices.append_uninitialized(indexCount);
+    const DrawIndex last = firstVertex_ + vertexCount;
+    for (DrawIndex base = firstVertex_; base < last; base += 4u, out += 6)
     {
-        const DrawIndex base = firstVertex_ + quad * 4u;
         out[0] = base;
         out[1] = base + 1u;
         out[2] = base + 2u;
@@ -325,11 +292,42 @@ void DrawList::QuadBatch::flush()
         out[4] = base + 2u;
         out[5] = base + 3u;
     }
-    // One command for the whole run: the quads were written contiguously,
-    // share the clip rect and the texture, and add() trimmed each to the clip.
-    drawList_.emitGeometry(firstIndex, quadCount_ * 6u, clip_, texture_, &clip_);
-    open_ = false;
-    quadCount_ = 0u;
+    // One command for the whole run: the quads were written contiguously, share
+    // the texture and lie inside the clip.
+    drawList_.emitGeometry(firstIndex, indexCount, clip_, texture_, &clip_);
+}
+
+bool DrawList::trimQuad(Quad& quad, const Rect& clip)
+{
+    // Cut here instead of leaving the overhang to the scissor: the run then never
+    // needs a scissor of its own and merges into the surrounding draw call.
+    const float clipRight = clip.x + clip.width;
+    const float clipBottom = clip.y + clip.height;
+    if (quad.x1 <= clip.x || quad.y1 <= clip.y || quad.x0 >= clipRight || quad.y0 >= clipBottom)
+        return false;
+    const float uPerPixel = (quad.u1 - quad.u0) / (quad.x1 - quad.x0);
+    const float vPerPixel = (quad.v1 - quad.v0) / (quad.y1 - quad.y0);
+    if (quad.x0 < clip.x)
+    {
+        quad.u0 += (clip.x - quad.x0) * uPerPixel;
+        quad.x0 = clip.x;
+    }
+    if (quad.y0 < clip.y)
+    {
+        quad.v0 += (clip.y - quad.y0) * vPerPixel;
+        quad.y0 = clip.y;
+    }
+    if (quad.x1 > clipRight)
+    {
+        quad.u1 -= (quad.x1 - clipRight) * uPerPixel;
+        quad.x1 = clipRight;
+    }
+    if (quad.y1 > clipBottom)
+    {
+        quad.v1 -= (quad.y1 - clipBottom) * vPerPixel;
+        quad.y1 = clipBottom;
+    }
+    return quad.x1 > quad.x0 && quad.y1 > quad.y0;
 }
 
 void DrawList::append(const DrawList& other)
@@ -418,8 +416,6 @@ void DrawList::addLine(const Vec2& from, const Vec2& to, const Color& color, con
     }
     const Color shade = faded(color);
 
-    const float inverseLength = 1.0f / sqrtf(lengthSquared);
-    const Vec2 unitPerpendicular(-dy * inverseLength, dx * inverseLength);
     const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
     const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
     const Vec2 uv = solidUv_;
@@ -444,23 +440,20 @@ void DrawList::addLine(const Vec2& from, const Vec2& to, const Color& color, con
     if (axisAligned && thickness >= 1.0f &&
             thickness == static_cast<float>(static_cast<int>(thickness)))
     {
-        const Vec2 flatPerpendicular(-dy * inverseLength * halfThickness,
-                dx * inverseLength * halfThickness);
-        const uint32_t flatFirst = static_cast<uint32_t>(geometry_->vertices.size());
-        const uint32_t flatIndex = static_cast<uint32_t>(geometry_->indices.size());
-        geometry_->vertices.emplace_back(
-                Vec2(from.x + flatPerpendicular.x, from.y + flatPerpendicular.y), uv, shade);
-        geometry_->vertices.emplace_back(
-                Vec2(to.x + flatPerpendicular.x, to.y + flatPerpendicular.y), uv, shade);
-        geometry_->vertices.emplace_back(
-                Vec2(to.x - flatPerpendicular.x, to.y - flatPerpendicular.y), uv, shade);
-        geometry_->vertices.emplace_back(
-                Vec2(from.x - flatPerpendicular.x, from.y - flatPerpendicular.y), uv, shade);
-        writeQuadIndices(flatFirst);
-        emitGeometry(flatIndex, 6u, clip, solidTexture_, &bounds);
+        const float px = dy == 0.0f ? 0.0f : (dy > 0.0f ? -halfThickness : halfThickness);
+        const float py = dx == 0.0f ? 0.0f : (dx > 0.0f ? halfThickness : -halfThickness);
+        DrawVertex* v = geometry_->vertices.append_uninitialized(4u);
+        writeVertex(v[0], from.x + px, from.y + py, uv, shade);
+        writeVertex(v[1], to.x + px, to.y + py, uv, shade);
+        writeVertex(v[2], to.x - px, to.y - py, uv, shade);
+        writeVertex(v[3], from.x - px, from.y - py, uv, shade);
+        writeQuadIndices(firstVertex);
+        emitGeometry(firstIndex, 6u, clip, solidTexture_, &bounds);
         return;
     }
 
+    const float inverseLength = 1.0f / sqrtf(lengthSquared);
+    const Vec2 unitPerpendicular(-dy * inverseLength, dx * inverseLength);
     const float fringe = 1.0f;
     float coreHalf = halfThickness;
     Color coreColor = shade;
@@ -476,14 +469,15 @@ void DrawList::addLine(const Vec2& from, const Vec2& to, const Color& color, con
 
     // Six vertices per end: transparent outer, opaque core, opaque core,
     // transparent outer - two fringe strips around one solid core strip.
-    geometry_->vertices.emplace_back(Vec2(from.x + outer.x, from.y + outer.y), uv, transparentEdge);
-    geometry_->vertices.emplace_back(Vec2(to.x + outer.x, to.y + outer.y), uv, transparentEdge);
-    geometry_->vertices.emplace_back(Vec2(from.x + core.x, from.y + core.y), uv, coreColor);
-    geometry_->vertices.emplace_back(Vec2(to.x + core.x, to.y + core.y), uv, coreColor);
-    geometry_->vertices.emplace_back(Vec2(from.x - core.x, from.y - core.y), uv, coreColor);
-    geometry_->vertices.emplace_back(Vec2(to.x - core.x, to.y - core.y), uv, coreColor);
-    geometry_->vertices.emplace_back(Vec2(from.x - outer.x, from.y - outer.y), uv, transparentEdge);
-    geometry_->vertices.emplace_back(Vec2(to.x - outer.x, to.y - outer.y), uv, transparentEdge);
+    DrawVertex* v = geometry_->vertices.append_uninitialized(8u);
+    writeVertex(v[0], from.x + outer.x, from.y + outer.y, uv, transparentEdge);
+    writeVertex(v[1], to.x + outer.x, to.y + outer.y, uv, transparentEdge);
+    writeVertex(v[2], from.x + core.x, from.y + core.y, uv, coreColor);
+    writeVertex(v[3], to.x + core.x, to.y + core.y, uv, coreColor);
+    writeVertex(v[4], from.x - core.x, from.y - core.y, uv, coreColor);
+    writeVertex(v[5], to.x - core.x, to.y - core.y, uv, coreColor);
+    writeVertex(v[6], from.x - outer.x, from.y - outer.y, uv, transparentEdge);
+    writeVertex(v[7], to.x - outer.x, to.y - outer.y, uv, transparentEdge);
 
     // Three strips: fringe, core, fringe.
     static const uint32_t stripOffsets[3] = { 0u, 2u, 4u };
@@ -510,10 +504,61 @@ void DrawList::addRect(const Rect& rect, const Color& color, const Rect& clip, f
     const Vec2 topRight(rect.x + rect.width, rect.y);
     const Vec2 bottomRight(rect.x + rect.width, rect.y + rect.height);
     const Vec2 bottomLeft(rect.x, rect.y + rect.height);
-    addLine(topLeft, topRight, color, clip, thickness);
-    addLine(topRight, bottomRight, color, clip, thickness);
-    addLine(bottomRight, bottomLeft, color, clip, thickness);
-    addLine(bottomLeft, topLeft, color, clip, thickness);
+    if (thickness > 0.0f && thickness < 16384.0f && thickness != floorf(thickness))
+    {
+        // A soft edge would double where two sides cross: one mitred ring instead.
+        Color core = faded(color);
+        if (core.a == 0u) return;
+        const float coreHalf = thickness < 1.0f ? 0.5f : thickness * 0.5f;
+        if (thickness < 1.0f)
+            core.a = static_cast<uint8_t>(static_cast<float>(core.a) * thickness + 0.5f);
+        const Color edge(core.r, core.g, core.b, 0u);
+        const float limit = (rect.width < rect.height ? rect.width : rect.height) * 0.5f;
+        const float grow[4] = { coreHalf + 1.0f, coreHalf,
+            coreHalf < limit ? -coreHalf : -limit,
+            coreHalf + 1.0f < limit ? -coreHalf - 1.0f : -limit };
+        const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
+        const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
+        DrawVertex* v = geometry_->vertices.append_uninitialized(16u);
+        for (uint32_t ring = 0u; ring < 4u; ++ring, v += 4)
+        {
+            const float g = grow[ring];
+            const Color& shade = ring == 1u || ring == 2u ? core : edge;
+            writeVertex(v[0], topLeft.x - g, topLeft.y - g, solidUv_, shade);
+            writeVertex(v[1], topRight.x + g, topRight.y - g, solidUv_, shade);
+            writeVertex(v[2], bottomRight.x + g, bottomRight.y + g, solidUv_, shade);
+            writeVertex(v[3], bottomLeft.x - g, bottomLeft.y + g, solidUv_, shade);
+        }
+        DrawIndex* out = allocIndices(72u);
+        for (uint32_t ring = 0u; ring < 3u; ++ring)
+            for (uint32_t side = 0u; side < 4u; ++side, out += 6)
+            {
+                const uint32_t a = firstVertex + ring * 4u + side;
+                const uint32_t b = firstVertex + ring * 4u + (side + 1u) % 4u;
+                out[0] = static_cast<DrawIndex>(a);
+                out[1] = static_cast<DrawIndex>(b);
+                out[2] = static_cast<DrawIndex>(b + 4u);
+                out[3] = static_cast<DrawIndex>(a);
+                out[4] = static_cast<DrawIndex>(b + 4u);
+                out[5] = static_cast<DrawIndex>(a + 4u);
+            }
+        const Rect bounds(rect.x - grow[0], rect.y - grow[0], rect.width + grow[0] * 2.0f,
+                rect.height + grow[0] * 2.0f);
+        emitGeometry(firstIndex, 72u, clip, solidTexture_, &bounds);
+        return;
+    }
+    // The horizontal sides own the corners, so they close and never overlap.
+    const float half = (thickness > 1.0f ? thickness : 1.0f) * 0.5f;
+    addLine(Vec2(topLeft.x - half, topLeft.y), Vec2(topRight.x + half, topRight.y), color, clip,
+            thickness);
+    if (rect.height > half * 2.0f)
+        addLine(Vec2(topRight.x, topRight.y + half), Vec2(bottomRight.x, bottomRight.y - half),
+                color, clip, thickness);
+    addLine(Vec2(bottomRight.x + half, bottomRight.y), Vec2(bottomLeft.x - half, bottomLeft.y),
+            color, clip, thickness);
+    if (rect.height > half * 2.0f)
+        addLine(Vec2(bottomLeft.x, bottomLeft.y - half), Vec2(topLeft.x, topLeft.y + half), color,
+                clip, thickness);
 }
 
 void DrawList::addRectFilled(const Rect& rect, const Color& color, const Rect& clip)
@@ -526,10 +571,13 @@ void DrawList::addRectFilled(const Rect& rect, const Color& color, const Rect& c
     const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
 
     const Vec2 uv = solidUv_;
-    geometry_->vertices.emplace_back(Vec2(rect.x, rect.y), uv, shade);
-    geometry_->vertices.emplace_back(Vec2(rect.x + rect.width, rect.y), uv, shade);
-    geometry_->vertices.emplace_back(Vec2(rect.x + rect.width, rect.y + rect.height), uv, shade);
-    geometry_->vertices.emplace_back(Vec2(rect.x, rect.y + rect.height), uv, shade);
+    const float right = rect.x + rect.width;
+    const float bottom = rect.y + rect.height;
+    DrawVertex* v = geometry_->vertices.append_uninitialized(4u);
+    writeVertex(v[0], rect.x, rect.y, uv, shade);
+    writeVertex(v[1], right, rect.y, uv, shade);
+    writeVertex(v[2], right, bottom, uv, shade);
+    writeVertex(v[3], rect.x, bottom, uv, shade);
 
     writeQuadIndices(firstVertex);
 
@@ -556,6 +604,25 @@ void DrawList::addRectGradient(const Rect& rect, const Color& topLeft, const Col
     geometry_->vertices.emplace_back(Vec2(rect.x, rect.y + rect.height), uv, shadeBottomLeft);
     writeQuadIndices(firstVertex);
     emitGeometry(firstIndex, 6u, clip, solidTexture_, &rect);
+}
+
+void DrawList::addTriangleGradient(const Vec2& a, const Vec2& b, const Vec2& c, const Color& colorA,
+        const Color& colorB, const Color& colorC, const Rect& clip)
+{
+    const float minX = fminf(a.x, fminf(b.x, c.x)), minY = fminf(a.y, fminf(b.y, c.y));
+    const Rect bounds(minX, minY, fmaxf(a.x, fmaxf(b.x, c.x)) - minX,
+            fmaxf(a.y, fmaxf(b.y, c.y)) - minY);
+    if (rectOutsideClip(bounds, 0.0f, clip)) return;
+
+    const uint32_t vertex = static_cast<uint32_t>(geometry_->vertices.size());
+    const uint32_t index = static_cast<uint32_t>(geometry_->indices.size());
+    DrawVertex* v = geometry_->vertices.append_uninitialized(3u);
+    DrawIndex* out = allocIndices(3u);
+    writeVertex(v[0], a.x, a.y, solidUv_, faded(colorA));
+    writeVertex(v[1], b.x, b.y, solidUv_, faded(colorB));
+    writeVertex(v[2], c.x, c.y, solidUv_, faded(colorC));
+    for (uint32_t i = 0u; i < 3u; ++i) out[i] = vertex + i;
+    emitGeometry(index, 3u, clip, solidTexture_, &bounds);
 }
 
 void DrawList::addImage(TextureId texture, const Rect& rect, const Vec2& uvMin, const Vec2& uvMax,
@@ -626,13 +693,13 @@ void DrawList::addCircleFilled(const Vec2& center, float radius, const Color& co
         // ~7 px de raio, e isso dá 10 segmentos - a fórmula antiga (`radius * 0.8
         // + 12`) dava 17, que depois de encaixados na tabela eram 21 segmentos e
         // 43 vértices por círculo, num sítio onde o ImGui gasta ~26.
-        const float maxError = radius < 0.3f ? radius : 0.3f;
-        const float angle = acosf(1.0f - maxError / radius);
-        segments = static_cast<uint32_t>(3.14159265358979323846f / angle + 0.5f);
-        segments = segments < 8u
-                           ? 8u
-                           : (segments > UnitCircle::Samples ? UnitCircle::Samples : segments);
-        stride = UnitCircle::Samples / segments;
+        // Largest radius each table stride keeps under that error.
+        static const float Largest[5] = { 4.4426167f, 5.5368167f, 6.7526206f, 9.5490193f,
+            16.600906f };
+        stride = 8u;
+        for (uint32_t i = 0u; i < 5u && radius >= Largest[i]; ++i) --stride;
+        if (stride == 3u && radius >= 28.151484f) stride = 2u;
+        if (stride == 2u && radius >= 64.262324f) stride = 1u;
         segments = UnitCircle::Samples / stride;
     }
     else if (segments <= UnitCircle::Samples && UnitCircle::Samples % segments == 0u)
@@ -646,116 +713,74 @@ void DrawList::addCircleFilled(const Vec2& center, float radius, const Color& co
     const Color transparentEdge(shade.r, shade.g, shade.b, 0u);
     const float fringe = radius < 2.0f ? 0.5f : 1.0f;
 
-    // The unit circle once; both rings reuse it.
-    float unitX[256];
-    float unitY[256];
-    if (stride != 0u)
-    {
-        const UnitCircle& unit = unitCircle();
-        for (uint32_t i = 0; i < segments; ++i)
-        {
-            unitX[i] = unit.points[i * stride].x;
-            unitY[i] = unit.points[i * stride].y;
-        }
-    }
-    else
-    {
-        for (uint32_t i = 0; i < segments; ++i)
-        {
-            const float angle = step * static_cast<float>(i);
-            unitX[i] = cosf(angle);
-            unitY[i] = sinf(angle);
-        }
-    }
-    geometry_->vertices.emplace_back(center, uv, shade);
-    for (uint32_t i = 0; i < segments; ++i)
-        geometry_->vertices.emplace_back(
-                Vec2(center.x + unitX[i] * radius, center.y + unitY[i] * radius), uv, shade);
+    DrawVertex* v = geometry_->vertices.append_uninitialized(1u + segments * 2u);
+    writeVertex(v[0], center.x, center.y, uv, shade);
     const float outerRadius = radius + fringe;
+    const Vec2* unit = stride != 0u ? unitCircle().points : nullptr;
     for (uint32_t i = 0; i < segments; ++i)
-        geometry_->vertices.emplace_back(
-                Vec2(center.x + unitX[i] * outerRadius, center.y + unitY[i] * outerRadius), uv,
-                transparentEdge);
-    DrawIndex* out = allocIndices(segments * 9u);
-    for (uint32_t i = 0; i < segments; ++i, out += 9)
     {
-        const uint32_t next = (i + 1u) % segments;
-        const uint32_t inner = firstVertex + 1u + i;
-        const uint32_t innerNext = firstVertex + 1u + next;
-        const uint32_t outer = firstVertex + 1u + segments + i;
-        const uint32_t outerNext = firstVertex + 1u + segments + next;
-
-        out[0] = firstVertex;
-        out[1] = inner;
-        out[2] = innerNext;
-        // One transparent pixel of geometry gives the circle a stable
-        // anti-aliased edge on every backend, without needing a font glyph.
-        out[3] = inner;
-        out[4] = outer;
-        out[5] = outerNext;
-        out[6] = inner;
-        out[7] = outerNext;
-        out[8] = innerNext;
+        const float angle = step * static_cast<float>(i);
+        const float x = unit ? unit[i * stride].x : cosf(angle);
+        const float y = unit ? unit[i * stride].y : sinf(angle);
+        writeVertex(v[1u + i], center.x + x * radius, center.y + y * radius, uv, shade);
+        writeVertex(v[1u + segments + i], center.x + x * outerRadius, center.y + y * outerRadius,
+                uv, transparentEdge);
     }
+    writeFringedFan(allocIndices(segments * 9u), firstVertex, segments);
     emitGeometry(firstIndex, segments * 9u, clip, solidTexture_, &bounds);
 }
 
 namespace
 {
 
-// Writes the outline of a rounded rectangle, walking the four corner arcs in
-// order. `inset` grows (or, when negative, shrinks) the outline away from the
-// rectangle - that is what produces the transparent fringe ring.
-// Returns the number of points written.
-uint32_t buildRoundedOutline(const Rect& rect, float radius, uint32_t cornerSegments, float inset,
-        Vec2* out)
+// The unit arc of a corner with `segments` segments: corner c, step i is
+// points[c * quarter + i * stride].
+struct UnitArc
 {
-    // The corner centres are fixed by the rectangle itself and must NOT move
-    // with the inset: only the arc radius grows. Offsetting the edges as well
-    // would push the fringe out by twice the inset on the straight sides.
-    const float left = rect.x;
-    const float top = rect.y;
-    const float right = rect.x + rect.width;
-    const float bottom = rect.y + rect.height;
-    const float cornerRadius = radius + inset;
-    // Y grows downward, so an angle sweeping from 0 upward visits the corners
-    // bottom-right, bottom-left, top-left, top-right in that order. The centre
-    // of each corner must match the quadrant its arc is drawn in; pairing them
-    // the wrong way round makes the outline jump straight across the rectangle
-    // between corners, which shows up as a spur at each corner.
-    const float cx[4] = { right - radius, left + radius, left + radius, right - radius };
-    const float cy[4] = { bottom - radius, bottom - radius, top + radius, top + radius };
-    static const float kQuarter = 1.57079632679489661923f;
-    // A count that divides the table's quarter (what roundedCornerSegments
-    // hands out) is read from the table; any other is computed.
-    const bool tabulated = cornerSegments > 0u && cornerSegments <= UnitCircle::Quarter &&
-                           UnitCircle::Quarter % cornerSegments == 0u;
-    const uint32_t stride = tabulated ? UnitCircle::Quarter / cornerSegments : 0u;
-    const UnitCircle& unit = unitCircle();
-    uint32_t count = 0;
-    for (uint32_t corner = 0; corner < 4u; ++corner)
+    const Vec2* points;
+    uint32_t quarter;
+    uint32_t stride;
+    // Written only for a count the table does not have.
+    union
     {
-        const float start = static_cast<float>(corner) * kQuarter;
-        for (uint32_t i = 0; i <= cornerSegments; ++i)
+        Vec2 computed[4u * 16u + 1u];
+    };
+
+    explicit UnitArc(uint32_t segments)
+            : points(unitCircle().points),
+              quarter(UnitCircle::Quarter),
+              stride(UnitCircle::Quarter / segments)
+    {
+        // A count that divides the table's quarter is read from the table.
+        if (UnitCircle::Quarter % segments == 0u) return;
+        const uint32_t count = segments * 4u;
+        for (uint32_t i = 0u; i <= count; ++i)
         {
-            if (tabulated)
-            {
-                const Vec2& u = unit.points[corner * UnitCircle::Quarter + i * stride];
-                out[count].x = cx[corner] + u.x * cornerRadius;
-                out[count].y = cy[corner] + u.y * cornerRadius;
-            }
-            else
-            {
-                const float angle = start + kQuarter * static_cast<float>(i) /
-                                                    static_cast<float>(cornerSegments);
-                out[count].x = cx[corner] + cosf(angle) * cornerRadius;
-                out[count].y = cy[corner] + sinf(angle) * cornerRadius;
-            }
-            ++count;
+            const float angle = 6.28318530717958647692f * static_cast<float>(i) /
+                                static_cast<float>(count);
+            new (&computed[i]) Vec2(cosf(angle), sinf(angle));
         }
+        points = computed;
+        quarter = segments;
+        stride = 1u;
     }
-    return count;
-}
+};
+
+// Centres of the corner arcs. Y grows downward, so an angle sweeping from 0
+// upward visits bottom-right, bottom-left, top-left, top-right in that order.
+struct CornerCentres
+{
+    float x[4];
+    float y[4];
+
+    CornerCentres(const Rect& rect, float radius)
+    {
+        x[1] = x[2] = rect.x + radius;
+        x[0] = x[3] = rect.x + rect.width - radius;
+        y[2] = y[3] = rect.y + radius;
+        y[0] = y[1] = rect.y + rect.height - radius;
+    }
+};
 
 // Quantos segmentos um canto de raio `radius` leva: o critério é o mesmo do
 // ImGui (o CircleTessellationMaxError, 0.3 px por omissão): o número de
@@ -769,14 +794,10 @@ uint32_t roundedCornerSegments(float radius, uint32_t requested)
 {
     if (requested > 0u) return requested > 16u ? 16u : requested;
     if (radius <= 0.0f) return 1u;
-    const float maxError = radius < 0.3f ? radius : 0.3f;
-    const float angle = acosf(1.0f - maxError / radius);
-    uint32_t segments = static_cast<uint32_t>(3.14159265358979323846f / angle * 0.25f + 0.5f);
-    if (segments < 2u) segments = 2u;
     // Arredondado para um divisor do quarto da tabela do círculo unitário, para
     // o arco ser lido dela em vez de calculado com sinf/cosf (ver
-    // buildRoundedOutline); para cima, para o arredondamento nunca piorar o erro.
-    return segments <= 2u ? 2u : (segments <= 4u ? 4u : (segments <= 8u ? 8u : 16u));
+    // UnitArc); para cima, para o arredondamento nunca piorar o erro.
+    return radius < 6.1295187f ? 2u : (radius < 19.746914f ? 4u : (radius < 70.326394f ? 8u : 16u));
 }
 
 } // namespace
@@ -800,21 +821,32 @@ void DrawList::addRectFilledRounded(const Rect& rect, float radius, const Color&
     const uint32_t segments = roundedCornerSegments(radius, cornerSegments);
     // Four corners, each contributing segments+1 points.
     const uint32_t pointCount = 4u * (segments + 1u);
-    Vec2 inner[4u * (32u + 1u)];
-    Vec2 outer[4u * (32u + 1u)];
-    buildRoundedOutline(rect, radius, segments, 0.0f, inner);
-    buildRoundedOutline(rect, radius, segments, 1.0f, outer);
+    const UnitArc arc(segments);
+    const CornerCentres centres(rect, radius);
 
     const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
     const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
     const Vec2 uv = solidUv_;
     const Color transparentEdge(shade.r, shade.g, shade.b, 0u);
-    const Vec2 centre(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
 
-    geometry_->vertices.emplace_back(centre, uv, shade);
-    for (uint32_t i = 0; i < pointCount; ++i) geometry_->vertices.emplace_back(inner[i], uv, shade);
-    for (uint32_t i = 0; i < pointCount; ++i)
-        geometry_->vertices.emplace_back(outer[i], uv, transparentEdge);
+    DrawVertex* v = geometry_->vertices.append_uninitialized(1u + pointCount * 2u);
+    writeVertex(v[0], rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f, uv, shade);
+    DrawVertex* ring = v + 1;
+    const float outerRadius = radius + 1.0f;
+    for (uint32_t corner = 0; corner < 4u; ++corner)
+    {
+        const float cx = centres.x[corner];
+        const float cy = centres.y[corner];
+        const Vec2* unit = arc.points + corner * arc.quarter;
+        for (uint32_t i = 0; i <= segments; ++i, unit += arc.stride, ++ring)
+        {
+            const float x = unit->x;
+            const float y = unit->y;
+            writeVertex(ring[0], cx + x * radius, cy + y * radius, uv, shade);
+            writeVertex(ring[pointCount], cx + x * outerRadius, cy + y * outerRadius, uv,
+                    transparentEdge);
+        }
+    }
 
     // Same construction as addCircleFilled: a fan over the solid interior plus
     // a one-pixel transparent ring that gives the silhouette its soft edge.
@@ -841,30 +873,13 @@ void DrawList::addRectFilledRounded(const Rect& rect, float radius, const Color&
     if (rectContains(clip, bounds))
     {
         // Nothing to cull: every triangle, written in one go.
-        DrawIndex* out = allocIndices(pointCount * 9u);
-        for (uint32_t i = 0; i < pointCount; ++i, out += 9)
-        {
-            const uint32_t next = (i + 1u) % pointCount;
-            const uint32_t innerIndex = firstVertex + 1u + i;
-            const uint32_t innerNext = firstVertex + 1u + next;
-            const uint32_t outerIndex = firstVertex + 1u + pointCount + i;
-            const uint32_t outerNext = firstVertex + 1u + pointCount + next;
-            out[0] = firstVertex;
-            out[1] = innerIndex;
-            out[2] = innerNext;
-            out[3] = innerIndex;
-            out[4] = outerIndex;
-            out[5] = outerNext;
-            out[6] = innerIndex;
-            out[7] = outerNext;
-            out[8] = innerNext;
-        }
+        writeFringedFan(allocIndices(pointCount * 9u), firstVertex, pointCount);
         emitted = pointCount * 9u;
     }
     else
         for (uint32_t i = 0; i < pointCount; ++i)
         {
-            const uint32_t next = (i + 1u) % pointCount;
+            const uint32_t next = i + 1u == pointCount ? 0u : i + 1u;
             const uint32_t innerIndex = firstVertex + 1u + i;
             const uint32_t innerNext = firstVertex + 1u + next;
             const uint32_t outerIndex = firstVertex + 1u + pointCount + i;
@@ -1025,6 +1040,7 @@ void DrawList::addPolyline(Span<const Vec2> points, const Color& color, const Re
     // zero-length segment keeps the previous direction; a point with no direction
     // at all (a series of identical samples) collapses into four coincident
     // vertices, which draw nothing and cost nothing on the GPU.
+    DrawVertex* v = geometry_->vertices.append_uninitialized(pointCount * 4u);
     Vec2 previousNormal(0.0f, 0.0f);
     for (uint32_t i = 0u; i < pointCount; ++i)
     {
@@ -1067,14 +1083,11 @@ void DrawList::addPolyline(Span<const Vec2> points, const Color& color, const Re
         const float outerY = normal.y * reach;
         const float innerX = normal.x * coreHalf;
         const float innerY = normal.y * coreHalf;
-        geometry_->vertices.emplace_back(Vec2(current.x + outerX, current.y + outerY), uv,
-                transparentEdge);
-        geometry_->vertices.emplace_back(Vec2(current.x + innerX, current.y + innerY), uv,
-                coreColor);
-        geometry_->vertices.emplace_back(Vec2(current.x - innerX, current.y - innerY), uv,
-                coreColor);
-        geometry_->vertices.emplace_back(Vec2(current.x - outerX, current.y - outerY), uv,
-                transparentEdge);
+        writeVertex(v[0], current.x + outerX, current.y + outerY, uv, transparentEdge);
+        writeVertex(v[1], current.x + innerX, current.y + innerY, uv, coreColor);
+        writeVertex(v[2], current.x - innerX, current.y - innerY, uv, coreColor);
+        writeVertex(v[3], current.x - outerX, current.y - outerY, uv, transparentEdge);
+        v += 4;
     }
 
     const uint32_t indexCount = (pointCount - 1u) * 18u;
@@ -1107,34 +1120,28 @@ void DrawList::addRectFilledBatch(Span<const Rect> rects, const Color& color, co
     // written, the second writes. One index reservation and one bounding box for
     // the whole run instead of one per rectangle.
     uint32_t visible = 0u;
-    Rect bounds;
+    float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
     for (Span<const Rect>::size_type i = 0u; i < rects.size(); ++i)
     {
         const Rect& rect = rects[i];
         if (rect.width <= 0.0f || rect.height <= 0.0f || rectOutsideClip(rect, 0.0f, clip))
             continue;
-        if (visible == 0u)
-        {
-            bounds = rect;
-        }
-        else
-        {
-            const float left = bounds.x < rect.x ? bounds.x : rect.x;
-            const float top = bounds.y < rect.y ? bounds.y : rect.y;
-            float right = bounds.x + bounds.width;
-            float bottom = bounds.y + bounds.height;
-            if (rect.x + rect.width > right) right = rect.x + rect.width;
-            if (rect.y + rect.height > bottom) bottom = rect.y + rect.height;
-            bounds = Rect(left, top, right - left, bottom - top);
-        }
+        const float right = rect.x + rect.width;
+        const float bottom = rect.y + rect.height;
+        minX = visible == 0u || rect.x < minX ? rect.x : minX;
+        minY = visible == 0u || rect.y < minY ? rect.y : minY;
+        maxX = visible == 0u || right > maxX ? right : maxX;
+        maxY = visible == 0u || bottom > maxY ? bottom : maxY;
         ++visible;
     }
     if (visible == 0u) return;
+    const Rect bounds(minX, minY, maxX - minX, maxY - minY);
 
     const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
     const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
     const Vec2 uv = solidUv_;
     DrawIndex* out = allocIndices(visible * 6u);
+    DrawVertex* v = geometry_->vertices.append_uninitialized(visible * 4u);
 
     uint32_t written = 0u;
     for (Span<const Rect>::size_type i = 0u; i < rects.size(); ++i)
@@ -1143,11 +1150,13 @@ void DrawList::addRectFilledBatch(Span<const Rect> rects, const Color& color, co
         if (rect.width <= 0.0f || rect.height <= 0.0f || rectOutsideClip(rect, 0.0f, clip))
             continue;
         const uint32_t vertex = firstVertex + written * 4u;
-        geometry_->vertices.emplace_back(Vec2(rect.x, rect.y), uv, shade);
-        geometry_->vertices.emplace_back(Vec2(rect.x + rect.width, rect.y), uv, shade);
-        geometry_->vertices.emplace_back(Vec2(rect.x + rect.width, rect.y + rect.height), uv,
-                shade);
-        geometry_->vertices.emplace_back(Vec2(rect.x, rect.y + rect.height), uv, shade);
+        const float right = rect.x + rect.width;
+        const float bottom = rect.y + rect.height;
+        writeVertex(v[0], rect.x, rect.y, uv, shade);
+        writeVertex(v[1], right, rect.y, uv, shade);
+        writeVertex(v[2], right, bottom, uv, shade);
+        writeVertex(v[3], rect.x, bottom, uv, shade);
+        v += 4;
         out[0] = static_cast<DrawIndex>(vertex);
         out[1] = static_cast<DrawIndex>(vertex + 1u);
         out[2] = static_cast<DrawIndex>(vertex + 2u);
@@ -1174,17 +1183,91 @@ void DrawList::addRectRounded(const Rect& rect, float radius, const Color& color
         return;
     }
 
+    const Color shade = faded(color);
+    if (shade.a == 0u) return;
     const uint32_t segments = roundedCornerSegments(radius, cornerSegments);
-    const uint32_t pointCount = 4u * (segments + 1u);
-    Vec2 outline[4u * (32u + 1u)];
-    buildRoundedOutline(rect, radius, segments, 0.0f, outline);
+    const UnitArc arc(segments);
+    const CornerCentres centres(rect, radius);
 
-    // Stroke the outline segment by segment; addLine already anti-aliases the
-    // diagonals these arcs are made of.
-    for (uint32_t i = 0; i < pointCount; ++i)
+    const float left = rect.x, top = rect.y;
+    const float right = rect.x + rect.width, bottom = rect.y + rect.height;
+    const float half = thickness * 0.5f;
+    // Same profile as addLine: whole thicknesses give crisp sides, others a fringe.
+    const bool crisp = thickness >= 1.0f && thickness < 16384.0f &&
+                       thickness == floorf(thickness);
+    float inner = crisp ? half - 0.5f : half;
+    const float outer = crisp ? half + 0.5f : (half > 0.5f ? half : 0.5f) + 1.0f;
+    Color core = shade;
+    if (thickness < 1.0f)
     {
-        const uint32_t next = (i + 1u) % pointCount;
-        addLine(outline[i], outline[next], color, clip, thickness);
+        inner = 0.5f;
+        core.a = static_cast<uint8_t>(static_cast<float>(shade.a) * thickness + 0.5f);
+    }
+    const Color edge(core.r, core.g, core.b, 0u);
+
+    // A crisp line lands on whole pixels, never on a tie a GPU breaks its own way.
+    float shiftX[2] = { 0.0f, 0.0f }, shiftY[2] = { 0.0f, 0.0f };
+    if (crisp)
+    {
+        shiftX[0] = ceilf(left - half - 0.5f) - (left - half);
+        shiftX[1] = ceilf(right - half - 0.5f) - (right - half);
+        shiftY[0] = ceilf(top - half - 0.5f) - (top - half);
+        shiftY[1] = ceilf(bottom - half - 0.5f) - (bottom - half);
+    }
+
+    const uint32_t perCorner = segments + 1u;
+    const uint32_t firstVertex = static_cast<uint32_t>(geometry_->vertices.size());
+    const uint32_t firstIndex = static_cast<uint32_t>(geometry_->indices.size());
+    // The inner edges stop at the centre of the arc when the line is wider than it.
+    const float nearCore = radius > inner ? radius - inner : 0.0f;
+    const float nearEdge = radius > outer ? radius - outer : 0.0f;
+    const float reach[4] = { radius + outer, radius + inner, nearCore, nearEdge };
+    DrawVertex* v = geometry_->vertices.append_uninitialized(4u * perCorner * 4u);
+    for (uint32_t corner = 0u; corner < 4u; ++corner)
+    {
+        const float x = centres.x[corner] + shiftX[corner == 0u || corner == 3u ? 1 : 0];
+        const float y = centres.y[corner] + shiftY[corner < 2u ? 1 : 0];
+        const Vec2* unit = arc.points + corner * arc.quarter;
+        for (uint32_t i = 0u; i < perCorner; ++i, unit += arc.stride, v += 4)
+            for (uint32_t ring = 0u; ring < 4u; ++ring)
+                writeVertex(v[ring], x + unit->x * reach[ring], y + unit->y * reach[ring],
+                        solidUv_, ring == 1u || ring == 2u ? core : edge);
+    }
+
+    const uint32_t indexCount = 4u * segments * 18u;
+    DrawIndex* out = allocIndices(indexCount);
+    for (uint32_t corner = 0u; corner < 4u; ++corner)
+        for (uint32_t i = 0u; i < segments; ++i)
+        {
+            const uint32_t from = firstVertex + (corner * perCorner + i) * 4u;
+            for (uint32_t strip = 0u; strip < 3u; ++strip, out += 6)
+            {
+                out[0] = static_cast<DrawIndex>(from + strip);
+                out[1] = static_cast<DrawIndex>(from + strip + 4u);
+                out[2] = static_cast<DrawIndex>(from + strip + 5u);
+                out[3] = static_cast<DrawIndex>(from + strip);
+                out[4] = static_cast<DrawIndex>(from + strip + 5u);
+                out[5] = static_cast<DrawIndex>(from + strip + 1u);
+            }
+        }
+    const Rect bounds(left - outer - 0.5f, top - outer - 0.5f, rect.width + outer * 2.0f + 1.0f,
+            rect.height + outer * 2.0f + 1.0f);
+    emitGeometry(firstIndex, indexCount, clip, solidTexture_, &bounds);
+
+    // The sides start where the corners end.
+    const float x0 = left + radius + shiftX[0], x1 = right - radius + shiftX[1];
+    const float y0 = top + radius + shiftY[0], y1 = bottom - radius + shiftY[1];
+    if (x1 > x0)
+    {
+        const float y = top + shiftY[0], low = bottom + shiftY[1];
+        addLine(Vec2(x0, y), Vec2(x1, y), color, clip, thickness);
+        addLine(Vec2(x1, low), Vec2(x0, low), color, clip, thickness);
+    }
+    if (y1 > y0)
+    {
+        const float x = left + shiftX[0], far = right + shiftX[1];
+        addLine(Vec2(far, y0), Vec2(far, y1), color, clip, thickness);
+        addLine(Vec2(x, y1), Vec2(x, y0), color, clip, thickness);
     }
 }
 
@@ -1211,6 +1294,21 @@ void DrawList::addPolygonFilled(Span<const Vec2> points, const Color& color, con
         signedArea += current.x * next.y - current.y * next.x;
     }
     if (signedArea == 0.0f) return;
+
+    if (points.size() == 3u)
+    {
+        const uint32_t vertex = static_cast<uint32_t>(geometry_->vertices.size());
+        const uint32_t index = static_cast<uint32_t>(geometry_->indices.size());
+        DrawVertex* v = geometry_->vertices.append_uninitialized(3u);
+        DrawIndex* out = allocIndices(3u);
+        for (uint32_t i = 0u; i < 3u; ++i)
+        {
+            writeVertex(v[i], points[i].x, points[i].y, solidUv_, shade);
+            out[i] = vertex + i;
+        }
+        emitGeometry(index, 3u, clip, solidTexture_, &bounds);
+        return;
+    }
 
     ct::Vector<uint32_t> remaining;
     ct::Vector<DrawIndex> triangleIndices;

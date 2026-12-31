@@ -50,7 +50,7 @@ ig::String edit(const char* initial, const char* const* keys, int count, bool mu
         c.endWindow();
     };
     harness.frame(build);
-    harness.click(150.0f, 24.0f, build); // focus: caret at the end
+    harness.click(150.0f, multiline ? 100.0f : 24.0f, build); // past the text: caret at the end
     struct Named
     {
         const char* name;

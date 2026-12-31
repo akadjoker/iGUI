@@ -397,6 +397,51 @@ void testLinesAndScatter()
     check(mid.x > 0.0f && c.hitTest(mid.x, mid.y).index == 250, "a point among five hundred is found");
 }
 
+// The lowest and the highest y of the vertices of `color`.
+void inkRange(const Bench& b, const Color& color, float& top, float& bottom, size_t& count)
+{
+    top = 1e30f;
+    bottom = -1e30f;
+    count = 0;
+    for (const DrawPass& pass : b.data.passes)
+        for (const DrawVertex& v : pass.list->vertices())
+        {
+            if (v.color.r != color.r || v.color.g != color.g || v.color.b != color.b || v.color.a != color.a) continue;
+            top = fminf(top, v.y);
+            bottom = fmaxf(bottom, v.y);
+            ++count;
+        }
+}
+
+// A line that goes up and down at every point stays between its values, with few points and with many.
+void testJaggedLineKeepsToItsValues()
+{
+    WidgetApp::instance().addStage("empty"); // (the stage of the test before is drawn until another takes its place)
+    WidgetApp::instance().setStage("empty", TransitionType::None);
+    WidgetApp::instance().removeStage("chart");
+    const int sizes[3] = { 40, 700, 50000 };
+    Bench b;
+    Chart& c = *b.chart;
+    for (int n : sizes)
+    {
+        ct::Vector<float> y;
+        for (int i = 0; i < n; ++i) y.push_back(i & 1 ? 9.0f : 1.0f);
+        const Color ink(11, 222, 33, 200);
+        c.clear();
+        c.setKind(ChartKind::Line);
+        c.addSeries(String(), y, ink);
+        for (const DrawPass& pass : b.data.passes) pass.list->clear();
+        b.data.passes.clear();
+        b.frame();
+        float top, bottom;
+        size_t count;
+        inkRange(b, ink, top, bottom, count);
+        const float low = c.pointAt(0, 0).y, high = c.pointAt(0, 1).y;
+        check(count > 0 && near(bottom - top, low - high, n <= 60 ? 9.0f : 2.0f), "a jagged line does not reach past its values");
+        check(count < 4000, "a line of many points is drawn by the pixels it covers");
+    }
+}
+
 void testHistogram()
 {
     Bench b;
@@ -583,6 +628,7 @@ int main()
     testHoverAndPress();
     testPressWithoutMove();
     testLinesAndScatter();
+    testJaggedLineKeepsToItsValues();
     testHistogram();
     testLegendPlacement();
     testManyThinSlices();

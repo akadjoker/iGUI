@@ -320,6 +320,21 @@ bool GlRaster::updateTextureA8(ig::retained::TextureHandle handle, const unsigne
     return true;
 }
 
+bool GlRaster::updateTextureA8Region(ig::retained::TextureHandle handle, const unsigned char* alpha, int x, int y,
+        int width, int height, int stride)
+{
+    const Size* size = handle ? sizes_.find(handle.value) : nullptr;
+    if (!size || !alpha || !size->alphaOnly || x < 0 || y < 0 || width <= 0 || height <= 0 || stride < width ||
+            width > size->width - x || height > size->height - y)
+        return false;
+    glBindTexture(GL_TEXTURE_2D, static_cast<unsigned>(handle.value));
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RED, GL_UNSIGNED_BYTE, alpha);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    return true;
+}
+
 void GlRaster::destroyTexture(ig::retained::TextureHandle handle)
 {
     if (!handle) return;

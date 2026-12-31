@@ -644,8 +644,9 @@ void testRename()
     b.ed->setCursorPos(1, 2);
     b.key(Key::F2);
     check(b.ed->renameActive() && b.ed->renameText() == "count", "F2 opens the field with the word");
-    for (int i = 0; i < 5; ++i) b.key(Key::Backspace);
+    check(b.ed->renameSelection() == "count", "all of it selected");
     b.type("total");
+    check(b.ed->renameText() == "total" && b.ed->renameSelection().empty(), "what is typed takes its place");
     b.key(Key::Return);
     check(!b.ed->renameActive(), "Return applies it");
     check(b.line(0) == "int total = 0;" && b.line(1) == "total += 1;" && b.line(2) == "print(total, recount);",
@@ -656,6 +657,47 @@ void testRename()
     b.key(Key::F2);
     b.key(Key::Escape);
     check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "Escape cancels");
+
+    // The field is a line like others.
+    b.key(Key::F2);
+    b.key(Key::Right);
+    b.type("er");
+    check(b.ed->renameText() == "counter", "Right keeps the name and goes to its end");
+    b.key(Key::Home);
+    b.type("\xC3\xA9");
+    b.key(Key::Delete);
+    check(b.ed->renameText() == "\xC3\xA9ounter", "Home, a letter of two bytes, Delete");
+    b.key(Key::Backspace);
+    check(b.ed->renameText() == "ounter", "Backspace takes the whole letter");
+    b.key(Key::Right, true);
+    b.key(Key::Right, true);
+    check(b.ed->renameSelection() == "ou", "Shift and an arrow select");
+    b.key(Key::X, false, true);
+    check(b.ed->renameText() == "nter" && b.line(0) == "int count = 0;", "Ctrl+X takes it from the field, not from the text");
+    b.key(Key::End);
+    b.key(Key::V, false, true);
+    check(b.ed->renameText() == "nterou", "Ctrl+V puts it at the cursor");
+    b.key(Key::A, false, true);
+    b.key(Key::Backspace);
+    check(b.ed->renameText().empty(), "Ctrl+A and Backspace empty it");
+    b.key(Key::Return);
+    check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "no name changes nothing");
+
+    // The mouse in the field; outside it the field goes.
+    b.key(Key::F2);
+    b.key(Key::Home);
+    b.h.frame();
+    const Rect start = b.ed->textInputRect();
+    b.key(Key::End);
+    b.h.frame();
+    const Rect end = b.ed->textInputRect();
+    check(end.x > start.x, "the caret is where the cursor is");
+    b.h.click(start.x + 1.0f, start.y + start.h * 0.5f);
+    check(b.ed->renameActive(), "a click in the field leaves it open");
+    b.type("re");
+    check(b.ed->renameText() == "recount", "and puts the cursor there");
+    b.h.click(end.x + 200.0f, end.y + 200.0f);
+    check(!b.ed->renameActive() && b.line(0) == "int count = 0;", "a click outside closes it");
 }
 
 void testNavigation()
@@ -869,6 +911,11 @@ void testAutoPairs()
     check(b.line(0) == "f()" && b.ed->cursorPos().col == 2, "'(' closes itself, the cursor between");
     b.type("x)");
     check(b.line(0) == "f(x)" && b.ed->cursorPos().col == 4, "the ')' typed steps over the one put there");
+    b.ed->setText("\n");
+    b.type("f(g[\"a\"])");
+    check(b.line(0) == "f(g[\"a\"])" && b.ed->cursorPos().col == 9, "a pair inside a pair: each closer is stepped over");
+    b.ed->setText("f(x)\n");
+    b.ed->setCursorPos(0, 4);
     b.type(" [");
     b.key(Key::Backspace);
     check(b.line(0) == "f(x) ", "Backspace between an empty pair takes both");
@@ -1038,23 +1085,56 @@ void testRaster()
 //  50000 lines, and the heap of an idle frame
 // ═════════════════════════════════════════════════════════════════════════════
 
+// The processor time of this program: a busy machine does not count as a slow frame.
+double cpuNow()
+{
+    timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
+}
+
 // The worst frame of n, typing or scrolling.
 double worstFrame(Bench& b, int n, bool typing)
 {
     double worst = 0.0;
     for (int i = 0; i < n; ++i)
     {
-        const double t0 = now();
+        const double t0 = cpuNow();
         if (typing) b.type(i % 4 == 3 ? " " : "o");
         else
         {
             b.ed->scrollToLine(1000 + i * 937 % 40000);
             b.h.frame();
         }
-        const double dt = now() - t0;
+        const double dt = cpuNow() - t0;
         if (dt > worst) worst = dt;
     }
     return worst;
+}
+
+void testShortText()
+{
+    printf("-- a text shorter than the view\n");
+    rh::Screen screen(900.0f, 520.0f);
+    CodeEditor* ed = screen.h.root()->createChild<CodeEditor>();
+    ed->setRect({ 0.0f, 0.0f, 900.0f, 520.0f });
+    ed->setHighlighterForFile("t.cs");
+    ed->setText("class C\n{\n    int Value = Compute;\n}\n");
+    ct::Vector<sx::Diagnostic> list;
+    list.push_back(diag(2, 8, 2, 13, sx::Severity::Error, "bad"));
+    ed->setDiagnostics(list);
+    screen.h.relayout();
+    screen.h.frames(2);
+    const Color red = Theme::instance().editor.diagError;
+    const Rect text = { 60.0f, 0.0f, 700.0f, 520.0f }, right = { 760.0f, 0.0f, 140.0f, 520.0f };
+    check(countNear(screen.take(), text, red, 40) > 20, "the wavy line is drawn");
+    check(countNear(screen.take(), right, red, 40) > 0, "with its mark at the right");
+    ed->setDiagnostics(ct::Vector<sx::Diagnostic>());
+    screen.h.frames(2);
+    check(countNear(screen.take(), { 0.0f, 0.0f, 900.0f, 520.0f }, red, 40) == 0, "both go with the error");
+    screen.h.root()->removeChild(ed);
+    screen.h.frame();
+    WidgetApp::instance().releaseSurface();
 }
 
 void testBigFile()
@@ -1135,10 +1215,96 @@ void testIdleHeap()
     b.ed->setLanguageService(nullptr);
 }
 
+// After a call, an index or a text there is no name before the dot: the service is still asked.
+struct DotService : sx::LanguageService
+{
+    String receiver;
+    int asked = 0;
+    bool completion(sx::LanguageClient& client, const sx::CompletionRequest& r) override
+    {
+        receiver = r.receiver;
+        ++asked;
+        sx::Reply reply;
+        reply.id = r.id;
+        reply.version = r.version;
+        sx::CompletionItem item;
+        item.text = "Length";
+        reply.completion.items.push_back(item);
+        client.deliver(reply);
+        return true;
+    }
+};
+
+void testDotAfterBracket()
+{
+    printf("-- a dot after a bracket\n");
+    const char* const texts[] = { "f()", "a[0]", "\"x\"" };
+    const char* const receivers[] = { ")", "]", "\"" };
+    for (int i = 0; i < 3; ++i)
+    {
+        Bench b("a.cs", "");
+        DotService service;
+        b.ed->setAutoClosingPairs(false);
+        b.ed->setLanguageService(&service);
+        b.type(texts[i]);
+        service.asked = 0;
+        b.type(".");
+        check(service.asked > 0 && service.receiver == receivers[i], "the service is asked, with the character before the dot");
+        b.type("Le");
+        check(b.ed->completionVisible(), "the popup stays while a member is typed");
+        b.ed->acceptCompletion();
+        check(b.line(0) == String(texts[i]) + ".Length", "the member is inserted");
+        b.ed->setLanguageService(nullptr);
+    }
+}
+
+void testSearchColumns()
+{
+    printf("-- search and replace: accents, whole words, overlaps, edits\n");
+    using Pos = TextEdit::TextPos;
+    Bench b("a.cs", "");
+    CodeEditor& e = *b.ed;
+    e.setText("\xC3\xA7\xC3\xA3o cat\nconcat cat");
+    check(e.findNext("cat", true, false, false) && e.cursorPos() == Pos { 0, 7 } && e.selectedText() == "cat", "a match after accents is selected whole");
+    check(e.replaceAll("cat", "dog", true, false, true) == 2 && b.line(0) == "\xC3\xA7\xC3\xA3o dog" && b.line(1) == "concat dog", "whole words only");
+    check(e.replaceAll("\xC3\xA3o", "ao", true, false) == 1 && b.line(0) == "\xC3\xA7" "ao dog", "accents replaced");
+    e.setText("aaaa");
+    check(e.replaceAll("aa", "b", true, false) == 2 && b.line(0) == "bb", "matches do not overlap");
+    e.setText("one two one");
+    e.findNext("one", true, false, false);
+    e.setCursorPos(0, 0);
+    b.type("one ");
+    check(e.replaceAll("one", "1", true, false) == 3 && b.line(0) == "1 1 two 1", "a match typed after the search is found");
+}
+
+void testLineMarks()
+{
+    printf("-- line marks\n");
+    using Mark = CodeEditor::LineMark;
+    Bench b("a.cs", "");
+    CodeEditor& e = *b.ed;
+    e.setText("a\nb\nc\nd");
+    ct::Vector<Mark> marks;
+    Mark one;
+    one.line = 2;
+    one.kind = Mark::Changed;
+    marks.push_back(one);
+    e.setLineMarks(marks);
+    e.setCursorPos(0, 1);
+    e.replaceRange({ 0, 1 }, { 0, 1 }, "\nx");
+    check(e.lineCount() == 5 && e.lineMarks().size() == 1 && e.lineMarks()[0].line == 3 && e.lineMarks()[0].kind == Mark::Changed, "a line above moves the mark");
+    e.undo();
+    check(e.lineMarks().size() == 1 && e.lineMarks()[0].line == 2, "undo moves it back");
+}
+
 } // namespace
 
 int main()
 {
+    testDotAfterBracket();
+    testSearchColumns();
+    testLineMarks();
+    testShortText();
     testFuzzy();
     testSnippetParse();
     testTriggers();

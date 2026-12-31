@@ -96,6 +96,25 @@ public:
     /// Call on the UI thread; custom definitions take precedence over built-ins.
     static void registerLanguage(const SyntaxLanguage& language);
 
+    // ── Line marks ────────────────────────────────────────────────────────
+
+    /// @brief What a line is against another version of the text (the last commit, usually): a coloured bar at the right
+    ///        edge of the gutter. Removed lines were above the line of the mark. They move with the text; the host gives
+    ///        the new list when it has compared again.
+    struct LineMark
+    {
+        enum Kind
+        {
+            Added,
+            Changed,
+            Removed
+        };
+        int line = 0;
+        Kind kind = Added;
+    };
+    void setLineMarks(const ct::Vector<LineMark>& marks);
+    const ct::Vector<LineMark>& lineMarks() const { return lineMarks_; }
+
     // ── Breakpoints ───────────────────────────────────────────────────────
 
     /// @brief A gutter column for breakpoints: a click there toggles the
@@ -177,6 +196,8 @@ public:
     bool canRedo() const;
     /// @brief Clear the undo/redo history.
     void clearUndoHistory();
+    /// @brief The memory the undo may keep (16 MB by default, 0 for no limit): past it the oldest edits go.
+    void setUndoLimit(size_t bytes);
 
     // ── Auto-indent ───────────────────────────────────────────────────────
 
@@ -326,12 +347,12 @@ public:
 
     /// @brief Replace the current selection (if it matches) and find next.
     bool replaceNext(const String& find, const String& replace, bool caseSensitive = false,
-            bool useRegex = false);
+            bool useRegex = false, bool wholeWord = false);
 
     /// @brief Replace all occurrences. Returns the number of replacements.
     /// When useRegex is set, replace may reference capture groups as \1, \2, ...
     int replaceAll(const String& find, const String& replace, bool caseSensitive = false,
-            bool useRegex = false);
+            bool useRegex = false, bool wholeWord = false);
 
     // ── Movement ──────────────────────────────────────────────────────────
 
@@ -690,9 +711,12 @@ public:
     const ct::Vector<syntax::Location>& references() const { return references_; }
     int referenceSelected() const { return referenceSelected_; }
     void closeReferences();
+    /// @brief Opens the field over the word, all of it selected: what is typed takes its place.
     bool startRename();
     bool renameActive() const { return renameActive_; }
     const String& renameText() const { return renameText_; }
+    /// @brief What is selected in the field; empty when nothing is.
+    String renameSelection() const;
     /// @brief Renames the word the field was opened on; false if nothing changed.
     bool commitRename(const String& newName);
     void cancelRename();
@@ -759,6 +783,7 @@ private:
     mutable bool hlDirty_ = true;        // full re-highlight needed
     mutable ct::Vector<int> hlStarts_;   // lines an edit changed: highlight again from there
     void reHighlight() const;
+    int lineEndState(int line, int prevState) const;
     void reHighlightStale() const;
 
     // What the highlighter said about a line, kept while the line, the state it starts in and the colours are what they were: a paint
@@ -774,10 +799,12 @@ private:
         unsigned colorVersion = 0;
         int bracketDepth = -1; // the depth the bracket colours were picked from; -1: none
         ct::Vector<SyntaxHighlighter::Span> spans;
+        SyntaxHighlighter::LineMarks marks;
         ct::Vector<TextEdit::ColorSpan> colorSpans;
     };
     mutable ct::Vector<LineSpans> spanCache_;
-    ct::Vector<int> minimapLines_;
+    static constexpr size_t kSpanSlots = 1024;
+    static constexpr size_t kLongLine = 2048; // from here on an edit reads the spans near it, not the line
     LineSpans& lineSpans(int line, const String& text) const;
 
     // Bridge to TextEdit's SyntaxCallback
@@ -791,7 +818,7 @@ private:
         bool collapsed;
     };
     ct::Vector<FoldRange> foldRanges_;
-    ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once
+    mutable ct::Vector<int> foldDeltas_; // what each line opens or closes, measured once for the state it starts in
     bool foldsStale_ = false;
     int lineFoldDelta(int line);
     void rebuildFoldRanges();
@@ -799,6 +826,10 @@ private:
     bool isLineHidden(int line) const;
     mutable ct::Vector<unsigned char> hiddenLines_; // per line, rebuilt when the folds change
     mutable bool hiddenDirty_ = true;
+    mutable ct::Vector<int> shownLines_; // the lines that are not hidden; empty when no line is (allShown_)
+    mutable bool allShown_ = true;
+    void ensureHiddenLines() const;
+    ct::Vector<int> scopesInSight_; // paintScopeLines
     int foldGutterWidth() const;
     void paintFoldGutter(PaintContext& ctx, const Rect& abs);
     int breakpointGutterWidth() const
@@ -806,7 +837,10 @@ private:
         return showBreakpoints_ ? 16 : 0;
     }
     void paintBreakpoints(PaintContext& ctx, const Rect& abs);
-    int lineAtVisualRow(int vRow);
+    void paintLineMarks(PaintContext& ctx, const Rect& abs);
+    ct::Vector<LineMark> lineMarks_;
+    int lineAtVisualRow(int vRow) const; // -1: past the last line shown
+    int shownLineCount() const;
     bool showBreakpoints_ = false;
     ct::Vector<int> breakpoints_;
     ct::Vector<unsigned char> breakpointOff_; // of the same place in breakpoints_
@@ -846,6 +880,10 @@ private:
     // Drop extra cursors whose line the buffer no longer has.
     void dropStaleExtraCursors();
     void clearRedoStack();
+    size_t undoLimit_ = 16u * 1024u * 1024u;
+    size_t undoBytes_ = 0; // of undoStack_
+    static size_t bytesOf(const EditAction& action);
+    void pushUndo(EditAction&& action);
 
     // ── Auto-indent ──────────────────────────────────────────────────────
     bool autoIndent_ = true;
@@ -893,6 +931,8 @@ private:
     ct::Vector<int> searchMatchLengths_;
     int searchMatchIdx_ = -1;
     void rebuildSearchMatches();
+    void addSearchMatch(int line, size_t start, size_t end);
+    bool searchStale_ = false; // the text changed since the matches were found
     void paintSearchHighlights(PaintContext& ctx, const Rect& abs);
     // ── Bars ─────────────────────────────────────────────────────────────
     Bar bar_ = Bar::None;
@@ -984,8 +1024,8 @@ private:
 
     // ── Word utilities (internal) ─────────────────────────────────────────
     // ── Symbols ──────────────────────────────────────────────────────────
-    mutable ct::Vector<syntax::Symbol> symbols_;
-    mutable bool symbolsDirty_ = true;
+    mutable syntax::SymbolIndex symbolIndex_;
+    void tellIndexes(int line, int removed, int inserted);
     int pendingRevealLine_ = -1;
 
     // ── Completion ───────────────────────────────────────────────────────
@@ -1115,12 +1155,17 @@ private:
     String renameText_;
     String renameWord_;
     TextPos renameAt_;
+    size_t renameCursor_ = 0, renameAnchor_ = 0; // bytes of renameText_; apart: what is between them is selected
+    Rect renameRect_{};                          // as painted last
     bool ctrlHover_ = false;
     int ctrlLine_ = -1, ctrlStart_ = 0, ctrlEnd_ = 0;
     bool requestDefinition(bool peek, int line, int col);
     void showLocation(const syntax::Location& loc);
     void applyEdits(const ct::Vector<syntax::TextEditOp>& edits);
     bool navigationKey(KeyEvent& e);
+    void renameKey(KeyEvent& e);
+    void renameInsert(const char* text); // in place of what is selected
+    void renameMouse(const MouseEvent& e);
     void paintPeek(PaintContext& ctx, const Rect& abs);
     void paintReferences(PaintContext& ctx, const Rect& abs);
     void paintRename(PaintContext& ctx, const Rect& abs);

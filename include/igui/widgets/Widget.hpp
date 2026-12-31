@@ -20,6 +20,7 @@ namespace retained
 
 class Menu;
 class Action;
+struct WidgetFields; // what WidgetSerializer reads and writes of each class
 
 /// How many times something that is drawn changed (Widget::markDirty, and what a widget does that asks for a layout), counted for
 /// the whole library: WidgetApp::needsFrame compares it with the count at the last frame it painted, which is how a frame knows
@@ -118,6 +119,8 @@ struct FontProxy
     void SetColor(u8 r, u8 g, u8 b, u8 a);
     /// @brief Measure text width in pixels.
     float GetTextWidth(const char* text) const;
+    /// @brief DrawList::textStart in the font and the scale of this proxy.
+    bool TextStart(const char* text, float x, size_t& byte, float& at) const;
     /// @brief Draw text at position (x, y).
     void Print(const char* text, float x, float y, const void* clipHint = nullptr);
 };
@@ -192,6 +195,15 @@ inline bool sameBytes(const String& a, const String& b)
 }
 } // namespace detail
 
+/// @brief Where a text that does not fit its room is cut: "/camera/fro...", "/cam...e_raw" or
+///        "...nt/image_raw". Paths that start alike are told apart by Start.
+enum class ElideMode : uint8_t
+{
+    End,
+    Middle,
+    Start
+};
+
 /// @brief What PaintContext::printElided remembers of one text it printed (a cell of a grid): the text,
 ///        its width, and when it did not fit the room, the text elided to it. Kept by the widget between
 ///        frames, one for each cell in sight; it holds only while the text, the room and the font are
@@ -204,15 +216,16 @@ struct ElideMemo
     uint32_t fontId = 0; // FontStamp::id of the font it was worked out with; 0: nothing in it yet
     float room = -1.0f;  // the width it was fitted to
     bool elided = false; // the text did not fit: `shown` is what is printed
+    ElideMode mode = ElideMode::End; // where it was cut
     float shownWidth = 0.0f;
     String shown; // the text elided to `room`; empty when the text fits
 
     /// Whether this memo was worked out for @p t, in @p roomWidth, with the font of id @p id: what
     /// it holds can be used. Inline, for a widget that prints the text itself when it holds and the
     /// text fits (not elided).
-    bool holds(const String& t, float roomWidth, uint32_t id) const
+    bool holds(const String& t, float roomWidth, uint32_t id, ElideMode cut = ElideMode::End) const
     {
-        return fontId == id && room == roomWidth && detail::sameBytes(text, t);
+        return fontId == id && room == roomWidth && mode == cut && detail::sameBytes(text, t);
     }
 };
 
@@ -325,6 +338,10 @@ struct PaintContext
     String fitText(const String& text, float room, float width = -1.0f);
     /// @brief The same, cut in the middle: a path keeps its start and, longer, its end.
     String fitTextMiddle(const String& text, float room);
+    /// @brief The same, cut at the start: the end of the text stays.
+    String fitTextStart(const String& text, float room);
+    /// @brief fitText, fitTextMiddle or fitTextStart, as @p mode says.
+    String fitText(const String& text, float room, float width, ElideMode mode);
     /// @brief Prints @p text (@p width wide) from x, with its baseline at y. Text that runs past a
     ///        side of @p bounds is cut there: a widget never draws over its neighbours. Up and
     ///        down the clip is loose, so a taller font is not cut. Text that fits is printed
@@ -335,7 +352,7 @@ struct PaintContext
     ///        cut with "..." as fitText does. When not even the dots fit, they are cut at
     ///        @p bounds (printWithin); a @p bounds with no width prints nothing. @p ascender is
     ///        the font's, for the loose clip above and below.
-    void printElided(const Rect& bounds, const String& text, float y, float ascender);
+    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMode mode = ElideMode::End);
     /// @brief printElided that remembers the measure of @p text (and its elision) in @p memo: a text printed
     ///        again in the same room with the same font is not measured or elided again, and with
     ///        a text that fits nothing is allocated. @p memo is used only when the text, the room
@@ -345,13 +362,14 @@ struct PaintContext
     void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo);
     /// @brief The same, for a widget that has asked for fontStamp().id once for all the texts it prints in a
     ///        paint with the same font: @p fontId is that id, and must be the one of the font in force.
-    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId);
+    void printElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+            ElideMode mode = ElideMode::End);
     /// @brief The text cut to @p room (fitText) and its width, worked out once and kept in @p memo for a
     ///        widget that must know them before it prints (printElided prints as well). Afterwards
     ///        memo.elided says whether the text had to be cut, memo.shown is then what to print and
     ///        memo.shownWidth its width (the text's own when it was not cut). Held while the text, the
     ///        room and the font stay the same; a text longer than 512 bytes is worked out each time.
-    const ElideMemo& fitTextMemo(const String& whole, float room, ElideMemo& memo);
+    const ElideMemo& fitTextMemo(const String& whole, float room, ElideMemo& memo, ElideMode mode = ElideMode::End);
     /// @brief What the width of a text depends on besides the text, for the font in force. Made again
     ///        when the font, the height or the scale in force changes, not when the draw list's
     ///        kerning or the atlas's pixel scale does in the middle of a paint context (they do not
@@ -393,7 +411,9 @@ private:
     mutable float activeHeight_ = -1.0f;
     mutable const ig::retained::Font* active_ = nullptr;
     const FontStamp& makeFontStamp();
-    void rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId);
+    void rememberElided(const Rect& bounds, const String& text, float y, float ascender, ElideMemo& memo, uint32_t fontId,
+            ElideMode mode);
+    String fitTextTail(const String& text, float room, size_t headFifths);
 };
 
 
@@ -494,6 +514,16 @@ struct Edges
     }
 };
 
+// The width of a text as it was last measured, and with what (WidgetApp::textWidth). A widget clears it (= TextWidthMemo()) with its text.
+struct TextWidthMemo
+{
+    const ig::retained::Font* font = nullptr;
+    float size = 0.0f; // of the theme's text, and what it is scaled by
+    float scale = 0.0f;
+    uint32_t stamp = 0;
+    float width = 0.0f;
+};
+
 // The size hint a widget had the last time it was worked out: what lets the setter of a text tell a change that moves the
 // layout from one that does not (a clock label whose digits change every frame has the same width every time, and asking
 // for a layout pass for it would cost the whole tree a layout pass every frame). A widget with such a setter keeps one
@@ -565,6 +595,7 @@ struct DragPayload
 class Widget
 {
     friend class WidgetApp; // manages hover state
+    friend struct WidgetFields;
     friend class UIApp;
 
 public:
@@ -810,6 +841,16 @@ public:
     {
         return false;
     }
+    // A popup the arrows and Enter work in without the focus (a Menu): it gets each key before the widget that has the focus.
+    virtual bool popupTakesKeys() const
+    {
+        return false;
+    }
+    // The owner of a popup that goes on getting the moves of the pointer while it is open (a MenuBar).
+    virtual bool hoveredWithPopup() const
+    {
+        return false;
+    }
 
     /// @brief Set whether parent scroll offset affects this widget.
     void setScrollable(bool s)
@@ -887,6 +928,9 @@ public:
     {
         (void) p;
     }
+    /// @brief Make this widget a drop target without a subclass: @p accepts says which payloads, @p received gets one that
+    ///        was dropped. It is asked before acceptsDrop. Empty functions take it away.
+    void setDropHandler(ct::Function<bool(const DragPayload&)> accepts, ct::Function<void(const DragPayload&)> received);
     /// @brief A drag passes over this widget or one inside it (window coordinates).
     virtual void onDragHover(const DragPayload& p, float x, float y)
     {
@@ -1192,6 +1236,8 @@ public:
     }
 
 protected:
+    /// @brief removeChild for each of them, all children of this widget, in one pass over the children.
+    void removeChildren(const ct::Vector<Widget*>& gone);
     Rect rect_;
     Widget* parent_ = nullptr;
     ct::Vector<Widget*> children_;
@@ -1201,6 +1247,7 @@ protected:
     bool focused_ = false;
     bool hovered_ = false;
     bool pressed_ = false;
+    bool tookPress_ = false; // a press was dispatched to it and its release was not yet (WidgetApp::bubble)
     bool acceptsFocus_ = false;
     bool tabStop_ = true;
     bool dirty_ = true;
@@ -1225,11 +1272,15 @@ protected:
     float tooltipDelay_ = 0.6f; // seconds before tooltip appears
     CursorType cursor_ = CursorType::Arrow;
     Menu* contextMenu_ = nullptr;                      // owned - deleted in ~Widget
+    struct DropHandler;
+    DropHandler* dropHandler_ = nullptr;
+    bool dropHere(const DragPayload& p); // false: not taken (emits)
     const ig::retained::Font* overrideFont_ = nullptr; // optional per-widget font
 };
 
 #define IG_WIDGET_CLASS(m_class, m_inherits)                                                       \
 public:                                                                                            \
+    friend struct ::ig::retained::WidgetFields;                                                    \
     using SelfType = m_class;                                                                      \
     using SuperType = m_inherits;                                                                  \
     static void* classPtrStatic()                                                                  \

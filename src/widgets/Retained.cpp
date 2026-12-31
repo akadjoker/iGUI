@@ -123,6 +123,41 @@ const ArcCache* arcTable(int corner, int segments)
     return &c;
 }
 
+// The same for the points of a whole circle: a chart of thousands of markers asks for the same dozen of angles for each one.
+constexpr int kCircleCacheMax = 64; // (a radius of up to about 80 px)
+struct CircleCache
+{
+    float cosv[kCircleCacheMax];
+    float sinv[kCircleCacheMax];
+    bool done;
+};
+
+void pushCircle(ct::Vector<Vec2>& path, Vec2 centre, float radius, int segments)
+{
+    static CircleCache cache[kCircleCacheMax + 1];
+    if (segments > kCircleCacheMax)
+    {
+        for (int i = 0; i < segments; ++i)
+        {
+            const float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
+            path.push_back({ centre.x + cosf(a) * radius, centre.y + sinf(a) * radius });
+        }
+        return;
+    }
+    CircleCache& c = cache[segments];
+    if (!c.done)
+    {
+        for (int i = 0; i < segments; ++i)
+        {
+            const float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
+            c.cosv[i] = cosf(a);
+            c.sinv[i] = sinf(a);
+        }
+        c.done = true;
+    }
+    for (int i = 0; i < segments; ++i) path.push_back({ centre.x + c.cosv[i] * radius, centre.y + c.sinv[i] * radius });
+}
+
 void pushCornerArc(ct::Vector<Vec2>& path, Vec2 centre, float radius, float startAngle,
         int segments)
 {
@@ -254,6 +289,9 @@ struct FontAtlas::Impl
     bool rgbaFresh = false;
     bool color = false;
     bool dirty = false;
+    // What the texture does not have yet: a rectangle (empty while x1 is 0), or all of the page
+    int dirtyX0 = 0, dirtyY0 = 0, dirtyX1 = 0, dirtyY1 = 0;
+    bool dirtyAll = false;
     uint32_t generation = 0; // moved whenever the glyphs' places on the dynamic page, or the page, change
     int penX = 1, penY = 1, rowHeight = 0;
     // the platform's emoji font: 0 not wanted, 1 wanted and not read yet, 2 read (it is the last of fallbacks), 3 not found
@@ -269,6 +307,19 @@ struct FontAtlas::Impl
     {
         for (Face* f: faces) delete f;
         faces.clear();
+    }
+    void forgetDirtyRect()
+    {
+        dirtyX0 = dirtyY0 = dirtyX1 = dirtyY1 = 0;
+        dirtyAll = false;
+    }
+    void addDirtyRect(int x, int y, int w, int h)
+    {
+        const bool empty = dirtyX1 == 0;
+        if (empty || x < dirtyX0) dirtyX0 = x;
+        if (empty || y < dirtyY0) dirtyY0 = y;
+        if (x + w > dirtyX1) dirtyX1 = x + w;
+        if (y + h > dirtyY1) dirtyY1 = y + h;
     }
     bool hasPage() const
     {
@@ -294,6 +345,7 @@ struct FontAtlas::Impl
         rgbaFresh = false;
         penX = penY = 1;
         rowHeight = 0;
+        dirtyAll = true;
         ++generation;
     }
     // The page becomes RGBA, what it holds kept: the first colour glyph is about to go on it.
@@ -310,6 +362,7 @@ struct FontAtlas::Impl
         ct::Vector<unsigned char> none;
         alpha.swap(none);
         color = true;
+        dirtyAll = true; // four bytes a pixel from now on
         rgbaFresh = true;
         dirty = true;
     }
@@ -387,6 +440,12 @@ bool FontAtlas::Impl::loadSystemEmoji()
     return false;
 }
 
+static uint32_t gFontEpoch = 1;
+uint32_t Font::epoch()
+{
+    return gFontEpoch;
+}
+
 FontAtlas::FontAtlas()
         : impl_(new Impl)
 {
@@ -394,6 +453,7 @@ FontAtlas::FontAtlas()
 
 FontAtlas::~FontAtlas()
 {
+    ++gFontEpoch;
     // The manager caches the font of the last paint to measure text with: it must not outlive us.
     if (WidgetApp* app = WidgetApp::existing()) app->forgetAtlas(*this);
     delete impl_;
@@ -416,12 +476,14 @@ bool FontAtlas::addFallbackFont(const unsigned char* ttfData, int ttfSize, int f
     size_t at = impl_->fallbacks.size();
     if (impl_->systemEmoji == 2 && at > 0) --at;
     impl_->fallbacks.insert(impl_->fallbacks.begin() + at, face);
+    ++gFontEpoch;
     return true;
 }
 
 void FontAtlas::setSystemEmoji(bool on)
 {
     if (!impl_) return;
+    ++gFontEpoch;
     if (on)
     {
         if (impl_->systemEmoji == 0) impl_->systemEmoji = 1;
@@ -454,6 +516,7 @@ bool FontAtlas::prepareDynamic()
     ++impl_->generation;
     impl_->enabled = false;
     impl_->dirty = false;
+    impl_->forgetDirtyRect();
     // pixel (0, 0), where the baked page has its white texel (whitePixelUV), is white here too (nothing is packed at it: the pen
     // starts at 1, 1): shapes can be drawn with this page as well (DrawList::setSolidAlternate)
     impl_->alpha[0] = 255;
@@ -474,6 +537,12 @@ bool FontAtlas::enableDynamic(TextureHandle texture)
     impl_->texture = texture;
     impl_->enabled = true;
     ++impl_->generation;
+    // fonts made for an earlier page point at its texture and at places this one has not filled
+    for (Font* f: impl_->sized)
+    {
+        f->texture_ = texture;
+        f->clearGlyphs();
+    }
     return true;
 }
 
@@ -546,9 +615,20 @@ bool FontAtlas::dynamicDirty() const
 {
     return impl_ && impl_->dirty;
 }
-void FontAtlas::clearDynamicDirty()
+bool FontAtlas::dynamicDirtyRect(int& x, int& y, int& width, int& height) const
 {
-    if (impl_) impl_->dirty = false;
+    if (!impl_ || impl_->dirtyAll || impl_->dirtyX1 == 0) return false;
+    x = impl_->dirtyX0;
+    y = impl_->dirtyY0;
+    width = impl_->dirtyX1 - impl_->dirtyX0;
+    height = impl_->dirtyY1 - impl_->dirtyY0;
+    return true;
+}
+void FontAtlas::clearDynamicDirty(bool uploaded)
+{
+    if (!impl_) return;
+    impl_->dirty = false;
+    if (uploaded) impl_->forgetDirtyRect();
 }
 
 const Font* FontAtlas::fontAtHeight(int face, float pixelHeight)
@@ -763,6 +843,7 @@ bool FontAtlas::bakeFrom(const Font& font, const Face& fc, int gi, uint32_t code
                 }
         }
         impl_->rgbaFresh = impl_->color;
+        impl_->addDirtyRect(impl_->penX, impl_->penY, gw, gh);
         glyph.uv = { static_cast<float>(impl_->penX) / static_cast<float>(impl_->width),
             static_cast<float>(impl_->penY) / static_cast<float>(impl_->height),
             static_cast<float>(gw) / static_cast<float>(impl_->width),
@@ -980,6 +1061,7 @@ int FontAtlas::addFontDefault(float pixelHeight)
 
 bool FontAtlas::build()
 {
+    ++gFontEpoch;
     if (pending_.empty()) return false;
 
     bool anyBaked = false;
@@ -1543,14 +1625,13 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
     const float core = aa ? std::max(1.0f, thickness - fringe) : thickness;
     int segs = closed ? n : n - 1;
     const int perPoint = aa ? 4 : 2;
-    uint32_t vtxCount = static_cast<uint32_t>(n * perPoint);
     uint32_t idxCount = static_cast<uint32_t>(segs * (aa ? 18 : 6));
 
     uint32_t offset = static_cast<uint32_t>(indices_.size());
     uint32_t base = static_cast<uint32_t>(vertices_.size());
     Color transparent = color;
     transparent.a = 0;
-    DrawVertex* vp = appendVertices(vtxCount);
+    DrawVertex* vp = nullptr;
     auto addMapped = [&](float x, float y, const Color& c) {
         const Vec2 q = mapPoint(x, y);
         *vp++ = { q.x, q.y, whiteUV_.x, whiteUV_.y, c };
@@ -1571,6 +1652,25 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
         }
         edgeScratch_[static_cast<size_t>(i)] = { dx, dy, l };
     }
+
+    // A turn of more than 151 degrees has no mitre, which would reach far past the point: the segment that comes ends there
+    // and the one that goes starts there.
+    auto sharp = [&](int i) {
+        if (!closed && (i == 0 || i == n - 1)) return false;
+        const EdgeDir& in = edgeScratch_[static_cast<size_t>(i == 0 ? n - 1 : i - 1)];
+        const EdgeDir& out = edgeScratch_[static_cast<size_t>(i)];
+        return in.x * out.x + in.y * out.y < -0.875f && in.len > 0.0001f && out.len > 0.0001f;
+    };
+    int sharpCount = 0;
+    for (int i = 0; i < n; ++i) sharpCount += sharp(i) ? 1 : 0;
+    vp = appendVertices(static_cast<uint32_t>((n + sharpCount) * perPoint));
+    auto addRow = [&](const Vec2& p, float ux, float uy) {
+        const float hw = (aa ? core : thickness) * 0.5f, ow = hw + fringe;
+        if (aa) addMapped(p.x + ux * ow, p.y + uy * ow, transparent);
+        addMapped(p.x + ux * hw, p.y + uy * hw, color);
+        addMapped(p.x - ux * hw, p.y - uy * hw, color);
+        if (aa) addMapped(p.x - ux * ow, p.y - uy * ow, transparent);
+    };
 
     for (int i = 0; i < n; ++i)
     {
@@ -1598,6 +1698,13 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
             ny2 = ny1;
         }
 
+        if (sharpCount > 0 && sharp(i))
+        {
+            addRow(p, nx1, ny1);
+            addRow(p, nx2, ny2);
+            continue;
+        }
+
         float mx = nx1 + nx2, my = ny1 + ny2;
         float d2 = mx * mx + my * my;
         if (d2 < 0.000001f)
@@ -1609,29 +1716,17 @@ void DrawList::pathStroke(const Color& color, float thickness, bool closed)
         float inv2 = 1.0f / d2;
         if (inv2 > 100.0f) inv2 = 100.0f; // miter limit
         // (n1+n2)/|n1+n2|^2 has length 1/cos(half angle): the miter offset for a unit half width
-        float ux = mx * inv2 * 2.0f, uy = my * inv2 * 2.0f;
-
-        if (aa)
-        {
-            float hw = core * 0.5f, ow = hw + fringe;
-            addMapped(p.x + ux * ow, p.y + uy * ow, transparent);
-            addMapped(p.x + ux * hw, p.y + uy * hw, color);
-            addMapped(p.x - ux * hw, p.y - uy * hw, color);
-            addMapped(p.x - ux * ow, p.y - uy * ow, transparent);
-        }
-        else
-        {
-            float hw = thickness * 0.5f;
-            addMapped(p.x + ux * hw, p.y + uy * hw, color);
-            addMapped(p.x - ux * hw, p.y - uy * hw, color);
-        }
+        addRow(p, mx * inv2 * 2.0f, my * inv2 * 2.0f);
     }
 
     uint32_t* ix = appendIndices(idxCount);
+    int row = 0;
     for (int i = 0; i < segs; ++i)
     {
-        uint32_t a = base + static_cast<uint32_t>(i) * static_cast<uint32_t>(perPoint);
-        uint32_t b = base + static_cast<uint32_t>((i + 1) % n) * static_cast<uint32_t>(perPoint);
+        if (sharpCount > 0 && sharp(i)) ++row;
+        uint32_t a = base + static_cast<uint32_t>(row) * static_cast<uint32_t>(perPoint);
+        ++row;
+        uint32_t b = base + static_cast<uint32_t>(i + 1 == n ? 0 : row) * static_cast<uint32_t>(perPoint);
         for (int k = 0; k + 1 < perPoint; ++k)
         {
             *ix++ = a + static_cast<uint32_t>(k);
@@ -1926,12 +2021,69 @@ void DrawList::addCircleFilled(Vec2 center, float radius, const Color& color, in
     if (radius < 0.5f) return;
     segments = circleSegments(radius, segments);
     path_.reserve(static_cast<size_t>(segments));
-    for (int i = 0; i < segments; ++i)
-    {
-        float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
-        path_.push_back({ center.x + std::cos(a) * radius, center.y + std::sin(a) * radius });
-    }
+    pushCircle(path_, center, radius, segments);
     pathFillConvex(color);
+}
+
+void DrawList::addCirclesFilled(const Vec2* centers, int count, float radius, const Color& color, int segments)
+{
+    if (!centers || count <= 0 || radius < 0.5f) return;
+    const size_t v0 = vertices_.size(), i0 = indices_.size();
+    addCircleFilled(centers[0], radius, color, segments);
+    const size_t nv = vertices_.size() - v0, ni = indices_.size() - i0;
+    if (count == 1 || nv == 0) return;
+    const uint32_t offset = static_cast<uint32_t>(indices_.size());
+    const size_t more = static_cast<size_t>(count - 1);
+    DrawVertex* vp = appendVertices(nv * more);
+    uint32_t* ix = appendIndices(static_cast<uint32_t>(ni * more));
+    const DrawVertex* from = &vertices_[v0];
+    const uint32_t* fromIx = &indices_[i0];
+    const Vec2 origin = mapPoint(centers[0].x, centers[0].y);
+    for (size_t c = 1; c <= more; ++c)
+    {
+        const Vec2 at = mapPoint(centers[c].x, centers[c].y);
+        const float dx = at.x - origin.x, dy = at.y - origin.y;
+        for (size_t k = 0; k < nv; ++k)
+        {
+            *vp = from[k];
+            vp->x += dx;
+            vp->y += dy;
+            ++vp;
+        }
+        const uint32_t shift = static_cast<uint32_t>(c * nv);
+        for (size_t k = 0; k < ni; ++k) *ix++ = fromIx[k] + shift;
+    }
+    addCmd(offset, static_cast<uint32_t>(ni * more), fontTexture_, true);
+}
+
+void DrawList::addBand(float x, float step, const float* rows, int count, const Color& color)
+{
+    if (!rows || count < 2) return;
+    const uint32_t offset = static_cast<uint32_t>(indices_.size());
+    const uint32_t base = static_cast<uint32_t>(vertices_.size());
+    Color clear = color;
+    clear.a = 0;
+    DrawVertex* vp = appendVertices(static_cast<size_t>(count) * 4);
+    for (int i = 0; i < count; ++i)
+        for (int k = 0; k < 4; ++k)
+        {
+            const Vec2 q = mapPoint(x + step * static_cast<float>(i), rows[i * 4 + k]);
+            *vp++ = { q.x, q.y, whiteUV_.x, whiteUV_.y, k == 0 || k == 3 ? clear : color };
+        }
+    const uint32_t indexCount = static_cast<uint32_t>(count - 1) * 18;
+    uint32_t* ix = appendIndices(indexCount);
+    for (uint32_t i = 0; i + 1 < static_cast<uint32_t>(count); ++i)
+        for (uint32_t k = 0; k < 3; ++k)
+        {
+            const uint32_t a = base + i * 4 + k, b = a + 4;
+            *ix++ = a;
+            *ix++ = b;
+            *ix++ = b + 1;
+            *ix++ = a;
+            *ix++ = b + 1;
+            *ix++ = a + 1;
+        }
+    addCmd(offset, indexCount, fontTexture_, true);
 }
 
 void DrawList::addCircle(Vec2 center, float radius, const Color& color, float thickness,
@@ -1940,11 +2092,7 @@ void DrawList::addCircle(Vec2 center, float radius, const Color& color, float th
     if (radius < 0.5f) return;
     segments = circleSegments(radius, segments);
     path_.reserve(static_cast<size_t>(segments));
-    for (int i = 0; i < segments; ++i)
-    {
-        float a = (static_cast<float>(i) / static_cast<float>(segments)) * Pi * 2.0f;
-        path_.push_back({ center.x + std::cos(a) * radius, center.y + std::sin(a) * radius });
-    }
+    pushCircle(path_, center, radius, segments);
     pathStroke(color, thickness, true);
 }
 
@@ -1959,18 +2107,27 @@ void DrawList::addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, const Color& color)
 
 void DrawList::addTriangle(Vec2 a, Vec2 b, Vec2 c, const Color& color, float thickness)
 {
-    addPolyline({ a, b, c }, color, thickness, true);
+    path_.push_back(a);
+    path_.push_back(b);
+    path_.push_back(c);
+    pathStroke(color, thickness, true);
 }
 
 void DrawList::addImage(TextureHandle texture, const Rect& rect, const Rect& uv, const Color& color)
 {
+    const Vec2 uvs[4] = { { uv.x, uv.y }, { uv.x + uv.w, uv.y }, { uv.x + uv.w, uv.y + uv.h }, { uv.x, uv.y + uv.h } };
+    addImage(texture, rect, uvs, color);
+}
+
+void DrawList::addImage(TextureHandle texture, const Rect& rect, const Vec2 (&uvs)[4], const Color& color)
+{
     if (!texture || rect.w <= 0.0f || rect.h <= 0.0f) return;
 
     uint32_t offset = static_cast<uint32_t>(indices_.size());
-    uint32_t v0 = addVertex(rect.x, rect.y, uv.x, uv.y, color);
-    uint32_t v1 = addVertex(rect.x + rect.w, rect.y, uv.x + uv.w, uv.y, color);
-    uint32_t v2 = addVertex(rect.x + rect.w, rect.y + rect.h, uv.x + uv.w, uv.y + uv.h, color);
-    uint32_t v3 = addVertex(rect.x, rect.y + rect.h, uv.x, uv.y + uv.h, color);
+    uint32_t v0 = addVertex(rect.x, rect.y, uvs[0].x, uvs[0].y, color);
+    uint32_t v1 = addVertex(rect.x + rect.w, rect.y, uvs[1].x, uvs[1].y, color);
+    uint32_t v2 = addVertex(rect.x + rect.w, rect.y + rect.h, uvs[2].x, uvs[2].y, color);
+    uint32_t v3 = addVertex(rect.x, rect.y + rect.h, uvs[3].x, uvs[3].y, color);
 
     uint32_t* ix = appendIndices(6);
     ix[0] = v0;
@@ -1982,6 +2139,172 @@ void DrawList::addImage(TextureHandle texture, const Rect& rect, const Rect& uv,
     note(4, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
     addCmd(offset, 6, texture);
 }
+
+// ── Long texts ───────────────────────────────────────────────────────
+// A line of thousands of letters is measured (whole, and up to the cursor) and drawn in every frame. Its running width is kept every
+// kBlock bytes, with a hash of each block to know the text by: measuring reads the hashes and the last block, drawing starts at the
+// last mark before the clip. The text itself is not copied, and what no frame asks for goes.
+namespace
+{
+constexpr size_t kBlock = 512;
+constexpr size_t kLongText = 1024;
+
+struct TextMark
+{
+    uint32_t at = 0; // (no sequence that starts before it reaches the next block)
+    uint32_t previous = 0;
+    float width = 0.0f;  // of the line so far
+    float widest = 0.0f; // of the lines before
+    int lines = 1;
+};
+
+struct LongText
+{
+    const Font* font = nullptr;
+    float height = 0.0f;
+    float scale = 0.0f;
+    uint32_t epoch = 0;
+    uint32_t generation = 0;
+    bool kern = false;
+    uint32_t used = 0; // the frame that asked last
+    ct::Vector<uint64_t> hashes; // of the blocks
+    ct::Vector<TextMark> marks;  // the state before each block, and after the last
+};
+
+LongText gLongTexts[4];
+uint32_t gLongFrame = 0;
+ct::Vector<uint64_t> gTextHashes;
+
+uint64_t hashBlock(const char* p)
+{
+    uint64_t lane[4] = { 1, 2, 3, 4 };
+    for (size_t i = 0; i < kBlock; i += 32)
+    {
+        uint64_t w[4];
+        memcpy(w, p + i, 32);
+        for (int k = 0; k < 4; ++k)
+        {
+            lane[k] = (lane[k] ^ w[k]) * 0x9E3779B97F4A7C15ull;
+            lane[k] ^= lane[k] >> 32;
+        }
+    }
+    uint64_t h = 0;
+    for (int k = 0; k < 4; ++k) h = (h ^ lane[k]) * 0xD6E8FEB86659FD93ull + (h >> 29);
+    return h;
+}
+
+// Goes on from `m` to `stop` (the first letter that starts there or after it) or to the end of the text.
+void walkText(const Font& font, const char* text, size_t stop, float scale, bool kern, TextMark& m)
+{
+    const char* cursor = text + m.at;
+    const char* end = text + stop;
+    while (cursor < end && *cursor)
+    {
+        const uint32_t codepoint = static_cast<unsigned char>(*cursor) < 0x80 ? static_cast<unsigned char>(*cursor++) : decodeUtf8(cursor);
+        if (codepoint == '\n')
+        {
+            if (m.width > m.widest) m.widest = m.width;
+            m.width = 0.0f;
+            ++m.lines;
+            m.previous = 0;
+            continue;
+        }
+        const FontGlyph* glyph = font.findGlyph(codepoint);
+        if (!glyph) continue;
+        if (kern && m.previous) m.width += font.pairKerning(m.previous, codepoint) * scale;
+        m.width += glyph->advanceX * scale;
+        m.previous = codepoint;
+    }
+    m.at = static_cast<uint32_t>(cursor - text);
+}
+
+// The marks of a text: those of its whole blocks (`blocks` of them) are good, a kept text may have more.
+const LongText& longText(const Font& font, const char* text, size_t length, float scale, bool kern, size_t& blocks)
+{
+    blocks = length / kBlock;
+    gTextHashes.resize(blocks);
+    for (size_t i = 0; i < blocks; ++i) gTextHashes[i] = hashBlock(text + i * kBlock);
+
+    LongText* best = nullptr;
+    LongText* oldest = &gLongTexts[0];
+    size_t same = 0;
+    for (LongText& t: gLongTexts)
+    {
+        if (static_cast<int32_t>(t.used - oldest->used) < 0) oldest = &t;
+        if (t.font != &font || t.height != font.pixelHeight() || t.scale != scale || t.kern != kern || t.epoch != Font::epoch() ||
+                t.generation != font.atlasGeneration())
+            continue;
+        const size_t most = t.hashes.size() < blocks ? t.hashes.size() : blocks;
+        size_t n = 0;
+        while (n < most && t.hashes[n] == gTextHashes[n]) ++n;
+        if (!best || n > same)
+        {
+            best = &t;
+            same = n;
+        }
+    }
+    // A text that shares less than half with every kept one is another text, not the same one after an edit
+    if (!best || (same < blocks && same * 2 < best->hashes.size()))
+    {
+        best = oldest;
+        same = 0;
+        best->font = &font;
+        best->height = font.pixelHeight();
+        best->scale = scale;
+        best->kern = kern;
+        best->epoch = Font::epoch();
+        best->generation = font.atlasGeneration();
+        best->hashes.clear();
+        best->marks.clear();
+        best->marks.push_back(TextMark());
+    }
+    best->used = gLongFrame;
+    if (same < blocks)
+    {
+        best->hashes.resize(same);
+        best->marks.resize(same + 1);
+        best->hashes.reserve(blocks);
+        best->marks.reserve(blocks + 1);
+        for (size_t i = same; i < blocks; ++i)
+        {
+            TextMark m = best->marks[i];
+            walkText(font, text, (i + 1) * kBlock - 4, scale, kern, m);
+            best->hashes.push_back(gTextHashes[i]);
+            best->marks.push_back(m);
+        }
+        // a glyph that found no room on the atlas's page started it again: these widths still hold, for the page as it is now
+        best->generation = font.atlasGeneration();
+    }
+    return *best;
+}
+
+// The last mark of the blocks that is not past x
+size_t markBefore(const LongText& t, size_t blocks, float x)
+{
+    size_t low = 0, high = blocks;
+    while (low < high)
+    {
+        const size_t middle = (low + high + 1) / 2;
+        if (t.marks[middle].width < x) low = middle;
+        else high = middle - 1;
+    }
+    return low;
+}
+
+// Frees what no frame asked for in a while.
+void ageLongTexts()
+{
+    ++gLongFrame;
+    for (LongText& t: gLongTexts)
+    {
+        if (!t.font || gLongFrame - t.used < 120) continue;
+        t = LongText();
+        t.used = gLongFrame - 120;
+        ct::Vector<uint64_t> none;
+        gTextHashes.swap(none);
+    }
+}
+} // namespace
 
 void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const char* text,
         float scale)
@@ -1996,8 +2319,28 @@ void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const cha
     size_t quads = 0;
     const bool plain = transformStack_.empty(); // (no transform: the points are not mapped)
 
+    // A long line: only what the clip shows
+    float stopX = 1.0e30f;
+    if (plain && memchr(text, 0, kLongText) == nullptr)
+    {
+        const size_t length = strlen(text);
+        size_t blocks = 0;
+        const LongText& known = longText(font, text, length, scale, kern, blocks);
+        if (known.marks[blocks].lines == 1 && !strchr(text + known.marks[blocks].at, '\n'))
+        {
+            const Rect clip = currentClip();
+            const float reach = 4.0f * font.lineHeight() * scale;
+            const TextMark& start = known.marks[markBefore(known, blocks, clip.x - reach - pos.x)];
+            text += start.at;
+            pen.x += start.width;
+            previous = start.previous;
+            stopX = clip.x + clip.w + reach;
+        }
+    }
+
     while (*text)
     {
+        if (pen.x > stopX) break;
         // (an ASCII letter without the call)
         const uint32_t codepoint = static_cast<unsigned char>(*text) < 0x80 ? static_cast<unsigned char>(*text++) : decodeUtf8(text);
         if (codepoint == '\n')
@@ -2060,6 +2403,18 @@ void DrawList::addText(const Font& font, Vec2 pos, const Color& color, const cha
     addCmd(offset, static_cast<uint32_t>(indices_.size()) - offset, font.texture());
 }
 
+bool DrawList::textStart(const Font& font, const char* text, float scale, float x, size_t& byte, float& at) const
+{
+    if (!text || memchr(text, 0, kLongText) != nullptr) return false;
+    size_t blocks = 0;
+    const LongText& known = longText(font, text, strlen(text), scale, kerns(font), blocks);
+    if (known.marks[blocks].lines != 1) return false;
+    const TextMark& mark = known.marks[markBefore(known, blocks, x)];
+    byte = mark.at;
+    at = mark.width;
+    return true;
+}
+
 Vec2 DrawList::calcTextSize(const Font& font, const char* text, float scale)
 {
     if (!text) return { 0.0f, 0.0f };
@@ -2073,6 +2428,14 @@ Vec2 DrawList::calcTextSize(const Font& font, const char* text, float scale)
 
     while (*cursor)
     {
+        if (cursor - text >= static_cast<ptrdiff_t>(kLongText))
+        {
+            const size_t length = strlen(text);
+            size_t blocks = 0;
+            TextMark m = longText(font, text, length, scale, kern, blocks).marks[blocks];
+            walkText(font, text, length, scale, kern, m);
+            return { m.width > m.widest ? m.width : m.widest, font.lineHeight() * scale * static_cast<float>(m.lines) };
+        }
         const uint32_t codepoint = static_cast<unsigned char>(*cursor) < 0x80 ? static_cast<unsigned char>(*cursor++) : decodeUtf8(cursor);
         if (codepoint == '\n')
         {
@@ -3273,6 +3636,7 @@ void SetWhitePixel(TextureHandle atlas, Vec2 whiteUV)
 
 void NewFrame()
 {
+    ageLongTexts();
     auto& ctx = current();
     ctx.drawList.clear();
     ctx.transDrawList.clear();

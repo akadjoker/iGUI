@@ -5,12 +5,18 @@
 
 #include "RetainedHarness.hpp"
 
+#include <igui/widgets/AppWidgets.hpp>
+#include <igui/widgets/AudioWidgets.hpp>
 #include <igui/widgets/BasicWidgets.hpp>
+#include <igui/widgets/DataWidgets.hpp>
 #include <igui/widgets/InputWidgets.hpp>
 #include <igui/widgets/LayoutWidgets.hpp>
 #include <igui/widgets/ScrollWidgets.hpp>
 #include <igui/widgets/SpinSlider.hpp>
+#include <igui/widgets/StudioWidgets.hpp>
 #include <igui/widgets/TextInputWidgets.hpp>
+#include <igui/widgets/ToolBar.hpp>
+#include <igui/widgets/TreePropertyColorWidgets.hpp>
 #include <igui_zen/SoftRaster.hpp>
 
 using namespace rh;
@@ -429,6 +435,136 @@ void testSoftRasterNaNDrawsNothing()
     }
 }
 
+// ---- a setter that moves the layout asks for one ----
+
+void rectsOf(const Widget* w, ct::Vector<float>& out)
+{
+    const Rect& r = w->rect();
+    const float n[] = { r.x, r.y, r.w, r.h };
+    for (float v: n) out.push_back(v);
+    for (const Widget* c: w->children()) rectsOf(c, out);
+}
+
+bool same(const ct::Vector<float>& a, const ct::Vector<float>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
+// The widget in a column that takes the size it asks for, with something after it. `change` is called once, and a
+// frame later everything must be where a full layout puts it, and not where it was. Called again it costs nothing.
+template<typename T, typename Fill, typename Change>
+void setterMoves(const char* what, T* made, Fill fill, Change change)
+{
+    Harness h(600.0f, 500.0f);
+    BoxLayout* row = h.root()->createChild<BoxLayout>(LayoutDir::Vertical);
+    T* w = row->addChild(made);
+    w->setLayoutAlign(Align::Start);
+    fill(w);
+    row->createChild<Button>("after");
+    h.relayout();
+    h.frames(2);
+    ct::Vector<float> before, now, full;
+    rectsOf(row, before);
+    change(w);
+    h.frame();
+    rectsOf(row, now);
+    h.relayout();
+    h.frame();
+    rectsOf(row, full);
+    char text[120];
+    snprintf(text, sizeof text, "%s: the layout follows in the next frame", what);
+    check(same(now, full), text);
+    snprintf(text, sizeof text, "%s: (and something moved)", what);
+    check(!same(before, full), text);
+    h.frames(3);
+    change(w);
+    snprintf(text, sizeof text, "%s: the same value again asks for nothing", what);
+    check(!h.app.needsFrame(), text);
+}
+
+void testSettersAskForLayout()
+{
+    const auto none = [](auto*) {};
+    const auto four = [](auto* w)
+    {
+        for (int i = 0; i < 4; ++i) w->template createChild<Button>("child");
+    };
+#define MOVES(make, fill, call) setterMoves(#make " " #call, new make, fill, [](auto* w) { w->call; })
+    MOVES(GridLayout(2), four, setCols(3));
+    MOVES(GridLayout(2), four, setSpacing(20.0f));
+    MOVES(GridLayout(2), four, setSpacing(3.0f, 17.0f));
+    MOVES(GridLayout(2), four, setPadding(20.0f));
+    MOVES(FormLayout, four, setLabelWidth(150.0f));
+    MOVES(FormLayout, four, setSpacing(30.0f));
+    MOVES(FormLayout, four, setSpacing(30.0f, 9.0f));
+    MOVES(FormLayout, four, setPadding(12.0f, 14.0f));
+    MOVES(FlowLayout, four, setSpacing(30.0f));
+    MOVES(FlowLayout, four, setPadding(1.0f, 2.0f, 3.0f, 40.0f));
+    MOVES(Collapsible("t"), four, setHeaderHeight(50.0f));
+    MOVES(Collapsible("t"), four, setContentPadding(20.0f));
+    MOVES(Collapsible("t"), four, setContentSpacing(20.0f));
+    MOVES(Toolbar, four, setHeight(70.0f));
+    MOVES(Toolbar, four, setSpacing(22.0f));
+    MOVES(Line, none, setThickness(30.0f));
+    MOVES(Switch("a"), none, setText("a much longer text"));
+    MOVES(RadioButton("a"), none, setText("a much longer text"));
+    MOVES(SplitButton("a"), none, setText("a much longer text"));
+    MOVES(Slider, none, setOrientation(LayoutDir::Vertical));
+    MOVES(ProgressBar, none, setOrientation(LayoutDir::Vertical));
+    MOVES(TimePicker, none, setShowSeconds(false));
+    MOVES(Fader, none, setOrientation(LayoutDir::Horizontal));
+    MOVES(StepSequencer, none, setSize(3, 9));
+    MOVES(StepSequencer, none, setNameWidth(200.0f));
+    const auto rows = [](auto* w)
+    {
+        ct::Vector<String> cells;
+        cells.push_back("a");
+        w->addColumn("A", 100.0f);
+        for (int i = 0; i < 3; ++i) w->addRoot(cells);
+    };
+    MOVES(TreeGrid, rows, setRowHeight(40.0f));
+    const auto regions = [](BorderLayout* w)
+    {
+        w->setFixedSize(300.0f, 200.0f);
+        w->set<Button>(BorderRegion::Top, "top");
+        w->set<Button>(BorderRegion::Left, "left");
+        w->set<Button>(BorderRegion::Center, "center");
+    };
+    MOVES(BorderLayout, regions, setSpacing(12.0f));
+    MOVES(BorderLayout, regions, setPadding(9.0f));
+    MOVES(BorderLayout, regions, setRegionSize(BorderRegion::Left, 120.0f));
+    const auto tabs = [](TabLayout* w)
+    {
+        w->setFixedSize(300.0f, 200.0f);
+        w->addTab<Panel>("one");
+    };
+    MOVES(TabLayout, tabs, setTabBarSize(50.0f));
+    const auto anchored = [](AnchorLayout* w)
+    {
+        w->setFixedSize(300.0f, 200.0f);
+        w->createChild<Button>("a");
+    };
+    MOVES(AnchorLayout, anchored, setPadding(25.0f));
+#undef MOVES
+}
+
+void testAnchorsAskForLayout()
+{
+    Harness h(600.0f, 500.0f);
+    AnchorLayout* a = h.root()->createChild<AnchorLayout>();
+    Button* b = a->createChild<Button>("a");
+    h.relayout();
+    h.frame();
+    AnchorRule half;
+    half.right = 0.5f;
+    AnchorLayout::setAnchors(b, half);
+    h.frame();
+    check(near(b->rect().w, a->rect().w * 0.5f, 0.6f), "anchors set at run time move the child in the next frame");
+}
+
 } // namespace
 
 // A scenario name on the command line runs only that one.
@@ -447,6 +583,8 @@ int main(int argc, char** argv)
     RUN(testSpinSliderOddRanges);
     RUN(testSoftRasterOddVertices);
     RUN(testSoftRasterNaNDrawsNothing);
+    RUN(testSettersAskForLayout);
+    RUN(testAnchorsAskForLayout);
     shutdown();
     if (failures()) printf("%d checks failed\n", failures());
     else

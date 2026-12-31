@@ -42,8 +42,10 @@ public:
     /// @brief Set horizontal or vertical orientation.
     void setOrientation(LayoutDir dir)
     {
+        if (orientation_ == dir) return;
         orientation_ = dir;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the orientation.
     LayoutDir orientation() const
@@ -172,8 +174,10 @@ public:
     /// @brief Set horizontal or vertical orientation.
     void setOrientation(LayoutDir dir)
     {
+        if (orientation_ == dir) return;
         orientation_ = dir;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the orientation.
     LayoutDir orientation() const
@@ -479,8 +483,10 @@ public:
     /// @brief Show or hide the seconds field.
     void setShowSeconds(bool s)
     {
+        if (showSeconds_ == s) return;
         showSeconds_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Check if seconds are shown.
     bool showSeconds() const

@@ -48,6 +48,7 @@
 #include <igui_sdl2/SdlBackend.hpp>
 
 #include "Gallery.hpp"
+#include "GalleryApps.hpp"
 #include "IguiGallery.hpp"
 #include "ImguiGallery.hpp"
 
@@ -173,17 +174,21 @@ void usage()
     printf("usage: compare_gallery [--width=N] [--height=N] [--frames=N] [--hidden]\n"
            "                       [--screenshot=FILE] [--no-vsync] [--font=FILE] [--dump]\n"
            "                       [--fonts-dir=DIR] [--tools=LISTA] [--open-all | --open=SECCAO]\n"
-           "                       [--click=X,Y] [--click2=X,Y] [--hover=X,Y] [--wheel=N]\n"
+           "                       [--click=X,Y] [--click2=X,Y] [--drop=X,Y] [--hover=X,Y]\n"
+           "                       [--wheel=N] [--font-scale=N] [--app=NOME] [--error-checks]\n"
            "                       [--help]\n"
+           "  --app=NOME abre uma app do menu Examples ('Documents', ou 'all');\n"
+           "  --error-checks liga a verificacao de uso do iGUI e diz quantos erros houve.\n"
            "  --font=FILE e o tipo de letra dos dois paineis; --fonts-dir=DIR (misc/fonts\n"
            "  do ImGui) tem as faces extra que a seccao 'Fonts' mostra, em ambos os lados.\n"
            "  SECCAO e o nome de uma seccao do demo: 'Combo', 'Basic', 'Tables & Columns'.\n"
-           "  LISTA (do --tools) tem 'style', 'metrics' e 'about' (ou 'all'): sao as\n"
-           "  janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
+           "  LISTA (do --tools) tem 'style', 'metrics', 'about', 'idstack' e 'fonts'\n"
+           "  (ou 'all'): sao as janelas do menu Tools, que sem isto so abrem a clicar no menu.\n"
            "  --click=X,Y carrega no painel do iGUI nesse ponto (para os popups, que\n"
            "  nao abrem sem rato, aparecerem numa captura), o --hover=X,Y poe o\n"
            "  ponteiro nesse ponto sem clicar (e o que abre um submenu, que abre por\n"
-           "  hover) e o --wheel=N manda N entalhes de roda nesse mesmo ponto.\n");
+           "  hover) e o --drop=X,Y larga nesse ponto o que o --click2 agarrou. O\n"
+           "  --wheel=N manda N entalhes de roda nesse mesmo ponto.\n");
 }
 
 // O --click=X,Y: onde carregar uma vez, no painel do iGUI.
@@ -226,6 +231,8 @@ int main(int argc, char** argv)
     bool hidden = false;
     bool vsync = true;
     bool openAll = false;
+    bool errorChecks = false;
+    std::string app;
     std::string screenshot;
     std::string fontPath = IGUI_GALLERY_FONT;
     std::string fontsDir = IGUI_GALLERY_FONT_DIR;
@@ -233,6 +240,7 @@ int main(int argc, char** argv)
     // A lista do --tools (janelas do menu Tools a abrir em vez de clicar no menu).
     std::string tools;
     std::string onlySection;
+    float fontScale = 1.0f;
     bool click = false;
     float clickX = 0.0f;
     float clickY = 0.0f;
@@ -241,6 +249,9 @@ int main(int argc, char** argv)
     bool click2 = false;
     float click2X = 0.0f;
     float click2Y = 0.0f;
+    bool drop = false;
+    float dropX = 0.0f;
+    float dropY = 0.0f;
     int wheel = 0;
     bool hover = false;
     float hoverX = 0.0f;
@@ -263,6 +274,10 @@ int main(int argc, char** argv)
             vsync = false;
         else if (strcmp(arg, "--open-all") == 0)
             openAll = true;
+        else if (strcmp(arg, "--error-checks") == 0)
+            errorChecks = true;
+        else if (strncmp(arg, "--app=", 6) == 0)
+            app = arg + 6;
         else if (strncmp(arg, "--tools=", 8) == 0)
             tools = arg + 8;
         else if (strcmp(arg, "--dump") == 0)
@@ -275,12 +290,16 @@ int main(int argc, char** argv)
             click = true;
         else if (parsePoint(arg, "--click2=", click2X, click2Y))
             click2 = true;
+        else if (parsePoint(arg, "--drop=", dropX, dropY))
+            drop = true;
         else if (strncmp(arg, "--wheel=", 8) == 0)
             wheel = atoi(arg + 8);
         else if (parsePoint(arg, "--hover=", hoverX, hoverY))
             hover = true;
         else if (strncmp(arg, "--font=", 7) == 0)
             fontPath = arg + 7;
+        else if (strncmp(arg, "--font-scale=", 13) == 0)
+            fontScale = static_cast<float>(atof(arg + 13));
         else if (strncmp(arg, "--fonts-dir=", 12) == 0)
             fontsDir = arg + 12;
         else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0)
@@ -389,12 +408,26 @@ int main(int argc, char** argv)
             IMGUI_VERSION, IMGUI_VERSION_NUM);
     igui_gallery::reset();
     if (openAll) igui_gallery::openAllSections();
+    if (errorChecks)
+    {
+        ig::ContextConfig config = ui.config();
+        config.errorChecks = true;
+        ui.setConfig(config);
+    }
+    if (!app.empty() && !igui_gallery::openApp(app.c_str()))
+    {
+        fprintf(stderr, "app desconhecida: %s\n", app.c_str());
+        return 1;
+    }
+    igui_gallery::setFontScale(fontScale);
     if (!tools.empty())
     {
         const bool all = tools == "all";
         igui_gallery::setTools(all || tools.find("style") != std::string::npos,
                 all || tools.find("metrics") != std::string::npos,
-                all || tools.find("about") != std::string::npos);
+                all || tools.find("about") != std::string::npos,
+                all || tools.find("idstack") != std::string::npos,
+                all || tools.find("fonts") != std::string::npos);
     }
     if (!onlySection.empty() && !igui_gallery::setOnlySection(onlySection.c_str()))
     {
@@ -435,6 +468,9 @@ int main(int argc, char** argv)
         }
     }
     imgui_gallery::reset();
+    if (openAll) imgui_gallery::openAllSections();
+    if (!openSection.empty()) imgui_gallery::openSection(openSection.c_str());
+    if (!onlySection.empty()) imgui_gallery::openSection(onlySection.c_str());
     std::printf("ImGui  %s (demo window a serio, via os backends de SDL2 e OpenGL3), %d face(s)\n",
             IMGUI_VERSION, io.Fonts->Fonts.Size);
 
@@ -543,7 +579,15 @@ int main(int argc, char** argv)
             if (frame == 6) ui.pushEvent(ig::Event::pointerMove(click2X, click2Y));
             else if (frame == 7)
                 ui.pushEvent(ig::Event::pointerDown(ig::PointerButton::Left, click2X, click2Y));
-            else if (frame == 8)
+            else if (drop && frame >= 8 && frame <= 14)
+            {
+                const float t = static_cast<float>(frame - 7) / 7.0f;
+                ui.pushEvent(ig::Event::pointerMove(
+                        click2X + (dropX - click2X) * t, click2Y + (dropY - click2Y) * t));
+            }
+            else if (drop && frame == 16)
+                ui.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, dropX, dropY));
+            else if (!drop && frame == 8)
                 ui.pushEvent(ig::Event::pointerUp(ig::PointerButton::Left, click2X, click2Y));
         }
         // --hover=X,Y: põe o ponteiro nesse ponto a partir do frame 5 (sem clicar).
@@ -615,6 +659,7 @@ int main(int argc, char** argv)
         // custa o mesmo nas duas bibliotecas.
         gallery::setReadout(iguiReadout);
         const double iguiStart = cpuNowUs();
+        igui_gallery::gAtlasTexture = atlas.texture();
         const gallery::FrameStats iguiStats = igui_gallery::draw(ui, deltaSeconds);
         const double iguiSubmitted = cpuNowUs();
         const ig::DrawData& iguiData = ui.endFrame();
@@ -843,6 +888,8 @@ int main(int argc, char** argv)
             imguiTotal, imguiTotal > 0.0 ? iguiTotal / imguiTotal : 0.0);
     std::printf("geometria: iGUI %d vtx / %d draw calls, ImGui %d vtx / %d draw lists\n",
             iguiTiming.vertices, iguiTiming.drawCalls, imguiTiming.vertices, imguiTiming.drawCalls);
+    if (errorChecks)
+        std::printf("erros de uso no lado do iGUI: %d %s\n", ui.errorCount(), ui.lastError().scope);
     std::printf("itens submetidos pelo espelho do iGUI: %d\n", iguiTiming.items);
 
     std::printf("\nO que o demo do ImGui tem e o iGUI nao exprime, nas seccoes desenhadas "

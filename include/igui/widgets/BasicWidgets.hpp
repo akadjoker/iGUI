@@ -50,13 +50,23 @@ public:
     /// @brief The same, cut in the middle: of a path the start and the end say most.
     void setElideMiddle(bool on)
     {
-        elideMiddle_ = on;
+        setElideMode(on ? ElideMode::Middle : ElideMode::End);
         setElide(on);
-        markDirty();
     }
     bool elide() const
     {
         return elide_;
+    }
+    /// @brief Where an eliding label is cut (ElideMode::End, the default).
+    void setElideMode(ElideMode mode)
+    {
+        if (elideMode_ == mode) return;
+        elideMode_ = mode;
+        markDirty();
+    }
+    ElideMode elideMode() const
+    {
+        return elideMode_;
     }
     /// @brief The height of the text (0, the default: the theme's fontSize). A title, a caption.
     void setTextSize(float height);
@@ -86,10 +96,11 @@ private:
     Color color_ = Color(0, 0, 0, 0); // alpha 0: follow the theme's text colour
     TextAlign align_ = TextAlign::LEFT;
     bool elide_ = false;
-    bool elideMiddle_ = false;
+    ElideMode elideMode_ = ElideMode::End;
     float textSize_ = 0.0f;
     int lines_ = 1;
     mutable HintMemo hint_;               // what sizeHint() was last time: setText asks for a layout only when it changes
+    mutable TextWidthMemo width_;
     mutable float dots_ = -1.0f;
     mutable const ig::retained::Font* dotsFont_ = nullptr;
     mutable float dotsHeight_ = 0.0f;
@@ -171,8 +182,10 @@ public:
     /// @brief Set the line thickness in pixels.
     void setThickness(float t)
     {
+        if (thickness_ == t) return;
         thickness_ = t;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the line thickness.
     float thickness() const
@@ -213,7 +226,17 @@ public:
     ~Button() override;
     void setAction(Action* action);
     Action* action() const { return action_; }
+    /// @brief Whether it is drawn held down: its action is checked, or setChecked without one.
     bool isChecked() const;
+    /// @brief A button that stays down: each click turns it over and emits toggled, before clicked. With an action, the
+    ///        action says it.
+    void setCheckable(bool checkable);
+    bool isCheckable() const;
+    /// @brief Turn a checkable button on or off; no signal. With an action nothing is done.
+    void setChecked(bool checked);
+    /// @brief The person turned it over.
+    Signal<bool> toggled;
+    void onMouseRelease(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
 
     /// @brief Set the button label text.
@@ -237,6 +260,7 @@ public:
     {
         iconId_ = id;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the icon identifier.
     IconId iconId() const
@@ -300,6 +324,9 @@ public:
 
 private:
     void syncAction();
+    bool checkable_ = false;
+    bool checked_ = false;
+    bool turnOver(); // (emits; false when the button is gone)
     Action* action_ = nullptr;
     Signal<>::SlotId actionChanged_ = 0;
     Signal<>::SlotId actionDestroyed_ = 0;
@@ -352,6 +379,7 @@ public:
     {
         srcRect_ = r;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the source rect.
     const FloatRect& srcRect() const
@@ -362,8 +390,10 @@ public:
     /// @brief Icon padding inside the button (px from each edge).
     void setIconPadding(float p)
     {
+        if (iconPad_ == p) return;
         iconPad_ = p;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the icon padding.
     float iconPadding() const
@@ -405,6 +435,7 @@ private:
     float iconPad_ = 3.0f;
     Color tint_ = Color(255, 255, 255, 255);
     Color bgColor_ = Color(0, 0, 0, 0);
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -611,8 +642,10 @@ public:
     /// @brief Set the radio button label text.
     void setText(const String& t)
     {
+        if (text_ == t) return;
         text_ = t;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the radio button label text.
     const String& text() const
@@ -625,7 +658,7 @@ public:
     {
         return selected_;
     }
-    /// @brief Set the selected state.
+    /// @brief Set the selected state. Without a group it takes the selection from the others without one in the same parent.
     void setSelected(bool s);
 
     /// @brief Assign this button to a RadioGroup.
@@ -647,6 +680,7 @@ private:
     String text_;
     bool selected_ = false;
     RadioGroup* group_ = nullptr;
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -663,8 +697,10 @@ public:
     /// @brief Set the switch label text.
     void setText(const String& t)
     {
+        if (text_ == t) return;
         text_ = t;
         markDirty();
+        invalidateLayoutIfHintChanged(hint_);
     }
     /// @brief Get the switch label text.
     const String& text() const
@@ -704,6 +740,7 @@ private:
     bool on_ = false;
     Color onColor_ = Color(0, 0, 0, 0);  // alpha 0: the theme's switchOn
     Color offColor_ = Color(0, 0, 0, 0); // alpha 0: the theme's switchOff
+    mutable HintMemo hint_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -735,8 +772,10 @@ public:
     /// @brief Set the toolbar height in pixels.
     void setHeight(float h)
     {
+        if (height_ == h) return;
         height_ = h;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the toolbar height.
     float height() const
@@ -747,8 +786,10 @@ public:
     /// @brief Set spacing between toolbar items.
     void setSpacing(float s)
     {
+        if (spacing_ == s) return;
         spacing_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the spacing.
     float spacing() const

@@ -85,6 +85,11 @@ public:
     void paint(PaintContext& ctx) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
+    /// Tab stays in it: what is behind is not worked in while it is open.
+    bool popupHoldsWidgets() const override
+    {
+        return true;
+    }
     void onKeyPress(KeyEvent& e) override;
 
     static constexpr float kWidth = 360.0f;
@@ -176,7 +181,13 @@ public:
 
     /// @brief Check if any toast is visible.
     static bool hasActive();
-    /// @brief Advance toast animations.
+    /// @brief Whether a toast is fading in or out: only then does it change from one frame to the next.
+    static bool isFading();
+    /// @brief Seconds until the first toast starts to fade out; negative when there is none.
+    static float untilFadeOut();
+    /// @brief Changes whenever a toast is shown or goes away.
+    static uint32_t revision();
+    /// @brief Advance toast animations. A toast shown since the last call starts now, whatever @p dt is.
     static void tick(float dt);
     /// @brief Render all active toasts.
     static void paint(PaintContext& ctx, float screenW, float screenH);
@@ -188,10 +199,12 @@ public:
         float lifetime = kDefaultDuration;
         float elapsed = 0.0f;
         float alpha = 0.0f;
+        bool fresh = true; // not ticked yet
     };
 
 private:
     static ct::Vector<Entry>& entries();
+    static uint32_t revision_;
 };
 
 // ═════════════════════════════════════════════════════════════════════════════

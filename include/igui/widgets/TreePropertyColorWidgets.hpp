@@ -20,6 +20,7 @@ namespace retained
 class ColorPicker;
 class PropertyGrid;
 class TreeView;
+class Outliner;
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  TreeNode — node in a tree hierarchy (not a Widget)
@@ -44,6 +45,7 @@ public:
         iconId_ = id;
         iconStr_.clear();
         bumpRevision();
+        tellOutliner();
     }
 
     /// @brief Tint of the icon of the row (setIconId, setIcon): without one (alpha 0, the default) the icon follows the theme's iconColor,
@@ -111,6 +113,7 @@ public:
     {
         expanded_ = e;
         bumpRevision();
+        tellOutliner();
     }
 
     /// @brief Counter of every structural change to any tree node. A view that
@@ -179,6 +182,7 @@ public:
 
 private:
     friend class TreeView;
+    friend class Outliner;
 
     String text_;
     String secondary_;
@@ -191,6 +195,8 @@ private:
     IconId iconId_ = IconId::None;
     TreeNode* parent_ = nullptr;
     TreeView* view_ = nullptr; // the view showing this node, told when it is deleted
+    Outliner* outliner_ = nullptr; // the same for a node of an Outliner
+    void tellOutliner();
     ct::Vector<TreeNode*> children_;
     bool expanded_ = true;
     bool dimmed_ = false;
@@ -234,6 +240,7 @@ public:
     /// @brief Let Ctrl+click add or take away a row and Shift+click take the rows
     ///        between the selected one and the clicked one (off by default).
     ///        selectedNode() stays the row clicked first; a plain click goes back to one.
+    ///        Shift with the arrows, Home, End or a page key stretches the rows from the selected one; Ctrl+A takes them all.
     void setMultiSelect(bool on)
     {
         multiSelect_ = on;
@@ -265,6 +272,49 @@ public:
     TreeNode* nodeAt(float x, float y);
     /// @brief Scrolls the node's row into view, when it is shown.
     void scrollTo(const TreeNode* node);
+    /// @brief Opens the parents of the node, then scrolls its row into view.
+    void reveal(TreeNode* node);
+    /// @brief Opens or closes every node that has children, without signals.
+    void expandAll();
+    void collapseAll();
+
+    /// @brief Show only the nodes whose text contains this (the case of ASCII letters does not count) and the parents that
+    ///        lead to them, dimmed and open. Which nodes are expanded is kept for when the filter is taken off (empty text).
+    void setFilter(const String& text);
+    const String& filter() const
+    {
+        return filter_;
+    }
+    /// @brief How many nodes match the filter; 0 without one.
+    int filterMatchCount();
+
+    /// @brief Let F2 change the text of the selected node in its row (off by default).
+    void setRenameEnabled(bool on)
+    {
+        renameEnabled_ = on;
+    }
+    bool renameEnabled() const
+    {
+        return renameEnabled_;
+    }
+    /// @brief Opens a text field on the row of the node: Enter or a click elsewhere keeps the text, Escape does not.
+    ///        False when the node has no row (a closed parent, a filter).
+    bool beginRename(TreeNode* node);
+    /// @brief The node being renamed; nullptr when none is.
+    TreeNode* renamingNode() const
+    {
+        return renaming_;
+    }
+    bool isRenaming() const
+    {
+        return renaming_ != nullptr;
+    }
+    /// @brief Closes the field and leaves the text as it was.
+    void cancelRename();
+    /// @brief Emitted when the user gave a node another text: the node, which has it already (and the model of the view too),
+    ///        and the text it had. An empty text is not taken.
+    Signal<TreeNode*, const String&> nodeRenamed;
+
     /// @brief Emitted when a row is double-clicked.
     Signal<TreeNode*> nodeActivated;
     /// @brief Window-space point at the start of a node's text, for pointing at it.
@@ -274,7 +324,7 @@ public:
 
     /// @brief Emitted when the selection changes.
     Signal<TreeNode*> selectionChanged;
-    /// @brief Emitted when Ctrl+click or Shift+click changed the rows selected with selectedNode().
+    /// @brief Emitted when the mouse or the keys changed the rows selected with selectedNode().
     Signal<> selectionSetChanged;
     /// @brief Emitted when a node is expanded.
     Signal<TreeNode*> nodeExpanded;
@@ -357,6 +407,8 @@ private:
     {
         TreeNode* node;
         int depth;
+        bool open;  // its children are shown
+        bool match; // false: only there to lead to a node the filter found
     };
 
     float toggleSlot() const;
@@ -370,6 +422,15 @@ private:
     int rowOf(const TreeNode* n) const;
     void scrollToRow(int row);
     void flattenNode(TreeNode* n, int depth);
+    bool flattenMatches(TreeNode* n, int depth);
+    void setAllExpanded(bool on);
+    void selectRows(int from, int to);
+    float labelX(const FlatRow& row) const;
+
+    class RenameInput;
+    void finishRename(bool keep, bool refocus);
+    void placeRename();
+    void refocusAfterRename();
     float maxScroll() const;
     // Track and thumb of the vertical scrollbar; false when every row fits.
     bool scrollbar(Rect& track, Rect& thumb) const;
@@ -380,6 +441,12 @@ private:
     ct::Vector<TreeNode*> extra_;
     bool multiSelect_ = false;
     bool selectionLost_ = false;
+    TreeNode* lead_ = nullptr; // the end of the rows taken with Shift that moves
+    String filter_;
+    int matches_ = 0;
+    bool renameEnabled_ = false;
+    TreeNode* renaming_ = nullptr;
+    RenameInput* renameInput_ = nullptr;
     TreeModel* model_ = nullptr;
     AbstractItemModel::Connections modelSlots_;
     void detachModel();
@@ -419,6 +486,7 @@ public:
     IG_WIDGET_CLASS(PropertyGrid, Widget);
 
     PropertyGrid();
+    ~PropertyGrid() override;
 
     /// @brief Add a section header.
     int addSection(const String& title);
@@ -459,7 +527,9 @@ public:
     void addRowAction(int row, IconId icon, const String& tooltip, ct::Function<void()> onClick);
     /// @brief Add a visual separator row.
     int addSeparator();
-    /// @brief Add a min/max range slider property.
+    /// @brief Add a min/max range slider property. On the selected row Left and Right move one end of it, by the row's
+    ///        setDragStep value or else 1/100 of the range (Shift: ten times more): the end last taken with the mouse,
+    ///        or the lower one; with Ctrl the other end. A press that changes it calls onChange and propertyChanged.
     int addRange(const String& name, float lo, float hi, float minVal, float maxVal,
             ct::Function<void(float, float)> onChange = nullptr, const String& desc = "");
 
@@ -521,9 +591,8 @@ public:
     Signal<int> resetRequested;
     /// @brief The icon before the title of a section.
     void setSectionIcon(int row, IconId icon, const Color& tint);
-    /// @brief Open or close a section; sectionToggled is only for the ones a person opens or closes.
+    /// @brief The same as setSectionExpanded.
     void setSectionOpen(int row, bool open);
-    Signal<int, bool> sectionToggled;
     /// @brief How much of the width the names have (0.4), and where they start (8 pixels).
     void setLabelRatio(float ratio)
     {
@@ -554,12 +623,45 @@ public:
     {
         return row >= 0 && row < (int) rows_.size() && rows_[row].marked;
     }
-    int rowCount() const
-    {
-        return (int) rows_.size();
-    }
     /// @brief The row under a window-space y; -1 outside the rows.
     int rowAt(float y) const;
+
+    /// @brief Take every row out, to fill the grid again. It may be called from the callback of a row or from propertyChanged:
+    ///        the gesture that ran it ends there. The filter and the options stay.
+    void clearRows();
+    int rowCount() const
+    {
+        return static_cast<int>(rows_.size());
+    }
+    /// @brief The row selected with a click or the arrows; -1 when none is.
+    int selectedRow() const
+    {
+        return selectedRow_;
+    }
+    /// @brief Show only the rows whose name contains this (the case of ASCII letters does not count), with their section shown
+    ///        open; a section whose name does shows all of its rows. Empty: every row, the sections as they were.
+    void setFilter(const String& text);
+    const String& filter() const
+    {
+        return filter_;
+    }
+    /// @brief Open or close a section, without the signal.
+    void setSectionExpanded(int row, bool expanded);
+    bool sectionExpanded(int row) const;
+    /// @brief Emitted when the user opens or closes a section: its row, the new state.
+    Signal<int, bool> sectionToggled;
+    /// @brief Open the section of the row and scroll until it is in sight; false when the filter hides it.
+    bool revealRow(int row);
+    /// @brief Draw a button on the marked rows (setRowMarked) that asks for the default value back (off by default). The
+    ///        application sets the value and takes the mark off in resetRequested.
+    void setResetButtons(bool on);
+    bool resetButtons() const
+    {
+        return resetButtons_;
+    }
+    /// @brief Window-space rectangle of the reset button of a row; false when it has none in sight.
+    bool resetRect(int row, Rect& out) const;
+
     /// @brief Window-space rectangle of a row; false when it is hidden (a collapsed section) or scrolled out of the grid.
     bool rowRect(int row, Rect& out) const;
     /// @brief Like rowRect, cut to the part of the grid that shows rows.
@@ -574,6 +676,7 @@ public:
     void onMousePress(MouseEvent& e) override;
     void onMouseRelease(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
+    void onMouseLeave() override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
@@ -702,16 +805,40 @@ public:
     /// @brief Set the description panel height.
     void setDescHeight(float h)
     {
+        if (descHeight_ == h) return;
         descHeight_ = h;
         markDirty();
+        invalidateLayout();
     }
 
 private:
+    friend class PropPopup_;
+    // Whether a handler took the grid out of the tree or its rows out of the grid: what was going on for a row stops there.
+    static bool left(const PropertyGrid* grid, uint32_t seen, uint32_t generation);
+    void toggleSection(int row);
+    void clampScroll();
+    void scrollToRow(int row);
+    bool hasReset(int row) const;
+
+    String filter_;
+    bool resetButtons_ = false;
+    int hoveredReset_ = -1;
+    Widget* popup_ = nullptr;      // the popup of a row; it tells when it goes
+    uint32_t generation_ = 0;      // counts clearRows()
+    ct::Vector<ct::Vector<PropRow>> retired_; // rows taken out, kept until the next paint: the callback of one may be running
+
     void spinStep(int row, int dir);
+    void nudgeRange(int row, int dir, bool coarse, bool other);
+    int rangeHandle_ = 0; // the end of the selected range row the keys move: 0 lower, 1 upper
     void startEdit(int row);
+    void activateRow(int idx);
+    void editNextComponent(int dir);
+    Rect popupRect(int row, float width, float height);
+    void openCombo(int row);
+    void openColor(int row);
+    bool spinFromKeys_ = false; // the number being typed was opened by Enter on the grid
     void commitEdit();
     void cancelEdit();
-    void toggleSection(int row);
     void paintNumber(PaintContext& ctx, const Rect& box, const PropVec& data, int component, float textY);
     void paintRow(PaintContext& ctx, const Rect& abs, int idx, float y);
     void paintDescPanel(PaintContext& ctx, const Rect& abs);
@@ -901,8 +1028,10 @@ public:
     /// @brief Let the picker edit the alpha too (off by default).
     void setShowAlpha(bool show)
     {
+        if (showAlpha_ == show) return;
         showAlpha_ = show;
         markDirty();
+        invalidateLayout();
     }
     bool showAlpha() const
     {

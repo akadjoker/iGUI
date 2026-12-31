@@ -43,6 +43,13 @@ public:
             float dpiScale) override;
     bool render(const DrawData& data) override;
     void setPointerCursor(PointerCursor cursor) override;
+    unsigned capabilities() const override
+    {
+        return BackendFlags::PointerCursors | BackendFlags::Clipboard |
+               BackendFlags::TextureUpdates;
+    }
+    bool syncTexture(DynamicTexture& image) override;
+    void releaseTexture(DynamicTexture& image) override;
     String clipboardText() override;
     bool setClipboardText(StringView text) override;
 
@@ -50,13 +57,18 @@ private:
     SDL_Renderer* renderer_;
     FontAtlas fontAtlas_;
     SDL_Texture* fontTexture_;
-    SDL_Cursor* cursors_[3] = {};
+    // The name the font texture had when the frame being drawn was built.
+    TextureId replacedFont_;
+    SDL_Cursor* cursors_[7] = {};
+    bool cursorHidden_ = false;
     ct::Vector<SDL_Vertex> vertices_;
     ct::Vector<int> indices_;
     ct::Vector<uint8_t> fontPixels_;
 
     bool setClip(const Rect& clip);
     bool ensureFontTexture();
+    // Sends the rows in fontPixels_, to a new texture when the update is of all the image.
+    bool sendPixels(SDL_Texture*& texture, const TextureUpdate& part);
     bool renderGeometry(const DrawData& data, const GeometryCommand& command);
     bool renderText(const DrawData& data, const TextCommand& command);
 };

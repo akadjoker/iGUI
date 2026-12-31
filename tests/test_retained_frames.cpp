@@ -11,6 +11,7 @@
 #include "Round9Window.hpp"
 
 #include <igui/widgets/Animation.hpp>
+#include <igui/widgets/DialogWidgets.hpp>
 
 using namespace rh;
 
@@ -217,6 +218,120 @@ void testTimeKeepsTime()
     }
 }
 
+// ── toasts ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+void clearToasts(Harness& h)
+{
+    for (int i = 0; i < 2000 && Toast::hasActive(); ++i) pass(h, true);
+}
+
+void testToasts()
+{
+    printf("-- a toast paints only while it fades\n");
+    char what[120];
+    {
+        Settled s;
+        Toast::show("x", Toast::Type::Info, 5.0f);
+        const int in = passes(s.h, 60); // the first second
+        snprintf(what, sizeof what, "the fade in is painted, and little else (%d of 60)", in);
+        check(in >= 14 && in <= 18, what);
+        const uint64_t shown = gLastSum;
+        const int still = passes(s.h, 180); // seconds 1 to 4
+        snprintf(what, sizeof what, "nothing is painted while it stands still (%d of 180)", still);
+        check(still == 0, what);
+        check(Toast::hasActive(), "... and it is there");
+        const int ms = s.h.app.nextFrameInMs();
+        snprintf(what, sizeof what, "the loop may sleep until the fade out (%d ms)", ms);
+        check(ms > 550 && ms <= 680, what);
+        // a frame painted for another reason shows it as it was
+        s.h.app.requestFrame();
+        check(passes(s.h, 10) == 1 && gLastSum == shown, "a frame asked by something else paints it unchanged, once");
+        const int out = passes(s.h, 80);
+        snprintf(what, sizeof what, "the fade out is painted (%d)", out);
+        check(out >= 20 && out <= 24, what);
+        check(!Toast::hasActive(), "it went");
+        check(gLastSum != shown && passes(s.h, 60) == 0 && s.h.app.nextFrameInMs() == -1, "... from the picture too, and nothing waits");
+    }
+    // asleep all the way to the fade out: the time slept counts
+    {
+        Settled s;
+        Toast::show("x", Toast::Type::Info, 5.0f);
+        passes(s.h, 30);
+        const int ms = s.h.app.nextFrameInMs();
+        s.h.io().idleSeconds = static_cast<float>(ms) / 1000.0f;
+        check(pass(s.h, true), "the frame it was asleep for is painted");
+        const int out = passes(s.h, 60);
+        snprintf(what, sizeof what, "the fade out follows at once (%d)", out);
+        check(out >= 19 && out <= 24 && !Toast::hasActive(), what);
+    }
+    // the second comes while the first stands still, after a long sleep
+    {
+        Settled s;
+        Toast::show("first", Toast::Type::Info, 5.0f);
+        passes(s.h, 60);
+        s.h.io().idleSeconds = 2.0f;
+        passes(s.h, 1);
+        Toast::show("second", Toast::Type::Error, 5.0f);
+        const int in = passes(s.h, 60);
+        snprintf(what, sizeof what, "a second toast fades in from its start (%d)", in);
+        check(in >= 14 && in <= 18, what);
+        check(passes(s.h, 20) == 0, "... then both stand still");
+        clearToasts(s.h);
+        check(!Toast::hasActive() && passes(s.h, 30) == 0, "both go, and nothing is painted after");
+    }
+    // toasts are shared by the windows: what one took away is not left in the picture of the other
+    {
+        Settled s;
+        Toast::show("x", Toast::Type::Info, 1.0f);
+        passes(s.h, 30);
+        Toast::tick(10.0f); // (another window's frame)
+        check(!Toast::hasActive() && s.h.app.needsFrame(), "a toast removed by another window needs a frame here");
+        check(passes(s.h, 10) == 1, "... one");
+    }
+}
+
+// ── several windows, one clock ──────────────────────────────────────────────────────────────────────────────────────
+
+void testClockOfTwoWindows()
+{
+    printf("-- two windows share one clock\n");
+    Settled s;
+    WidgetApp::Surface other;
+    const auto swapped = [&]
+    {
+        s.h.app.swapSurface(other);
+        pass(s.h, false);
+        s.h.app.swapSurface(other);
+    };
+    pass(s.h, false);
+    swapped();
+    float value = 0.0f;
+    Animator::animate(0.0f, 1.0f, 4.0f, EaseType::Linear, [&value](float v) { value = v; });
+    const double from = s.h.app.clockSeconds();
+    for (int i = 0; i < 60; ++i)
+    {
+        pass(s.h, false);
+        swapped();
+    }
+    char what[120];
+    const double seconds = s.h.app.clockSeconds() - from;
+    snprintf(what, sizeof what, "60 frames of both are a second (%.3f)", seconds);
+    check(seconds > 0.98 && seconds < 1.02, what);
+    snprintf(what, sizeof what, "... for an animation too (%.3f of 4 seconds)", static_cast<double>(value));
+    check(value > 0.24f && value < 0.26f, what);
+    // one of them closed: the clock goes on with the other, and takes back a window that was away
+    for (int i = 0; i < 60; ++i) pass(s.h, false);
+    const double alone = s.h.app.clockSeconds() - from;
+    check(alone > 1.98 && alone < 2.02, "it goes on with one of them");
+    swapped();
+    check(s.h.app.clockSeconds() - from - alone < 0.001, "a window that was away does not add its frame");
+    for (int i = 0; i < 60; ++i) swapped();
+    const double back = s.h.app.clockSeconds() - from;
+    snprintf(what, sizeof what, "... and carries the clock alone after (%.3f)", back);
+    check(back > 2.97 && back < 3.02, what);
+    for (int i = 0; i < 400 && Animator::instance().count() > 0; ++i) pass(s.h, false);
+}
+
 // ── skipping leaves no stale picture ────────────────────────────────────────────────────────────────────────────────
 
 // A script of changes, each followed by a few passes; the picture after each step (the last frame that was painted).
@@ -266,6 +381,8 @@ int main()
     testNothingChanged();
     testEachChangePaintsOnce();
     testTimeKeepsTime();
+    testToasts();
+    testClockOfTwoWindows();
     testNoStalePicture();
     Theme::instance() = Theme::dark();
     shutdown();

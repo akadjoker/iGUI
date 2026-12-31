@@ -34,6 +34,8 @@ struct Theme
     float menuItemPadX;
     float menuMinWidth;
     float menuShadowSize;
+    // Where the text of a selectable of ig::Context sits: 0 left, 0.5 centre, 1 right.
+    float selectableTextAlign;
 
     Color windowBackground;
     Color panelColor;
@@ -124,6 +126,15 @@ struct Theme
     Color lineNumberActive;
     Color currentLineHighlight;
     Color scrollbarThumb;
+    // Immediate mode. Alpha 0 keeps the usual colour: each area's own track, the plain thumb.
+    Color scrollbarTrack = Color(0, 0, 0, 0);
+    Color scrollbarThumbHovered = Color(0, 0, 0, 0);
+    Color scrollbarThumbActive = Color(0, 0, 0, 0);
+    float scrollbarRounding = 0.0f;
+    // Inset of the thumb inside its track.
+    float scrollbarPadding = 0.0f;
+    // Text of textLink() and its underline.
+    Color linkColor = Color(100, 170, 255, 255);
     Color carouselArrowBg;
     Color carouselArrowFg;
     Color carouselDotActive;
@@ -170,6 +181,7 @@ struct Theme
               menuItemPadX(16.0f),
               menuMinWidth(160.0f),
               menuShadowSize(4.0f),
+              selectableTextAlign(0.0f),
               windowBackground(40, 40, 45, 255),
               panelColor(45, 45, 48, 255),
               borderColor(70, 70, 70, 255),
@@ -323,6 +335,7 @@ inline Theme makeTheme(ThemePreset preset)
         theme.tooltipBg = Color(40, 44, 52, 255);
         theme.tooltipText = Color(245, 246, 248, 255);
         theme.scrollbarThumb = Color(116, 126, 142, 145);
+        theme.linkColor = Color(20, 90, 190, 255);
         // Complete the light palette for modal widgets as well as the main UI.
         theme.dialogBg = theme.panelColor;
         theme.dialogBorder = theme.borderColor;

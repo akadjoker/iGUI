@@ -31,6 +31,13 @@ public:
             const unsigned char* alpha) = 0;
     virtual bool updateTextureA8(ig::retained::TextureHandle texture, const unsigned char* alpha,
             int width, int height) = 0;
+    // Optional: only a rectangle of it, alpha its first byte and stride the bytes from a row to
+    // the next. False sends the whole page instead.
+    virtual bool updateTextureA8Region(ig::retained::TextureHandle, const unsigned char* /*alpha*/,
+            int /*x*/, int /*y*/, int /*width*/, int /*height*/, int /*stride*/)
+    {
+        return false;
+    }
     virtual void destroyTexture(ig::retained::TextureHandle texture) = 0;
 
     // Clears the window to background (0xAARRGGBB) and draws every pass, into a framebuffer of

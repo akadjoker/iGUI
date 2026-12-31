@@ -110,6 +110,37 @@ void testPython()
     (void)parentOf;
 }
 
+void testPythonValues()
+{
+    const char* source =
+        "speed: float = 2.0\n"
+        "names = [\n"
+        "    one,\n"
+        "]\n"
+        "speed = 3\n"
+        "class Player:\n"
+        "    lives = 3\n"
+        "    name: str\n"
+        "    def hit(self):\n"
+        "        left = self.lives == 1\n"
+        "        self.lives = 2\n"
+        "        self.friends: list[Player] = []\n"
+        "        if self.other: pass\n"
+        "if speed == 3:\n"
+        "    inside = 1\n"
+        "else:\n"
+        "    pass\n";
+    const ct::Vector<Symbol> symbols = ig::syntax::scanSymbols(ig::String(source), SymbolSyntax::Indent);
+    const Symbol* player = find(symbols, "Player", SymbolKind::Class);
+    const Symbol* lives = find(symbols, "lives", SymbolKind::Variable);
+    const Symbol* name = find(symbols, "name", SymbolKind::Variable);
+    const Symbol* speed = find(symbols, "speed", SymbolKind::Variable);
+    check(speed && speed->parent == -1 && speed->line == 0 && has(symbols, "names"), "python: what the file gives a value, where it is first");
+    check(lives && lives->parent == indexOf(symbols, player) && lives->line == 6 && name && name->parent == lives->parent, "python: the fields of a class body");
+    check(has(symbols, "friends") && !has(symbols, "other"), "python: a field with its type");
+    check(symbols.size() == 7 && !has(symbols, "left") && !has(symbols, "else") && !has(symbols, "inside"), "python: once each, and no locals");
+}
+
 void testCpp()
 {
     const char* source =
@@ -380,11 +411,258 @@ void testHighlightersPickTheScan()
     check(ig::syntax::scanSymbols(ig::String("def x():\n    pass\n"), SymbolSyntax::None).empty(), "no scan: no symbols");
 }
 
+// ---- SymbolIndex: after any edit, what a scan of the whole text gives ----
+
+unsigned gSeed = 1;
+int roll(int n)
+{
+    gSeed = gSeed * 1664525u + 1013904223u;
+    return static_cast<int>((gSeed >> 8) % static_cast<unsigned>(n));
+}
+
+const char* const kBraceLines[] = { "namespace app", "{", "}", "class Foo", "class Bar : Foo {", "    void run(int a, int b)", "    {", "    }", "    int count = 0;",
+    "    int count() const { return 1; }", "enum Kind { One, Two,", "Three", "}", "struct P { int x; int y; };", "/* a comment", "*/", "// class No {", "#define X \\",
+    "    if (a > 0) {", "    } else {", "    call(a, \"}\");", "    var s = \"{\";", "", "", "using System;", "import java.util.List;", "package a.b;", "public record R(int A);",
+    "    public string Name { get; set; }", "    public int Twice => 2 * x;", "foo.bar = function (a) {", "const f = (a) => {", "};", ")", "(", ";", "`", "    @Override", "namespace A.B;",
+    "    x = new[] { 1, 2 };", "void f(int a,", "       int b);", "    [Flag]", "  ,", "\"\"\"" };
+const char* const kIndentLines[] = { "class Foo:", "class Bar(Foo):", "    def run(self, a):", "    def stop(self):", "        self.speed = 1", "        self.count = 2", "        self.speed += 1",
+    "def main():", "    x = 1", "LIMIT = 3", "LIMIT = 4", "    size: int = 2", "import os, sys", "from a.b import c", "# a comment", "", "\"\"\"", "    '''", "        def inner():", "            pass",
+    "        class Deep:", "if x:", "    else:", "async def go():" };
+const char* const kLuaLines[] = { "function a.b:c(x)", "local function f()", "x = function(a)", "end", "if a then", "for i = 1, 2 do", "while true do", "repeat", "until x", "--[[", "]]", "-- function no()",
+    "  return 1", "", "local t = { f = function() end }", "[[" };
+const char* const kBlitzLines[] = { "Function Run(a, b$)", "End Function", "Type Ship", "Field x#, y#", "End Type", "Global a, b$ = \"x,y\"", "Const N = 3", ".again", "; Function No()", "", "EndFunction", "  Print a" };
+
+bool sameSymbols(const ct::Vector<Symbol>& a, const ct::Vector<Symbol>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t k = 0; k < a.size(); ++k)
+        if (a[k].kind != b[k].kind || !(a[k].name == b[k].name) || a[k].line != b[k].line || a[k].endLine != b[k].endLine || a[k].indent != b[k].indent ||
+                a[k].parent != b[k].parent || !(a[k].signature == b[k].signature))
+            return false;
+    return true;
+}
+
+void testIndex(SymbolSyntax syntax, const char* const* pool, int poolSize, const char* name)
+{
+    int wrong = 0;
+    long read = 0, whole = 0;
+    for (int run = 0; run < 24 && !wrong; ++run)
+    {
+        gSeed = static_cast<unsigned>(run + 1) * 7919u;
+        ct::Vector<ig::String> lines;
+        const int size = run % 3 == 0 ? roll(40) : 600 + roll(900);
+        for (int k = 0; k < size; ++k) lines.push_back(pool[roll(poolSize)]);
+        ig::syntax::SymbolIndex index;
+        index.update(lines, syntax);
+        for (int edit = 0; edit < 60 && !wrong; ++edit)
+        {
+            // Several changes at once now and then, as a replace of everything makes.
+            for (int part = roll(6) == 0 ? 3 : 1; part > 0; --part)
+            {
+                const int count = static_cast<int>(lines.size());
+                const int at = roll(count + 1);
+                const int removed = roll(3) == 0 ? 0 : (roll(12) == 0 ? roll(count - at + 1) : (at < count ? 1 : 0));
+                const int inserted = roll(4) == 0 ? roll(12) == 0 ? roll(300) : roll(4) : removed == 1 ? 1 : 0;
+                lines.erase(lines.begin() + at, lines.begin() + at + removed);
+                for (int k = 0; k < inserted; ++k) lines.insert(lines.begin() + at + k, ig::String(pool[roll(poolSize)]));
+                index.linesChanged(at, removed, inserted);
+            }
+            if (!sameSymbols(index.update(lines, syntax), ig::syntax::scanSymbols(lines, syntax))) ++wrong;
+            read += index.linesRead();
+            whole += static_cast<long>(lines.size());
+        }
+    }
+    printf("  %s: %ld of %ld lines read\n", name, read, whole);
+    check(wrong == 0, name);
+}
+
+void testIndexFollowsEdits()
+{
+#define POOL(a) a, static_cast<int>(sizeof(a) / sizeof(a[0]))
+    testIndex(SymbolSyntax::Braces, POOL(kBraceLines), "the index follows edits: braces");
+    testIndex(SymbolSyntax::CSharp, POOL(kBraceLines), "the index follows edits: C#");
+    testIndex(SymbolSyntax::Java, POOL(kBraceLines), "the index follows edits: Java");
+    testIndex(SymbolSyntax::Indent, POOL(kIndentLines), "the index follows edits: indentation");
+    testIndex(SymbolSyntax::Lua, POOL(kLuaLines), "the index follows edits: Lua");
+    testIndex(SymbolSyntax::Blitz, POOL(kBlitzLines), "the index follows edits: Blitz");
+#undef POOL
+}
+
+const char* const pieces[] = { "a=b*7;", "function f(a,b){return a+b}", "class C{m(){return 1}n(x){}}", "var g=(a)=>{h(a)};", "if(x){y()}", "{", "}", "}",
+    "(", ")", "/*", "*/", "/* c */", "`", "`t`", "\"s\"", "\"", "'", "\\", "#", " ", "  ", "namespace N{", "struct S;", "void go(int a);", "int v=0;", "=", "::", "~", "x",
+    "enum class E{A,B};", "foo.bar=function(){};", ",", ":", "\xC3\xA7", "void k(", "0x1f" };
+
+const char* const managedPieces[] = { "a=b*7;", "class C{int P{get;set;} void M(int a){var x=a<b;}}", "enum E{A,B}", "void F(List<int> a,string s=\"x\"){return;}", "if(x){y();}",
+    "{", "}", "}", "(", ")", "/*", "*/", "/* c */", "\"\"\"", "\"s\"", "\"", "'", "\\", "#", " ", "  ", "namespace N{", "record R(int A);", "int P=>1;", "=", "<", ">", "@", "$\"a{b}c\"",
+    "$\"", "@\"", "[Attr]", "[", "]", ",", ":", "from x in y select x;", "interface I{void Go();}", "\xC3\xA7", "set", "value", "=>", "import a.b;", "using A;", "@Override ", "->",
+    "                    " };
+const char* const luaPieces[] = { "a=b*7 ", "function f(a,b) return a+b end ", "local g=function(x) h(x) end ", "if x then y() end ", "t={a=1,b=2} ", "function a.b:c() end ", "end ", "function ",
+    "(", ")", "--[[", "]]", "[[", "--", "\"s\"", "\"", "'", "\\", "for i=1,2 do ", "while x do ", "repeat ", "until x ", "=", ".", ":", " ", "x", "local ", "f", "                    ", "do ", "-", "[" };
+const char* const pythonPieces[] = { "a = b * 7, ", "f(a, b) ", "[1, 2, 3], ", "'s' ", "self.x = 1 ", "\"\"\"", "'''", "\"", "'", "#", "@", "(", ")", "\\", " ", "def f(a): ", "class C: ", ":", "=",
+    "import a ", "x", "1e5 ", ".", "                    ", "self.y=2 " };
+const char* const blitzPieces[] = { "a = b * 7 ", "f(a, b) ", "Local x% = 1 ", "Function f(a) ", "\"s\" ", "\"", ";", "'", "rem", "Rem ", "1", "$FF ", "%101 ", "$", "%", "#", "(", ")", " ", "x", ".", "=",
+    "                    " };
+
+struct Pool
+{
+    const char* const* text;
+    int count;
+    int tame; // the first ones leave the scanner as they found it
+};
+#define POOL(a, tame) { a, static_cast<int>(sizeof(a) / sizeof(a[0])), tame }
+const Pool kBrace = POOL(pieces, 5), kManaged = POOL(managedPieces, 5), kLua = POOL(luaPieces, 6), kPython = POOL(pythonPieces, 5), kBlitz = POOL(blitzPieces, 4);
+#undef POOL
+
+// An edit somewhere in a line, near the last one most times.
+ig::String edited(const ig::String& line, const Pool& pool, size_t& place, int most)
+{
+    if (roll(4) == 0) place = static_cast<size_t>(roll(static_cast<int>(line.size()) + 1));
+    if (place > line.size()) place = line.size();
+    ig::String next = line.substr(0, place);
+    size_t rest = place;
+    if (roll(3) == 0) rest += static_cast<size_t>(roll(roll(20) == 0 ? most : 12));
+    else next += pool.text[roll(pool.count)];
+    const size_t typed = next.size();
+    if (rest < line.size()) next += line.substr(rest);
+    place = typed;
+    return next;
+}
+
+// Minified code: edits inside one very long line, between lines that open and close blocks around it.
+void testIndexInLongLine(SymbolSyntax syntax, const Pool& pool, const char* name)
+{
+    int wrong = 0;
+    for (int run = 0; run < 24 && !wrong; ++run)
+    {
+        gSeed = static_cast<unsigned>(run + 1) * 104729u;
+        ct::Vector<ig::String> lines;
+        const bool lua = syntax == SymbolSyntax::Lua;
+        if (run % 2) lines.push_back(lua ? "function outer()" : "namespace App {");
+        if (run % 4 == 3) lines.push_back(lua ? "local x =" : "class Outer {");
+        const int at = static_cast<int>(lines.size());
+        ig::String text;
+        if (run % 5 == 0) text = ig::String(5000, ' ');
+        while (text.size() < static_cast<size_t>(9000 + 700 * run)) text += pool.text[roll(run % 3 == 0 ? pool.count : pool.tame)];
+        lines.push_back(text);
+        lines.push_back(lua ? "end" : "}");
+        lines.push_back(lua ? "function after() end" : "void after() { }");
+        lines.push_back(lua ? "end" : "}");
+        ig::syntax::SymbolIndex index;
+        index.update(lines, syntax);
+        size_t place = 0;
+        for (int edit = 0; edit < 80 && !wrong; ++edit)
+        {
+            lines[static_cast<size_t>(at)] = edited(lines[static_cast<size_t>(at)], pool, place, 9000);
+            index.linesChanged(at, 1, 1);
+            if (!sameSymbols(index.update(lines, syntax), ig::syntax::scanSymbols(lines, syntax))) ++wrong;
+        }
+    }
+    check(wrong == 0, name);
+}
+
+// The colours of a line after an edit in it are those of the line read whole, and so is what it folds.
+void testColoursFollowEdits(ig::syntax::SyntaxHighlighter* h, const Pool& pool, const char* opener, const char* name)
+{
+    using Highlighter = ig::syntax::SyntaxHighlighter;
+    int wrong = 0, followed = 0, edits = 0;
+    for (int run = 0; run < 36; ++run)
+    {
+        gSeed = static_cast<unsigned>(run + 1) * 15485863u;
+        ig::String line;
+        const size_t size = static_cast<size_t>(200 + 170 * run);
+        while (line.size() < size) line += pool.text[roll(run % 3 == 0 ? pool.count : pool.tame)];
+        const int above = run % 7 == 6 ? h->highlightLine(0, opener, 0).state : 0; // (a comment that goes on from the line above)
+        Highlighter::HighlightResult now = h->highlightLine(0, line, above);
+        Highlighter::LineMarks marks;
+        size_t place = 0;
+        for (int edit = 0; edit < 60; ++edit, ++edits)
+        {
+            const ig::String next = edited(line, pool, place, 900);
+            const Highlighter::HighlightResult whole = h->highlightLine(0, next, above);
+            if (h->highlightEdited(line, next, above, now.spans, now.state, marks))
+            {
+                ++followed;
+                bool same = now.state == whole.state && now.spans.size() == whole.spans.size();
+                for (size_t k = 0; same && k < whole.spans.size(); ++k)
+                    same = now.spans[k].startCol == whole.spans[k].startCol && now.spans[k].endCol == whole.spans[k].endCol && now.spans[k].type == whole.spans[k].type;
+                same = same && (!marks.folds || marks.braces == h->foldDelta(0, next));
+                if (!same) ++wrong;
+            }
+            else
+                marks.clear();
+            now = whole;
+            line = next;
+        }
+    }
+    check(wrong == 0, name);
+    check(followed > edits / 3, "most edits are followed");
+    delete h;
+}
+
+void testLongLines()
+{
+    testIndexInLongLine(SymbolSyntax::Braces, kBrace, "symbols in a very long line: braces");
+    testIndexInLongLine(SymbolSyntax::CSharp, kManaged, "symbols in a very long line: C#");
+    testIndexInLongLine(SymbolSyntax::Java, kManaged, "symbols in a very long line: Java");
+    testIndexInLongLine(SymbolSyntax::Lua, kLua, "symbols in a very long line: Lua");
+    using ig::syntax::makeHighlighterForFile;
+    testColoursFollowEdits(makeHighlighterForFile("a.cpp"), kBrace, "/*", "colours after an edit: C++");
+    testColoursFollowEdits(makeHighlighterForFile("a.js"), kBrace, "/*", "colours after an edit: JavaScript");
+    testColoursFollowEdits(makeHighlighterForFile("a.frag"), kBrace, "/*", "colours after an edit: GLSL");
+    testColoursFollowEdits(makeHighlighterForFile("a.cs"), kManaged, "/*", "colours after an edit: C#");
+    testColoursFollowEdits(makeHighlighterForFile("a.java"), kManaged, "/*", "colours after an edit: Java");
+    testColoursFollowEdits(makeHighlighterForFile("a.lua"), kLua, "--[[", "colours after an edit: Lua");
+    testColoursFollowEdits(makeHighlighterForFile("a.py"), kPython, "\"\"\"", "colours after an edit: Python");
+    testColoursFollowEdits(makeHighlighterForFile("a.bb"), kBlitz, "", "colours after an edit: Blitz");
+    ig::syntax::SyntaxLanguage own;
+    own.name = "Own";
+    own.rawQuote = '`';
+    own.verbatimPrefix = "@\"";
+    own.keywords.push_back("return");
+    testColoursFollowEdits(new ig::syntax::DefinedHighlighter(own), kManaged, "/*", "colours after an edit: a declared language");
+}
+
+// A letter typed in a long file reads what is near it, not the file.
+void testIndexReadsLittle()
+{
+    ct::Vector<ig::String> lines;
+    lines.push_back("namespace App {");
+    for (int c = 0; c < 2000; ++c)
+    {
+        char text[64];
+        snprintf(text, sizeof text, "class C%d {", c);
+        lines.push_back(text);
+        lines.push_back("    int size;");
+        lines.push_back("    void Run(int a) {");
+        lines.push_back("        call(a);");
+        lines.push_back("    }");
+        lines.push_back("}");
+    }
+    lines.push_back("}");
+    for (SymbolSyntax syntax: { SymbolSyntax::Braces, SymbolSyntax::CSharp, SymbolSyntax::Java })
+    {
+        ig::syntax::SymbolIndex index;
+        index.update(lines, syntax);
+        check(index.linesRead() == static_cast<int>(lines.size()), "the first scan reads it all");
+        lines[4] = "        call(ab);";
+        index.linesChanged(4, 1, 1);
+        index.update(lines, syntax);
+        check(index.linesRead() <= 400, "a letter at the top reads a few lines");
+        lines[6001] = "class Renamed {";
+        index.linesChanged(6001, 1, 1);
+        check(sameSymbols(index.update(lines, syntax), ig::syntax::scanSymbols(lines, syntax)), "and the symbols are right");
+        check(index.linesRead() <= 400, "a name in the middle too");
+        index.update(lines, syntax);
+        check(index.linesRead() == 0, "nothing changed, nothing read");
+    }
+}
+
 } // namespace
 
 int main()
 {
     testPython();
+    testPythonValues();
     testCpp();
     testJava(SymbolSyntax::Braces);
     testJava(SymbolSyntax::Java);
@@ -393,6 +671,9 @@ int main()
     testLua();
     testBlitz();
     testHighlightersPickTheScan();
+    testIndexFollowsEdits();
+    testLongLines();
+    testIndexReadsLittle();
     if (gFailures)
         printf("%d failure(s)\n", gFailures);
     else

@@ -77,6 +77,7 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
             return true;
         }
         case SDL_KEYDOWN:
+        case SDL_KEYUP:
         {
             KeyCode key = KeyCode::None;
             switch (nativeEvent.key.keysym.sym)
@@ -166,12 +167,156 @@ bool translateEvent(const SDL_Event& nativeEvent, Event& event, float dpiScale)
                 case SDLK_z:
                     key = KeyCode::Z;
                     break;
+                case SDLK_b:
+                    key = KeyCode::B;
+                    break;
+                case SDLK_e:
+                    key = KeyCode::E;
+                    break;
+                case SDLK_g:
+                    key = KeyCode::G;
+                    break;
+                case SDLK_i:
+                    key = KeyCode::I;
+                    break;
+                case SDLK_j:
+                    key = KeyCode::J;
+                    break;
+                case SDLK_k:
+                    key = KeyCode::K;
+                    break;
+                case SDLK_l:
+                    key = KeyCode::L;
+                    break;
+                case SDLK_m:
+                    key = KeyCode::M;
+                    break;
+                case SDLK_p:
+                    key = KeyCode::P;
+                    break;
+                case SDLK_q:
+                    key = KeyCode::Q;
+                    break;
+                case SDLK_r:
+                    key = KeyCode::R;
+                    break;
+                case SDLK_t:
+                    key = KeyCode::T;
+                    break;
+                case SDLK_u:
+                    key = KeyCode::U;
+                    break;
+                case SDLK_w:
+                    key = KeyCode::W;
+                    break;
+                case SDLK_0:
+                    key = KeyCode::Digit0;
+                    break;
+                case SDLK_1:
+                    key = KeyCode::Digit1;
+                    break;
+                case SDLK_2:
+                    key = KeyCode::Digit2;
+                    break;
+                case SDLK_3:
+                    key = KeyCode::Digit3;
+                    break;
+                case SDLK_4:
+                    key = KeyCode::Digit4;
+                    break;
+                case SDLK_5:
+                    key = KeyCode::Digit5;
+                    break;
+                case SDLK_6:
+                    key = KeyCode::Digit6;
+                    break;
+                case SDLK_7:
+                    key = KeyCode::Digit7;
+                    break;
+                case SDLK_8:
+                    key = KeyCode::Digit8;
+                    break;
+                case SDLK_9:
+                    key = KeyCode::Digit9;
+                    break;
+                case SDLK_F1:
+                    key = KeyCode::F1;
+                    break;
+                case SDLK_F2:
+                    key = KeyCode::F2;
+                    break;
+                case SDLK_F3:
+                    key = KeyCode::F3;
+                    break;
+                case SDLK_F6:
+                    key = KeyCode::F6;
+                    break;
+                case SDLK_F7:
+                    key = KeyCode::F7;
+                    break;
+                case SDLK_F8:
+                    key = KeyCode::F8;
+                    break;
+                case SDLK_F9:
+                    key = KeyCode::F9;
+                    break;
+                case SDLK_F10:
+                    key = KeyCode::F10;
+                    break;
+                case SDLK_F11:
+                    key = KeyCode::F11;
+                    break;
+                case SDLK_F12:
+                    key = KeyCode::F12;
+                    break;
+                case SDLK_INSERT:
+                    key = KeyCode::Insert;
+                    break;
+                case SDLK_MINUS:
+                    key = KeyCode::Minus;
+                    break;
+                case SDLK_EQUALS:
+                    key = KeyCode::Equal;
+                    break;
+                case SDLK_COMMA:
+                    key = KeyCode::Comma;
+                    break;
+                case SDLK_PERIOD:
+                    key = KeyCode::Period;
+                    break;
+                case SDLK_SLASH:
+                    key = KeyCode::Slash;
+                    break;
+                case SDLK_BACKQUOTE:
+                    key = KeyCode::Grave;
+                    break;
+                case SDLK_LSHIFT:
+                case SDLK_RSHIFT:
+                    key = KeyCode::Shift;
+                    break;
+                case SDLK_LCTRL:
+                case SDLK_RCTRL:
+                    key = KeyCode::Control;
+                    break;
+                case SDLK_LALT:
+                case SDLK_RALT:
+                    key = KeyCode::Alt;
+                    break;
+                case SDLK_LGUI:
+                case SDLK_RGUI:
+                    key = KeyCode::Super;
+                    break;
                 default:
                     return false;
             }
             const SDL_Keymod modifiers = static_cast<SDL_Keymod>(nativeEvent.key.keysym.mod);
-            event = Event::keyDown(key, (modifiers & KMOD_CTRL) != 0,
-                    (modifiers & KMOD_SHIFT) != 0);
+            const bool control = (modifiers & KMOD_CTRL) != 0;
+            const bool shift = (modifiers & KMOD_SHIFT) != 0;
+            const bool alt = (modifiers & KMOD_ALT) != 0;
+            const bool super = (modifiers & KMOD_GUI) != 0;
+            event = nativeEvent.type == SDL_KEYUP
+                            ? Event::keyUp(key, control, shift, alt, super)
+                            : Event::keyDown(key, control, shift, alt, super);
             return true;
         }
         case SDL_TEXTINPUT:
@@ -298,34 +443,61 @@ bool Backend::setClipboardText(StringView text)
     return ::SDL_SetClipboardText(copy.c_str()) == 0;
 }
 
+bool Backend::sendPixels(SDL_Texture*& texture, const TextureUpdate& part)
+{
+    SDL_Texture* target = texture;
+    if (part.whole)
+    {
+        target = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                static_cast<int>(part.width), static_cast<int>(part.height));
+        if (!target) return false;
+    }
+    SDL_Rect area = { static_cast<int>(part.x), static_cast<int>(part.y),
+        static_cast<int>(part.width), static_cast<int>(part.height) };
+    bool sent = SDL_UpdateTexture(target, &area, fontPixels_.data(), area.w * 4) == 0;
+    if (part.whole)
+    {
+        sent = sent && SDL_SetTextureBlendMode(target, SDL_BLENDMODE_BLEND) == 0 &&
+               SDL_SetTextureScaleMode(target, SDL_ScaleModeLinear) == 0;
+        // The old one goes only when the new one is good.
+        SDL_Texture* gone = sent ? texture : target;
+        if (sent) texture = target;
+        if (gone) SDL_DestroyTexture(gone);
+    }
+    return sent;
+}
+
 bool Backend::ensureFontTexture()
 {
-    if (fontTexture_) return true;
+    if (fontTexture_ && fontAtlas_.pendingUpdate().empty()) return true;
     if (!renderer_ || !fontAtlas_.valid()) return false;
-    const Span<const uint8_t> alpha = fontAtlas_.pixels();
-    fontPixels_.resize(alpha.size() * 4u);
-    for (Span<const uint8_t>::size_type i = 0; i < alpha.size(); ++i)
-    {
-        const Span<const uint8_t>::size_type pixel = i * 4u;
-        fontPixels_[pixel + 0u] = 255u;
-        fontPixels_[pixel + 1u] = 255u;
-        fontPixels_[pixel + 2u] = 255u;
-        fontPixels_[pixel + 3u] = alpha[i];
-    }
-    fontTexture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
-            static_cast<int>(fontAtlas_.width()), static_cast<int>(fontAtlas_.height()));
-    if (!fontTexture_) return false;
-    if (SDL_UpdateTexture(fontTexture_, nullptr, fontPixels_.data(),
-                static_cast<int>(fontAtlas_.width() * 4u)) != 0 ||
-            SDL_SetTextureBlendMode(fontTexture_, SDL_BLENDMODE_BLEND) != 0 ||
-            SDL_SetTextureScaleMode(fontTexture_, SDL_ScaleModeLinear) != 0)
-    {
-        SDL_DestroyTexture(fontTexture_);
-        fontTexture_ = nullptr;
-        return false;
-    }
+    const TextureUpdate part = fontAtlas_.pixelsToSend(fontPixels_, !fontTexture_);
+    const TextureId old = fontAtlas_.texture();
+    if (!sendPixels(fontTexture_, part)) return false;
+    fontAtlas_.setUploaded();
     fontAtlas_.setTexture(textureId(fontTexture_));
+    // A larger texture is another one, and the frame was built with the name of the old.
+    if (part.whole) replacedFont_ = old;
     return true;
+}
+
+bool Backend::syncTexture(DynamicTexture& image)
+{
+    if (!renderer_ || image.width() == 0 || image.height() == 0) return false;
+    if (image.pendingUpdate().empty()) return true;
+    SDL_Texture* texture =
+            reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(image.texture().value));
+    if (!sendPixels(texture, image.pixelsToSend(fontPixels_, !texture))) return false;
+    image.setUploaded(textureId(texture));
+    return true;
+}
+
+void Backend::releaseTexture(DynamicTexture& image)
+{
+    if (image.texture().value != 0u)
+        SDL_DestroyTexture(
+                reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(image.texture().value)));
+    image.setUploaded(TextureId());
 }
 
 bool Backend::setClip(const Rect& clip)
@@ -359,8 +531,9 @@ bool Backend::renderGeometry(const DrawData& data, const GeometryCommand& comman
     }
 
     SDL_Texture* texture =
-            command.texture.value == 0u
-                    ? nullptr
+            command.texture.value == 0u ? nullptr
+            : command.texture.value == replacedFont_.value
+                    ? fontTexture_
                     : reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(command.texture.value));
     // Untextured geometry (including modal scrims) also needs alpha blending.
     if (!texture && SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND) != 0) return false;
@@ -397,6 +570,7 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
         }
         const FontGlyph* glyphInfo = fontAtlas_.glyph(command.font, codepoint);
         if (!glyphInfo) continue;
+        if (!ensureFontTexture()) return false; // it may have been baked just now
         if (glyphInfo->width != 0u && glyphInfo->height != 0u)
         {
             SDL_Rect source = { static_cast<int>(glyphInfo->x), static_cast<int>(glyphInfo->y),
@@ -409,8 +583,8 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
                 destination.x = std::floor(destination.x + 0.5f);
                 destination.y = std::floor(destination.y + 0.5f);
             }
-            destination.w = static_cast<float>(glyphInfo->width) * scale;
-            destination.h = static_cast<float>(glyphInfo->height) * scale;
+            destination.w = glyphInfo->boxWidth * scale;
+            destination.h = glyphInfo->boxHeight * scale;
             if (SDL_RenderCopyF(renderer_, fontTexture_, &source, &destination) != 0) return false;
         }
         penX += glyphInfo->advance * scale;
@@ -420,6 +594,18 @@ bool Backend::renderText(const DrawData& data, const TextCommand& command)
 
 void Backend::setPointerCursor(PointerCursor cursor)
 {
+    // Shown again only by who hid it: the application may have its own reasons.
+    if (cursor == PointerCursor::None)
+    {
+        if (SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE)
+        {
+            SDL_ShowCursor(SDL_DISABLE);
+            cursorHidden_ = true;
+        }
+        return;
+    }
+    if (cursorHidden_) SDL_ShowCursor(SDL_ENABLE);
+    cursorHidden_ = false;
     if (cursor == PointerCursor::Arrow)
     {
         SDL_SetCursor(SDL_GetDefaultCursor());
@@ -427,8 +613,9 @@ void Backend::setPointerCursor(PointerCursor cursor)
     }
     const int index = static_cast<int>(cursor) - 1;
     const SDL_SystemCursor shapes[] = {SDL_SYSTEM_CURSOR_HAND, SDL_SYSTEM_CURSOR_SIZEWE,
-        SDL_SYSTEM_CURSOR_SIZENS};
-    if (index < 0 || index >= 3) return;
+        SDL_SYSTEM_CURSOR_SIZENS, SDL_SYSTEM_CURSOR_IBEAM, SDL_SYSTEM_CURSOR_SIZEALL,
+        SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_NO};
+    if (index < 0 || index >= 7) return;
     if (!cursors_[index]) cursors_[index] = SDL_CreateSystemCursor(shapes[index]);
     if (cursors_[index]) SDL_SetCursor(cursors_[index]);
 }
@@ -436,6 +623,7 @@ void Backend::setPointerCursor(PointerCursor cursor)
 bool Backend::render(const DrawData& data)
 {
     if (!renderer_) return false;
+    if (fontTexture_ && !ensureFontTexture()) return false;
 
     // Convert the shared vertex buffer once. Geometry commands only select
     // their index ranges below; reconverting it per command is quadratic for
@@ -468,6 +656,7 @@ bool Backend::render(const DrawData& data)
         if (!rendered) return false;
     }
     SDL_RenderSetClipRect(renderer_, nullptr);
+    replacedFont_ = TextureId();
     return true;
 }
 

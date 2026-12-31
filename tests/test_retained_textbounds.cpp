@@ -911,6 +911,196 @@ void testNewGlyphsAreMeasuredAndDrawnAfterTheAtlasPixelsAreReleased()
 #endif
 }
 
+// In a bar with icons the wheel and a narrower panel leave whole icons only, and a tab that is not
+// drawn is not hit either.
+void testDockIconsAreNeverCut()
+{
+    printf("the icons of a dock bar that overflows are drawn whole or not at all\n");
+    const DockColors kept = Theme::instance().dock;
+    DockColors& colors = Theme::instance().dock;
+    const Color red(255, 0, 0, 255), green(0, 255, 0, 255);
+    colors.tabText = red;
+    colors.tabTextActive = green;
+    const auto name = [](int i) { return String("Long panel name ") + String::number(i); };
+    int cut = 0, hidden = 0, wrongHits = 0, shots = 0;
+    for (int current = 0; current < 5; current += 2)
+    {
+        Screen screen(kWindowW, 120.0f);
+        BoxLayout* row = screen.h.root()->createChild<BoxLayout>(LayoutDir::Horizontal);
+        row->setPadding(0.0f);
+        DockPanel* dock = row->createChild<DockPanel>();
+        for (int i = 0; i < 5; ++i)
+        {
+            dock->addPanel<Label>(name(i), "x");
+            dock->setPanelIcon(name(i), IconId::Gear);
+        }
+        dock->showPanel(name(current));
+        int whole = 0; // the pixels of one icon
+        for (int width = 360; width >= 130; width -= 7)
+        {
+            dock->setFixedSize(static_cast<float>(width), 110.0f);
+            screen.h.relayout();
+            screen.h.frames(2);
+            const Rect bar = dock->absoluteRect();
+            for (int wheel = 0; wheel < 5; ++wheel)
+            {
+                screen.h.moveTo(bar.x + 40.0f, bar.y + 60.0f);
+                const Shot s = screen.take(true);
+                ++shots;
+                bool active = false;
+                int run = 0, gap = 0, runStart = 0;
+                for (int x = 0; x < width; ++x)
+                {
+                    int reds = 0;
+                    for (int y = 0; y < 24; ++y)
+                    {
+                        const uint32_t p = s.px[static_cast<size_t>(static_cast<int>(bar.y) + y) * static_cast<size_t>(s.w) +
+                                                static_cast<size_t>(static_cast<int>(bar.x) + x)] & 0xffffffu;
+                        reds += p == 0xff0000u;
+                        active = active || p == 0x00ff00u;
+                    }
+                    if (reds > 0 && run == 0) runStart = x;
+                    run += reds;
+                    gap = reds > 0 ? 0 : gap + 1;
+                    if (run == 0 || (gap < 6 && x + 1 < width)) continue;
+                    if (whole == 0) whole = run;
+                    if (run != whole) ++cut;
+                    screen.h.moveTo(bar.x + static_cast<float>(runStart) + 6.0f, bar.y + 12.0f);
+                    if (dock->tooltip().empty()) ++wrongHits;
+                    run = 0;
+                }
+                if (wheel == 0 && !active) ++hidden;
+                // The rest of the bar, up to the button with the list, answers for nothing that is not drawn.
+                int answered = 0;
+                String last;
+                for (float x = 1.0f; x < static_cast<float>(width) - 22.0f; x += 3.0f)
+                {
+                    screen.h.moveTo(bar.x + x, bar.y + 12.0f);
+                    const String tip = dock->tooltip();
+                    // (the current tab is not red: it has a tooltip when its name is cut)
+                    if (!tip.empty() && tip != last && tip != name(current)) ++answered;
+                    last = tip;
+                }
+                int drawn = 0;
+                bool in = false;
+                int blank = 0;
+                for (int x = 0; x < width; ++x)
+                {
+                    bool any = false;
+                    for (int y = 0; y < 24 && !any; ++y)
+                        any = (s.px[static_cast<size_t>(static_cast<int>(bar.y) + y) * static_cast<size_t>(s.w) +
+                                     static_cast<size_t>(static_cast<int>(bar.x) + x)] & 0xffffffu) == 0xff0000u;
+                    blank = any ? 0 : blank + 1;
+                    if (any && !in) ++drawn;
+                    if (any) in = true;
+                    else if (blank >= 6)
+                        in = false;
+                }
+                if (answered != drawn) ++wrongHits;
+                screen.h.moveTo(bar.x + 40.0f, bar.y + 12.0f);
+                screen.h.wheel(wheel < 3 ? -1.0f : 1.0f);
+                screen.h.frames(1);
+            }
+            for (int back = 0; back < 6; ++back) screen.h.wheel(1.0f);
+            screen.h.frames(1);
+        }
+        check(whole > 0, "icons were drawn");
+    }
+    printf("  %d shots: %d cut, %d without the current tab, %d wrong hits\n", shots, cut, hidden, wrongHits);
+    check(cut == 0, "no icon is cut");
+    check(hidden == 0, "the current tab is in the bar at every width");
+    check(wrongHits == 0, "what is drawn is what the mouse finds");
+    Theme::instance().dock = kept;
+}
+
+// The current tab of a bar with less room than its name: the cross is whole, after the name, and closes it.
+void testDockCrossIsAlwaysInTheBar()
+{
+    printf("the close cross of the current tab is in the bar at every width\n");
+    const DockColors kept = Theme::instance().dock;
+    DockColors& colors = Theme::instance().dock;
+    colors.tabTextActive = Color(255, 0, 0, 255);
+    colors.closeIconActive = Color(0, 255, 0, 255);
+    const char* names[] = { "/imu", "/sensors/camera/front/image_raw", "/tf", "/diagnostics/aggregated" };
+    const int widths[] = { 24, 30, 40, 46, 60, 80, 120, 180, 240, 300, 420, 600 };
+    int missing = 0, outside = 0, under = 0, wrong = 0, tips = 0, nameless = 0;
+    for (int mode = 0; mode < 6; ++mode)
+        for (const int width: widths)
+        {
+            const bool icons = mode % 2 == 1;
+            const int count = mode < 2 ? 4 : 2;            // the long one alone in the last two
+            const String current = names[mode < 4 ? 1 : 0]; // and a short one among long ones
+            Screen screen(kWindowW, 120.0f);
+            BoxLayout* row = screen.h.root()->createChild<BoxLayout>(LayoutDir::Horizontal);
+            row->setPadding(0.0f);
+            DockPanel* dock = row->createChild<DockPanel>();
+            for (int i = 0; i < count; ++i)
+            {
+                if (mode == 2 || mode == 3)
+                    if (i == 0) continue;
+                dock->addPanel<Label>(names[i], "x");
+                if (icons) dock->setPanelIcon(names[i], IconId::Gear);
+            }
+            dock->showPanel(current);
+            dock->setFixedSize(static_cast<float>(width), 110.0f);
+            screen.h.relayout();
+            screen.h.frames(2);
+            const Rect bar = dock->absoluteRect();
+            screen.h.moveTo(bar.x + 5.0f, bar.y + 80.0f);
+            const Shot s = screen.take(true);
+            int left = width, right = -1, name = -1;
+            for (int x = 0; x < width; ++x)
+                for (int y = 4; y < 20; ++y)
+                {
+                    const uint32_t p = s.px[static_cast<size_t>(static_cast<int>(bar.y) + y) * static_cast<size_t>(s.w) +
+                                            static_cast<size_t>(static_cast<int>(bar.x) + x)];
+                    const int r = static_cast<int>((p >> 16) & 255u), g = static_cast<int>((p >> 8) & 255u);
+                    if (r > 150 && g < 100 && x > name) name = x;
+                    if (g < 150 || r > 100 || (right >= 0 && x > right + 3)) continue;
+                    if (x < left) left = x;
+                    if (x > right) right = x;
+                }
+            if (right < 0)
+            {
+                printf("  no cross: case %d, %d wide\n", mode, width);
+                ++missing;
+                continue;
+            }
+            if (right - left < 6 || right - left > 8 || right >= width) ++outside;
+            if (name >= left) ++under;
+            if (width >= 120 && name < 0)
+            {
+                printf("  no name: case %d, %d wide\n", mode, width);
+                ++nameless;
+            }
+            String closed;
+            int closes = 0;
+            dock->panelClosed.connect([&](const String& n)
+                    {
+                        closed = n;
+                        ++closes;
+                    });
+            const float x = bar.x + static_cast<float>(left + right) * 0.5f;
+            screen.h.moveTo(x, bar.y + 12.0f);
+            // 31 letters do not fit in 120 pixels, 4 do in 180
+            if (current == names[1] && width == 120 && dock->tooltip() != current) ++tips;
+            if (current == names[0] && width >= 180 && !dock->tooltip().empty()) ++tips;
+            screen.h.click(x, bar.y + 12.0f);
+            screen.h.frames(1);
+            if (closes != 1 || closed != current)
+            {
+                printf("  wrong close: case %d, %d wide, %d closed (%s)\n", mode, width, closes, closed.c_str());
+                ++wrong;
+            }
+        }
+    printf("  %d missing, %d not whole, %d under the name, %d wrong closes, %d wrong tips\n", missing, outside, under, wrong, tips);
+    check(missing == 0 && outside == 0, "the cross is drawn whole");
+    check(under == 0 && nameless == 0, "the name ends before it");
+    check(wrong == 0, "a click on it closes that tab and no other");
+    check(tips == 0, "a name that is cut is in the tooltip, one that fits is not");
+    Theme::instance().dock = kept;
+}
+
 } // namespace
 
 // A scenario name on the command line runs only that one.
@@ -932,6 +1122,8 @@ int main(int argc, char** argv)
     RUN(testAssetBrowserIconsAreDrawnWithoutAnAtlas);
     RUN(testSplitButtonCutsWhereAButtonDoes);
     RUN(testTabsPastTheEndOfTheBarAreNotDrawnOrHit);
+    RUN(testDockIconsAreNeverCut);
+    RUN(testDockCrossIsAlwaysInTheBar);
     RUN(testIconWithoutAGlyphIsNotAQuestionMark);
     RUN(testTextIsDrawnWithTheAtlasPixelsReleased);
     RUN(testNewGlyphsAreMeasuredAndDrawnAfterTheAtlasPixelsAreReleased);

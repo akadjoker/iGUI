@@ -1,4 +1,5 @@
 #include "MenuWidgets.hpp"
+#include "FitClip.hpp"
 #include "BasicWidgets.hpp"
 #include "pch.hpp"
 
@@ -30,6 +31,7 @@ void Label::setText(const String& t)
 {
     if (text_ == t) return;
     text_ = t;
+    width_ = TextWidthMemo();
     markDirty();
     invalidateLayoutIfHintChanged(hint_); // "00:00:01" after "00:00:00" asks for the same width: no layout pass
 }
@@ -95,7 +97,7 @@ Widget::Vec2f Label::sizeHint() const
         }
         else
         {
-            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_, size / t.fontSize);
+            w = WidgetApp::instance().textWidth(text_.c_str(), overrideFont_, size / t.fontSize, width_);
             if (!(w > 0.0f)) w = estimate;
             if (elide_ && room > 0.0f && w > room) w = room;
         }
@@ -125,7 +127,8 @@ void Label::paintLines(PaintContext& ctx, const Rect& area)
             }
             length = end;
         }
-        ctx.printElided({ area.x, area.y, area.w, area.h }, text_.substr(at, length), y, ctx.font.GetAscender());
+        ctx.printElided({ area.x, area.y, area.w, area.h }, text_.substr(at, length), y,
+                ctx.font.GetAscender(), elideMode_);
         at += length;
         while (at < text_.size() && text_[at] == ' ') ++at;
     }
@@ -161,7 +164,7 @@ void Label::paint(PaintContext& ctx)
     const bool cut = elide_ && abs.w > 0 && !text_.empty() && textW > room;
     if (cut)
     {
-        cutText = elideMiddle_ ? ctx.fitTextMiddle(text_, room) : ctx.fitText(text_, room);
+        cutText = ctx.fitText(text_, room, textW, elideMode_);
         textW = ctx.font.GetTextWidth(cutText.c_str());
     }
     const String& shown = cut ? cutText : text_;
@@ -378,15 +381,53 @@ void Button::syncAction()
 
 bool Button::isChecked() const
 {
-    return action_ && action_->isCheckable() && action_->isChecked();
+    return action_ ? action_->isCheckable() && action_->isChecked() : checkable_ && checked_;
+}
+
+bool Button::isCheckable() const
+{
+    return action_ ? action_->isCheckable() : checkable_;
+}
+
+void Button::setCheckable(bool checkable)
+{
+    if (checkable_ == checkable) return;
+    checkable_ = checkable;
+    checked_ = false;
+    markDirty();
+}
+
+void Button::setChecked(bool checked)
+{
+    if (action_ || !checkable_ || checked_ == checked) return;
+    checked_ = checked;
+    markDirty();
+}
+
+bool Button::turnOver()
+{
+    if (action_ || !checkable_) return true;
+    checked_ = !checked_;
+    markDirty();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    toggled.emit(checked_);
+    return !app.hasGone(this, seen);
+}
+
+void Button::onMouseRelease(MouseEvent& e)
+{
+    const bool click = pressed_ && e.button == 0 && isEnabledInTree() && absoluteRect().contains(e.x, e.y);
+    if (click && !turnOver()) return;
+    Widget::onMouseRelease(e);
 }
 
 void Button::onKeyPress(KeyEvent& e)
 {
-    if (!action_ || !focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
+    if ((!action_ && !checkable_) || !focused_ || !isEnabledInTree() || e.ctrl || e.alt || e.super) return;
     if (e.key != Key::Return && e.key != Key::KPEnter && e.key != Key::Space) return;
     e.consumed = true;
-    clicked.emit();
+    if (turnOver()) clicked.emit();
 }
 
 void Button::setText(const String& t)
@@ -486,6 +527,13 @@ void Button::paint(PaintContext& ctx)
                     false);
         }
 
+        if (isChecked() && isEnabledInTree() && clipped.w > 12.0f && clipped.h > 8.0f)
+        {
+            // It stays down: told by a bar too, since the background of some themes hardly changes.
+            ctx.fill.SetColor(t.focusColor);
+            ctx.fillRect(clipped.x + 6.0f, clipped.bottom() - 4.0f, clipped.w - 12.0f, 2.0f);
+        }
+
         if (t.buttonHoverRing.a > 0 && hovered_ && !pressed_ && isEnabledInTree())
         {
             const Color& ring = t.buttonHoverRing;
@@ -511,7 +559,7 @@ void Button::paint(PaintContext& ctx)
 
     // an icon-only button gives the icon the button's height
     float iconSz = iconSize_ > 0.f ? iconSize_
-                   : text_.empty() ? std::max(t.fontSize, std::min(abs.w, abs.h) - 6.f)
+                   : text_.empty() ? Math::max2(t.fontSize, Math::min2(abs.w, abs.h) - 6.f)
                                    : t.fontSize;
     float iconW = (iconId_ != IconId::None) ? (iconSz + (text_.empty() ? 0.f : iconGap())) : 0.f;
 
@@ -570,7 +618,7 @@ Widget::Vec2f ImageButton::sizeHint() const
 {
     float w = rect_.w > 0 ? rect_.w : (srcRect_.width + iconPad_ * 2);
     float h = rect_.h > 0 ? rect_.h : (srcRect_.height + iconPad_ * 2);
-    return { w, h };
+    return hint_.note(Vec2f{ w, h });
 }
 
 void ImageButton::paint(PaintContext& ctx)
@@ -1023,17 +1071,7 @@ RadioButton::RadioButton(const String& text, RadioGroup* group)
 
     if (group_) group_->add(this);
 
-    clicked.connect(
-            [this]()
-            {
-                if (group_) group_->select(this);
-                else
-                {
-                    selected_ = true;
-                    markDirty();
-                    toggled.emit(true);
-                }
-            });
+    clicked.connect([this]() { setSelected(true); });
 }
 
 RadioButton::~RadioButton()
@@ -1044,6 +1082,21 @@ RadioButton::~RadioButton()
 void RadioButton::setSelected(bool s)
 {
     if (s && group_) group_->select(this);
+    else if (s && !selected_)
+    {
+        // no group: one of those with the same parent, like the buttons of a group
+        if (parent_)
+            for (Widget* w: parent_->children())
+            {
+                RadioButton* other = widget_cast<RadioButton>(w);
+                if (!other || other->group_ || !other->selected_) continue;
+                other->selected_ = false;
+                other->markDirty();
+            }
+        selected_ = true;
+        markDirty();
+        toggled.emit(true); // (last: a handler may take the button out of the tree)
+    }
     else if (!s && selected_)
     {
         selected_ = false;
@@ -1064,7 +1117,7 @@ Widget::Vec2f RadioButton::sizeHint() const
     const auto& t = Theme::instance();
     float circSize = t.fontSize;
     const float textW = hintedTextWidth(text_, overrideFont_, text_.size() * t.fontSize * 0.6f);
-    return { circSize + t.padding * 2 + textW, t.fontSize + t.padding * 2 };
+    return hint_.note(Vec2f{ circSize + t.padding * 2 + textW, t.fontSize + t.padding * 2 });
 }
 
 void RadioButton::paint(PaintContext& ctx)
@@ -1143,7 +1196,7 @@ Widget::Vec2f Switch::sizeHint() const
     float trackH = 18.0f;
     const float textW = hintedTextWidth(text_, overrideFont_, text_.size() * t.fontSize * 0.6f);
     float w = trackW + (text_.empty() ? 0 : t.padding + textW);
-    return { w + t.padding * 2, std::max(trackH, t.fontSize) + t.padding * 2 };
+    return hint_.note(Vec2f{ w + t.padding * 2, max2(trackH, t.fontSize) + t.padding * 2 });
 }
 
 void Switch::paint(PaintContext& ctx)
@@ -1264,6 +1317,14 @@ void Toolbar::paint(PaintContext& ctx)
     if (!visible_) return;
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    float needW = 0.0f, needH = 0.0f;
+    for (const Widget* c: children_)
+        if (c->isVisible())
+        {
+            needW = Math::max2(needW, c->rect().x + c->rect().w);
+            needH = Math::max2(needH, c->rect().y + c->rect().h);
+        }
+    FitClip fit(ctx, abs, needW, needH);
 
     Color bg = bgColor_.a > 0 ? bgColor_ : Theme::instance().panelColor;
     Rect clipped;

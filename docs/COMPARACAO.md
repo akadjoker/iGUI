@@ -103,7 +103,7 @@ sao os do sistema).
 ### 2.3 A maquina e o que nao e igual
 
 AMD Ryzen 5 5500U (6 nucleos, 12 threads), 19 GB, Linux 7.0.0-43, g++ 13.3, Xvfb privado com `-noreset` (um por corrida, invisivel, em `xvfb-run -a`; nunca o ecra do utilizador; HOME e
-XDG_* num directorio temporario; sem som). Cada comando num escopo `systemd-run --user --scope` com `MemoryMax=4G`. A maquina esteve partilhada com outros agentes: carga 8 a 25
+XDG_* num directorio temporario; sem som). Cada comando num escopo `systemd-run --user --scope` com `MemoryMax=4G`. A maquina esteve partilhada com outros programas: carga 8 a 25
 durante as corridas. **Os tempos sao por isso mais fiaveis nas razoes grandes do que nas decimas**; as instrucoes nao tem esse problema. O arranque e o CPU parado variam mais (o
 CPU parado foi de 90% a 36% para o iGUI por software entre as duas corridas, porque a carga mudou as frames por segundo; os numeros desta seccao 1 sao da corrida mais calma).
 

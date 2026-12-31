@@ -4,6 +4,7 @@
 
 #include "CodeEditor.hpp"
 #include "DiagnosticsList.hpp"
+#include "TextClip.hpp"
 #include "Utf8.hpp"
 #include "WidgetApp.hpp"
 #include "pch.hpp"
@@ -95,6 +96,7 @@ public:
     const ct::Vector<syntax::Symbol>& outline() const override { return ed.symbols(); }
     const char* fileName() const override { return ed.fileName_.c_str(); }
     void deliver(syntax::Reply& reply) override { ed.deliver(reply); }
+    using syntax::LanguageClient::linesChanged;
 };
 
 // The providers of the old setters first, then the words.
@@ -204,6 +206,12 @@ struct CodeEditor::BuiltinService : syntax::WordsLanguageService
         return true;
     }
 };
+
+void CodeEditor::tellIndexes(int line, int removed, int inserted)
+{
+    symbolIndex_.linesChanged(line, removed, inserted);
+    if (client_) client_->linesChanged(line, removed, inserted);
+}
 
 void CodeEditor::initLanguage()
 {
@@ -406,10 +414,7 @@ bool CodeEditor::completionContextAtCursor(CompletionContext& out) const
     out.prefix = String(text.c_str() + start, end - start);
     // The identifier is ASCII: its column differs from its byte only by what
     // precedes it on the line.
-    int cols = 0;
-    for (size_t i = 0; i < start; ++i)
-        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) ++cols;
-    out.wordStart = cols;
+    out.wordStart = ig::detail::countLetters(text.c_str(), start);
     out.wordEnd = cursor_.col;
     out.wordAfter = cursor_.col + static_cast<int>(after - end);
     out.receiver.clear();
@@ -419,6 +424,9 @@ bool CodeEditor::completionContextAtCursor(CompletionContext& out) const
         size_t r = start - 1;
         while (r > 0 && (identChar(text[r - 1]) || text[r - 1] == '.')) --r;
         out.receiver = String(text.c_str() + r, start - 1 - r);
+        // After a call, an index or a text ("f().", "a[0].", "\"x\".") there is no name: the receiver is that character,
+        // and a service that can type the expression reads it from the line.
+        if (out.receiver.empty() && r > 0 && strchr(")]\"!?", text[r - 1])) out.receiver.push_back(text[r - 1]);
         if (out.receiver.empty()) return false;
     }
     return true;
@@ -1630,9 +1638,9 @@ void CodeEditor::paintDiagnostics(PaintContext& ctx, const Rect& abs)
     const float lh = lineHeight();
     if (lh <= 0.0f) return;
     const int first = lineAtVisualRow(imax(0, static_cast<int>(scrollY_ / lh) - 1));
-    const int lc = lineCount();
     int last = lineAtVisualRow(static_cast<int>((scrollY_ + abs.h) / lh) + 1);
-    if (last < 0) last = lc - 1; // the end of the text is in view
+    const int lc = lineCount();
+    if (last < 0) last = lc - 1; // the text ends before the bottom of the view
     const float textX = abs.x + gutterW_ + t.textEditPadding - scrollX_;
     // The gutter icons, the most severe of each line, drawn after the text clip.
     struct Icon
@@ -1715,7 +1723,11 @@ void CodeEditor::paintDiagnostics(PaintContext& ctx, const Rect& abs)
 // Marks on the scroll bar (and the minimap's edge): one per pixel row, the most severe.
 void CodeEditor::paintDiagnosticMarks(PaintContext& ctx, const Rect& abs)
 {
-    if (diagnostics_.empty()) return;
+    if (diagnostics_.empty())
+    {
+        diagMarks_.clear(); // the minimap paints them too
+        return;
+    }
     const float h = abs.h;
     if (diagMarksStale_ || diagMarksHeight_ != h || diagMarksCount_ != lineCount())
     {
@@ -1851,8 +1863,112 @@ bool CodeEditor::startRename()
     renameWord_ = word;
     renameText_ = word;
     renameAt_ = start;
+    renameAnchor_ = 0;
+    renameCursor_ = word.size();
+    renameRect_ = {};
     markDirty();
     return true;
+}
+
+String CodeEditor::renameSelection() const
+{
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const size_t to = renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_;
+    return renameText_.substr(from, to - from);
+}
+
+void CodeEditor::renameInsert(const char* text)
+{
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const size_t to = renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_;
+    String now = renameText_.substr(0, from);
+    now.append(text);
+    renameCursor_ = renameAnchor_ = now.size();
+    now.append(renameText_.c_str() + to);
+    renameText_ = now;
+    markDirty();
+}
+
+// The field is a line of its own: a cursor, a selection and the clipboard. A name is one word, so with Ctrl a step goes to its start or its end.
+void CodeEditor::renameKey(KeyEvent& e)
+{
+    namespace Key = ig::retained::Key;
+    e.consumed = true;
+    const bool selected = renameCursor_ != renameAnchor_;
+    const size_t size = renameText_.size();
+    switch (textclip::keyAction(e))
+    {
+        case textclip::Action::SelectAll:
+            renameAnchor_ = 0;
+            renameCursor_ = size;
+            markDirty();
+            return;
+        case textclip::Action::Paste: renameInsert(textclip::clipboardLine().c_str()); return;
+        case textclip::Action::Copy:
+        case textclip::Action::Cut:
+            if (!selected) return;
+            WidgetApp::instance().setClipboardText(renameSelection().c_str());
+            if (textclip::keyAction(e) == textclip::Action::Cut) renameInsert("");
+            return;
+        case textclip::Action::None: break;
+    }
+    const size_t back = e.ctrl ? 0 : utf8PrevOffset(renameText_, renameCursor_);
+    const size_t on = e.ctrl ? size : utf8NextOffset(renameText_, renameCursor_);
+    size_t to = renameCursor_;
+    switch (e.key)
+    {
+        case Key::Escape: cancelRename(); return;
+        case Key::Return:
+        case Key::KPEnter:
+        {
+            const String name = renameText_;
+            commitRename(name);
+            return;
+        }
+        case Key::Backspace:
+        case Key::Delete:
+            if (!selected) renameAnchor_ = e.key == Key::Backspace ? back : on;
+            renameInsert("");
+            return;
+        case Key::Left: to = selected && !e.shift && !e.ctrl ? (renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_) : back; break;
+        case Key::Right: to = selected && !e.shift && !e.ctrl ? (renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_) : on; break;
+        case Key::Home: to = 0; break;
+        case Key::End: to = size; break;
+        default: return;
+    }
+    renameCursor_ = to;
+    if (!e.shift) renameAnchor_ = to;
+    markDirty();
+}
+
+// A click puts the cursor, with Shift it selects up to there, two clicks select the name.
+void CodeEditor::renameMouse(const MouseEvent& e)
+{
+    if (e.button != 0) return;
+    if (e.clickCount >= 2)
+    {
+        renameAnchor_ = 0;
+        renameCursor_ = renameText_.size();
+        markDirty();
+        return;
+    }
+    if (!lastPaintFont_) return;
+    const float at = e.x - renameRect_.x - 3.0f;
+    float pen = 0.0f;
+    size_t byte = 0;
+    while (byte < renameText_.size())
+    {
+        int length = 1;
+        const uint32_t cp = utf8Decode(renameText_.c_str() + byte, length);
+        const ig::retained::FontGlyph* glyph = lastPaintFont_->findGlyph(cp);
+        const float advance = glyph ? glyph->advanceX * fontScale_ : 0.0f;
+        if (at < pen + advance * 0.5f) break;
+        pen += advance;
+        byte = utf8NextOffset(renameText_, byte);
+    }
+    renameCursor_ = byte;
+    if (!e.shift) renameAnchor_ = byte;
+    markDirty();
 }
 
 void CodeEditor::cancelRename()
@@ -1929,16 +2045,7 @@ bool CodeEditor::navigationKey(KeyEvent& e)
     namespace Key = ig::retained::Key;
     if (renameActive_)
     {
-        e.consumed = true;
-        if (e.key == Key::Escape) cancelRename();
-        else if (e.key == Key::Return || e.key == Key::KPEnter) commitRename(renameText_);
-        else if (e.key == Key::Backspace && !renameText_.empty())
-        {
-            size_t n = renameText_.size() - 1;
-            while (n > 0 && (static_cast<unsigned char>(renameText_[n]) & 0xC0) == 0x80) --n;
-            renameText_.resize(n);
-            markDirty();
-        }
+        renameKey(e);
         return true;
     }
     if (referencesVisible_)
@@ -2090,14 +2197,23 @@ void CodeEditor::paintRename(PaintContext& ctx, const Rect& abs)
     ctx.pushClip(abs);
     ctx.fill.SetColor(t.inputBg);
     ctx.fill.Rectangle(x, y - 1.0f, width, lh + 2.0f, true);
+    renameRect_ = { x, y - 1.0f, width, lh + 2.0f };
+    const size_t from = renameCursor_ < renameAnchor_ ? renameCursor_ : renameAnchor_;
+    const float before = from ? ctx.font.GetTextWidth(renameText_.substr(0, from).c_str()) : 0.0f;
+    if (renameCursor_ != renameAnchor_)
+    {
+        ctx.fill.SetColor(t.selectionColor);
+        ctx.fill.Rectangle(x + 3.0f + before, y, ctx.font.GetTextWidth(renameSelection().c_str()), lh, true);
+    }
     ctx.line.SetColor(t.editor.smAccent);
     ctx.line.Rectangle(x, y - 1.0f, width, lh + 2.0f, false);
     const float baseline = y + (lh - ctx.font.GetFontSize()) * 0.5f + ctx.font.GetAscender();
     ctx.font.SetColor(t.textColor);
     ctx.font.Print(renameText_.c_str(), x + 3.0f, baseline);
-    const float cx = x + 3.0f + ctx.font.GetTextWidth(renameText_.c_str()) + 1.0f;
+    const float cx = x + 3.0f + (renameCursor_ ? ctx.font.GetTextWidth(renameText_.substr(0, renameCursor_).c_str()) : 0.0f) + 1.0f;
     ctx.line.SetColor(t.textColor);
     ctx.line.Line2D(cx, y + 1.0f, cx, y + lh - 1.0f);
+    caretRect_ = { cx, y, 1.0f, lh }; // where an input method opens
     ctx.popClip();
 }
 
@@ -2125,6 +2241,7 @@ bool CodeEditor::inStringOrComment(int line, int col) const
     const int byte = static_cast<int>(utf8ByteOffset(text, col));
     for (const SyntaxHighlighter::Span& sp: spans.spans)
     {
+        if (sp.endCol < byte) continue;
         const bool str = sp.type == SyntaxHighlighter::TokenType::String;
         const bool comment = sp.type == SyntaxHighlighter::TokenType::Comment || sp.type == SyntaxHighlighter::TokenType::CommentTag;
         if (!str && !comment) continue;
@@ -2197,6 +2314,9 @@ bool CodeEditor::autoPairInput(KeyEvent& e)
     pair.text[2] = '\0';
     handleTextInput(pair);
     setCursorPos(cursor_.line, cursor_.col - 1);
+    // A pair inside another: the closers after it moved by both characters.
+    for (TextPos& p: autoClosed_)
+        if (p.line == cursor_.line && p.col >= cursor_.col - 1) p.col += 2;
     autoClosed_.push_back(cursor_);
     if (autoClosed_.size() > 16) autoClosed_.erase(autoClosed_.begin());
     e.consumed = true;
@@ -2404,9 +2524,8 @@ void CodeEditor::onTextInput(KeyEvent& e)
     }
     if (renameActive_)
     {
-        renameText_.append(e.text);
+        renameInsert(e.text);
         e.consumed = true;
-        markDirty();
         return;
     }
     closePeek();

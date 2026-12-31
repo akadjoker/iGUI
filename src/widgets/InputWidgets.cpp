@@ -1,4 +1,5 @@
 #include "InputWidgets.hpp"
+#include "FitClip.hpp"
 #include "pch.hpp"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1231,6 +1232,8 @@ void DatePicker::paint(PaintContext& ctx)
     const auto& t = Theme::instance();
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    const Vec2f room = sizeHint();
+    FitClip fit(ctx, abs, room.x, ctx.font.GetAscender());
     Rect clipped;
 
     // Background
@@ -1487,6 +1490,8 @@ void TimePicker::paint(PaintContext& ctx)
     const auto& t = Theme::instance();
     Rect abs = absoluteRect();
     if (ctx.isClipped(abs)) return;
+    const Vec2f room = sizeHint();
+    FitClip fit(ctx, abs, room.x, ctx.font.GetAscender());
     Rect clipped;
 
     // Background

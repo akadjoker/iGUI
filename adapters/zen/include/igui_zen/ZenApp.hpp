@@ -2,6 +2,7 @@
 #include <igui_zen/ExternalRaster.hpp>
 #include <igui_zen/GlRaster.hpp>
 #include <igui_zen/SoftRaster.hpp>
+#include "TitleBar.hpp"
 #include <WidgetApp.hpp>
 
 #include <ct/function.hpp>
@@ -210,6 +211,12 @@ public:
     {
         frameCallback_ = std::move(callback);
     }
+    // Asked when the user closes the main window; false keeps it open, and the application asks what it has to ask first (what is
+    // not saved). It closes the window later with window_set_should_close, which asks again.
+    void setCloseFilter(ct::Function<bool()> filter)
+    {
+        closeFilter_ = std::move(filter);
+    }
     // Runs every frame after the platform input is read into the IO and before the widgets update,
     // with the frame number: a test or a recorder can replace the mouse and add keys there.
     void setInputHook(ct::Function<void(int, ig::retained::IO&)> hook)
@@ -267,6 +274,11 @@ public:
     // ── several windows ──────────────────────────────────────────────────
     bool supportsWindows() const;
     Window *mainWindow() { return main_; }
+    /// The window draws its own title bar: the system's is taken away (Placement::decorated = false makes the window without
+    /// it from the start), `bar` drags the window, its edges resize it, and the bar's buttons minimize, maximize and close it. The bar shows
+    /// the window's state. nullptr, or deleting the bar, gives the system's title bar back. w: nullptr is the main window. Not for a
+    /// window of the application's own (Config::window): false.
+    bool setTitleBar(ig::retained::TitleBar *bar, Window *w = nullptr);
     // Opens a window and makes it current, so widgets() builds its tree.
     // nullptr where windows are not supported or the window could not open.
     Window *openWindow(const WindowDesc &desc);
@@ -313,11 +325,16 @@ public:
         bool discardPreEdit_ = false;
         bool resetIme_ = false;
         ig::Rect textInputRect_;
+        ig::retained::TitleBar *titleBar_ = nullptr;
+        ig::retained::Signal<>::SlotId titleSlots_[4] = {};
+        bool resizable_ = true;
     };
 
 private:
     friend struct AppTestAccess;
     static void frameThunk(PlatformWindow *w, void *user);
+    static HitTestResult titleHit(PlatformWindow *w, int x, int y, void *user);
+    void dropTitleBar(Window *w);
     bool frameWindow(Window *w, bool driven); // false: nothing changed, the frame was not painted
     void idleWait(int ms);                    // where pump() waits when no window painted (ZenApp.cpp: the one place the adapter sleeps)
     void renderGl(Window *w);
@@ -329,6 +346,8 @@ private:
     bool updateTexture(ig::retained::TextureHandle t, const unsigned char *rgba, int w, int h);
     ig::retained::TextureHandle createTextureA8(int w, int h, const unsigned char *alpha);
     bool updateTextureA8(ig::retained::TextureHandle t, const unsigned char *alpha, int w, int h);
+    bool updateTextureA8Region(ig::retained::TextureHandle t, const unsigned char *alpha, int x, int y, int w, int h,
+            int stride);
     // Drawn by the GPU (OpenGL or the application's ExternalRaster) and not by SoftRaster.
     bool accelerated() const
     {
@@ -363,6 +382,8 @@ private:
     int statsFrames_ = 0;
     int rasterFrames_ = 0;
     ct::Function<void(float)> frameCallback_;
+    ct::Function<bool()> closeFilter_;
+    bool mainCloses();
     ct::Function<void()> afterRenderCallback_;
     // The software framebuffer while the after-render callback runs, for readWindowPixels.
     const uint32_t* pixels_ = nullptr;

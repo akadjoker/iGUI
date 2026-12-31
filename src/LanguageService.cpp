@@ -35,23 +35,23 @@ bool isDigit(char c)
 
 size_t byteOf(const String& s, int col)
 {
+    const char* p = s.c_str();
+    const size_t n = s.size();
     size_t i = 0;
     int c = 0;
-    while (i < s.size() && c < col)
+    while (i < n && c < col)
     {
-        ++i;
-        while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
-        ++c;
+        const int step = col - c >= 8 && n - i >= 8 && ig::detail::ascii8(p + i) ? 8 : 1;
+        i += static_cast<size_t>(step);
+        c += step;
+        while (i < n && ig::detail::continuationByte(p[i])) ++i;
     }
     return i;
 }
 
 int colOf(const String& s, size_t byte)
 {
-    int c = 0;
-    for (size_t i = 0; i < byte && i < s.size(); ++i)
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) ++c;
-    return c;
+    return ig::detail::countLetters(s.c_str(), byte < s.size() ? byte : s.size());
 }
 
 bool sameLanguage(const SyntaxHighlighter* h, const char* name)
@@ -155,36 +155,131 @@ LanguageClient* LanguageClient::openAt(int index)
     return index >= 0 && index < static_cast<int>(list.size()) ? list[static_cast<size_t>(index)] : nullptr;
 }
 
-const ct::Vector<String>& LanguageClient::words() const
+namespace
 {
-    if (wordsValid_ && wordsVersion_ == version()) return words_;
-    words_.clear();
+constexpr int kWordBlock = 256;
+
+void readWords(const LanguageClient& client, int first, LanguageClient::WordBlock& block)
+{
+    block.words.clear();
     ct::HashSet<String> seen;
-    const int lc = lineCount();
     String word;
-    for (int i = 0; i < lc; ++i)
+    struct Letters
     {
-        const String& text = lineAt(i);
-        const size_t n = text.size();
+        bool in[256], starts[256];
+        Letters()
+        {
+            for (int k = 0; k < 256; ++k)
+            {
+                in[k] = identChar(static_cast<char>(k));
+                starts[k] = in[k] && !isDigit(static_cast<char>(k));
+            }
+        }
+    };
+    static const Letters letters;
+    for (int i = first; i < first + block.lines; ++i)
+    {
+        const char* text = client.lineAt(i).c_str();
+        const size_t n = client.lineAt(i).size();
         size_t j = 0;
         while (j < n)
         {
-            const char c = text[j];
-            if (!identChar(c) || isDigit(c))
+            if (!letters.starts[static_cast<unsigned char>(text[j])])
             {
                 ++j;
                 continue;
             }
             const size_t start = j;
-            while (j < n && identChar(text[j])) ++j;
+            while (j < n && letters.in[static_cast<unsigned char>(text[j])]) ++j;
             if (j - start < 3 || j - start > 64) continue;
-            word.assign(text.c_str() + start, j - start);
+            word.assign(text + start, j - start);
             if (seen.contains(word)) continue;
             seen.insert(word);
-            words_.push_back(word);
+            block.words.push_back(word);
         }
     }
+    block.dirty = false;
+}
+} // namespace
+
+void LanguageClient::linesChanged(int line, int removed, int inserted)
+{
+    if (!blocksValid_) return;
+    ++wordsChanges_;
+    size_t b = 0;
+    while (b + 1 < blocks_.size() && line >= blocks_[b].lines) line -= blocks_[b++].lines;
+    if (blocks_.empty() || line > blocks_[b].lines)
+    {
+        blocksValid_ = false;
+        return;
+    }
+    blocks_[b].dirty = true;
+    int at = line;
+    for (size_t k = b; removed > 0 && k < blocks_.size(); ++k)
+    {
+        const int room = blocks_[k].lines - at;
+        const int gone = removed < room ? removed : room;
+        blocks_[k].lines -= gone;
+        if (gone > 0) blocks_[k].dirty = true;
+        removed -= gone;
+        at = 0;
+    }
+    blocks_[b].lines += inserted;
+}
+
+const ct::Vector<LanguageClient::WordBlock>& LanguageClient::wordBlocks() const
+{
+    if (blocksValid_ && wordsChanges_ == 0 && wordsVersion_ == version()) return blocks_;
+    const int count = lineCount();
+    int told = 0;
+    for (const WordBlock& b: blocks_) told += b.lines;
+    if (!blocksValid_ || wordsVersion_ + wordsChanges_ != version() || told != count)
+    {
+        blocks_.clear();
+        blocks_.push_back(WordBlock());
+        blocks_[0].lines = count;
+    }
+    ct::Vector<WordBlock> old = static_cast<ct::Vector<WordBlock>&&>(blocks_);
+    blocks_.clear();
+    int first = 0;
+    for (WordBlock& b: old)
+    {
+        // A stretch that grew too long is cut; one that lost its lines goes.
+        while (b.lines > 2 * kWordBlock)
+        {
+            WordBlock part;
+            part.lines = kWordBlock;
+            readWords(*this, first, part);
+            first += kWordBlock;
+            b.lines -= kWordBlock;
+            b.dirty = true;
+            blocks_.push_back(static_cast<WordBlock&&>(part));
+        }
+        if (b.lines == 0) continue;
+        if (b.dirty) readWords(*this, first, b);
+        first += b.lines;
+        blocks_.push_back(static_cast<WordBlock&&>(b));
+    }
+    if (blocks_.empty()) blocks_.push_back(WordBlock());
     wordsVersion_ = version();
+    wordsChanges_ = 0;
+    blocksValid_ = true;
+    return blocks_;
+}
+
+const ct::Vector<String>& LanguageClient::words() const
+{
+    if (wordsValid_ && listVersion_ == version()) return words_;
+    words_.clear();
+    ct::HashSet<String> seen;
+    for (const WordBlock& b: wordBlocks())
+        for (const String& w: b.words)
+        {
+            if (seen.contains(w)) continue;
+            seen.insert(w);
+            words_.push_back(w);
+        }
+    listVersion_ = version();
     wordsValid_ = true;
     return words_;
 }
@@ -859,7 +954,7 @@ void WordsLanguageService::completionItems(LanguageClient& client, const Complet
     const SyntaxHighlighter* h = client.highlighter();
     auto add = [&](const String& word, CompletionKind kind, const char* detail) -> CompletionItem*
     {
-        if (seen.contains(word) || !prefixMatches(r, word)) return nullptr;
+        if (!prefixMatches(r, word) || seen.contains(word)) return nullptr;
         seen.insert(word);
         CompletionItem item;
         item.text = word;
@@ -977,23 +1072,22 @@ void WordsLanguageService::completionItems(LanguageClient& client, const Complet
 
     // The words of this text, then of the other open documents.
     const size_t cap = 2000;
-    for (const String& w: client.words())
+    const auto addWords = [&](const LanguageClient& from, const char* detail)
     {
-        if (!textWords_ || out.size() >= cap) break;
-        if (w == r.prefix) continue;
-        add(w, CompletionKind::Text, "");
-    }
+        for (const LanguageClient::WordBlock& block: from.wordBlocks())
+            for (const String& w: block.words)
+            {
+                if (out.size() >= cap) return;
+                if (!(w == r.prefix)) add(w, CompletionKind::Text, detail);
+            }
+    };
+    if (textWords_) addWords(client, "");
     if (!otherDocuments_) return;
     for (int i = 0; i < LanguageClient::openCount() && out.size() < cap; ++i)
     {
         LanguageClient* other = LanguageClient::openAt(i);
         if (!other || other == &client) continue;
-        for (const String& w: other->words())
-        {
-            if (out.size() >= cap) break;
-            if (w == r.prefix) continue;
-            add(w, CompletionKind::Text, other->fileName());
-        }
+        addWords(*other, other->fileName());
     }
 }
 

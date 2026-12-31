@@ -31,8 +31,11 @@ public:
     /// @brief Set the number of columns.
     void setCols(int c)
     {
-        cols_ = (c > 0) ? c : 1;
+        if (c < 1) c = 1;
+        if (cols_ == c) return;
+        cols_ = c;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the number of columns.
     int cols() const
@@ -43,13 +46,16 @@ public:
     /// @brief Set uniform horizontal and vertical spacing.
     void setSpacing(float s)
     {
-        spacingH_ = spacingV_ = s;
+        setSpacing(s, s);
     }
     /// @brief Set horizontal and vertical spacing separately.
     void setSpacing(float h, float v)
     {
+        if (spacingH_ == h && spacingV_ == v) return;
         spacingH_ = h;
         spacingV_ = v;
+        markDirty();
+        invalidateLayout();
     }
     /// @brief Get horizontal spacing.
     float spacingH() const
@@ -64,19 +70,22 @@ public:
 
     void setPadding(const Edges& e)
     {
+        if (padding_ == e) return;
         padding_ = e;
+        markDirty();
+        invalidateLayout();
     }
     void setPadding(float all)
     {
-        padding_ = Edges(all);
+        setPadding(Edges(all));
     }
     void setPadding(float tb, float lr)
     {
-        padding_ = Edges(tb, lr);
+        setPadding(Edges(tb, lr));
     }
     void setPadding(float t, float r, float b, float l)
     {
-        padding_ = Edges(t, r, b, l);
+        setPadding(Edges(t, r, b, l));
     }
     const Edges& padding() const
     {
@@ -149,8 +158,10 @@ public:
     /// @brief Set spacing between regions.
     void setSpacing(float s)
     {
+        if (spacing_ == s) return;
         spacing_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get spacing between regions.
     float spacing() const
@@ -160,19 +171,22 @@ public:
 
     void setPadding(const Edges& e)
     {
+        if (padding_ == e) return;
         padding_ = e;
+        markDirty();
+        invalidateLayout();
     }
     void setPadding(float all)
     {
-        padding_ = Edges(all);
+        setPadding(Edges(all));
     }
     void setPadding(float tb, float lr)
     {
-        padding_ = Edges(tb, lr);
+        setPadding(Edges(tb, lr));
     }
     void setPadding(float t, float r, float b, float l)
     {
-        padding_ = Edges(t, r, b, l);
+        setPadding(Edges(t, r, b, l));
     }
     const Edges& padding() const
     {
@@ -228,8 +242,10 @@ public:
     /// @brief Set the header bar height.
     void setHeaderHeight(float h)
     {
+        if (headerH_ == h) return;
         headerH_ = h;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the header bar height.
     float headerHeight() const
@@ -251,8 +267,10 @@ public:
     /// @brief Set padding around the content area.
     void setContentPadding(float p)
     {
+        if (contentPad_ == p) return;
         contentPad_ = p;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the content padding.
     float contentPadding() const
@@ -263,8 +281,10 @@ public:
     /// @brief Set vertical spacing between content children.
     void setContentSpacing(float s)
     {
+        if (contentSpacing_ == s) return;
         contentSpacing_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the content spacing.
     float contentSpacing() const
@@ -351,8 +371,10 @@ public:
     /// @brief Set spacing between children.
     void setSpacing(float s)
     {
+        if (spacing_ == s) return;
         spacing_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the spacing.
     float spacing() const
@@ -462,8 +484,10 @@ public:
     /// @brief Label column width: positive = fixed px, 0 = auto.
     void setLabelWidth(float w)
     {
+        if (labelWidth_ == w) return;
         labelWidth_ = w;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the label column width.
     float labelWidth() const
@@ -473,15 +497,19 @@ public:
 
     void setSpacing(float h, float v)
     {
+        if (spacingH_ == h && spacingV_ == v) return;
         spacingH_ = h;
         spacingV_ = v;
         markDirty();
+        invalidateLayout();
     }
     void setSpacing(float s)
     {
+        if (spacingH_ == s && spacingV_ == s) return;
         spacingH_ = s;
         spacingV_ = s;
         markDirty();
+        invalidateLayout();
     }
     float spacingH() const
     {
@@ -494,19 +522,22 @@ public:
 
     void setPadding(const Edges& e)
     {
+        if (padding_ == e) return;
         padding_ = e;
+        markDirty();
+        invalidateLayout();
     }
     void setPadding(float all)
     {
-        padding_ = Edges(all);
+        setPadding(Edges(all));
     }
     void setPadding(float tb, float lr)
     {
-        padding_ = Edges(tb, lr);
+        setPadding(Edges(tb, lr));
     }
     void setPadding(float t, float r, float b, float l)
     {
-        padding_ = Edges(t, r, b, l);
+        setPadding(Edges(t, r, b, l));
     }
     const Edges& padding() const
     {
@@ -537,15 +568,19 @@ public:
 
     void setSpacing(float h, float v)
     {
+        if (spacingH_ == h && spacingV_ == v) return;
         spacingH_ = h;
         spacingV_ = v;
         markDirty();
+        invalidateLayout();
     }
     void setSpacing(float s)
     {
+        if (spacingH_ == s && spacingV_ == s) return;
         spacingH_ = s;
         spacingV_ = s;
         markDirty();
+        invalidateLayout();
     }
     float spacingH() const
     {
@@ -558,19 +593,22 @@ public:
 
     void setPadding(const Edges& e)
     {
+        if (padding_ == e) return;
         padding_ = e;
+        markDirty();
+        invalidateLayout();
     }
     void setPadding(float all)
     {
-        padding_ = Edges(all);
+        setPadding(Edges(all));
     }
     void setPadding(float tb, float lr)
     {
-        padding_ = Edges(tb, lr);
+        setPadding(Edges(tb, lr));
     }
     void setPadding(float t, float r, float b, float l)
     {
-        padding_ = Edges(t, r, b, l);
+        setPadding(Edges(t, r, b, l));
     }
     const Edges& padding() const
     {
@@ -802,8 +840,10 @@ public:
     /// @brief Enable close buttons on tabs.
     void setTabsClosable(bool c)
     {
+        if (closable_ == c) return;
         closable_ = c;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Check if tabs are closable.
     bool tabsClosable() const
@@ -814,8 +854,10 @@ public:
     /// @brief Set the tab bar thickness.
     void setTabBarSize(float s)
     {
+        if (tabBarSize_ == s) return;
         tabBarSize_ = s;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the tab bar thickness.
     float tabBarSize() const
@@ -825,8 +867,15 @@ public:
 
     /// @brief Emitted when the active tab changes.
     Signal<int> currentChanged;
-    /// @brief Emitted when a tab's close button is clicked.
+    /// @brief Emitted when a tab's close button is clicked; the tab is removed after it, so a handler must not.
     Signal<int> tabClosed;
+    /// @brief Asked when a tab's close button is clicked, before tabClosed: false keeps the tab and nothing is emitted.
+    ///        For an application that closes the tab itself (removeTab), at once or once the user has answered about
+    ///        text that is not saved.
+    void setCloseFilter(ct::Function<bool(int)> filter)
+    {
+        closeFilter_ = std::move(filter);
+    }
 
     void layout() override;
     Vec2f sizeHint() const override;
@@ -845,13 +894,15 @@ private:
     int currentIndex_ = 0;
     TabPosition tabPosition_ = TabPosition::Top;
     bool closable_ = false;
+    ct::Function<bool(int)> closeFilter_;
     float tabBarSize_ = 28.0f;
 
     // Compute tab bar rect and content rect from current geometry
     void computeRects(Rect& barRect, Rect& contentRect) const;
 
     // Get rect of a specific tab button within the bar
-    Rect tabRect(int index, const Rect& barRect) const;
+    // The tabs in order, from the first: `at` carries where the next one starts.
+    Rect tabRect(int index, const Rect& barRect, float& at) const;
 
     // Get rect of close button within a tab rect
     Rect closeRect(const Rect& tabR) const;
@@ -903,19 +954,22 @@ public:
 
     void setPadding(const Edges& e)
     {
+        if (padding_ == e) return;
         padding_ = e;
+        markDirty();
+        invalidateLayout();
     }
     void setPadding(float all)
     {
-        padding_ = Edges(all);
+        setPadding(Edges(all));
     }
     void setPadding(float tb, float lr)
     {
-        padding_ = Edges(tb, lr);
+        setPadding(Edges(tb, lr));
     }
     void setPadding(float t, float r, float b, float l)
     {
-        padding_ = Edges(t, r, b, l);
+        setPadding(Edges(t, r, b, l));
     }
     const Edges& padding() const
     {
@@ -1122,8 +1176,10 @@ public:
     /// @brief Set the panel width.
     void setWidth(float w)
     {
+        if (panelWidth_ == w) return;
         panelWidth_ = w;
         markDirty();
+        invalidateLayout();
     }
     /// @brief Get the panel width.
     float panelWidth() const
