@@ -788,6 +788,9 @@ public:
         return s_.focused_;
     }
     Widget* textInputWidget() const;
+    /// @brief A command starts from something that takes no focus, like a menu or a tool bar: the value being typed is taken first, as when
+    ///        another widget gets the focus. A field that is still there keeps it.
+    void takeTyped();
     /// @brief Focus @p target while @p holder is open; when @p holder closes
     ///        or goes away, the focus goes back to the widget that had it.
     void lendFocus(Widget* holder, Widget* target);

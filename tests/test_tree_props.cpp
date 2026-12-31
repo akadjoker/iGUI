@@ -876,6 +876,33 @@ void testShortcutWhileTyping()
     check(parent->saves == 1 && parent->seen == 42.0f && changes == 1, "the save sees the typed value, told once");
 }
 
+void testCommandWhileTyping()
+{
+    printf("-- PropertyGrid: a command takes the value being typed, Escape drops it\n");
+    Screen s(600.0f, 640.0f);
+    Harness& h = s.h;
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    h.frames(2);
+    g->setRect({ 20, 10, 360, 200 });
+    float value = 1.0f;
+    g->addFloat("F", 1.0f, -1000.0f, 1000.0f, [&](float v) { value = v; });
+    h.frames(2);
+    h.app.setFocused(g);
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.frames(2);
+    h.type("42");
+    h.key(Key::Escape);
+    h.frames(2);
+    check(value == 1.0f, "Escape leaves the number as it was");
+    h.app.setFocused(g);
+    h.key(Key::Return);
+    h.frames(2);
+    h.type("42");
+    h.app.takeTyped();
+    check(value == 42.0f, "a command sees the typed number");
+}
+
 // Left and Right on the selected range row.
 void testRangeKeys()
 {
@@ -1049,6 +1076,7 @@ int main()
     testVectorBoxPress();
     testStringBoxPress();
     testShortcutWhileTyping();
+    testCommandWhileTyping();
     testRangeKeys();
     testPopupOutlives();
     testTabTakenAway();

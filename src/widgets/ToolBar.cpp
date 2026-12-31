@@ -721,6 +721,11 @@ void ToolBar::onMousePress(MouseEvent& e)
 {
     if (e.button != 0) return;
 
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    app.takeTyped();
+    if (app.hasGone(this, seen)) return;
+
     int id = hitItem(e.x, e.y);
     if (id < 0) return;
 

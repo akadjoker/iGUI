@@ -642,6 +642,7 @@ void SpinSlider::valueInputKey(KeyEvent& e)
     else if (e.key == Key::Escape)
     {
         e.consumed = true;
+        valueInput_->setText(textValue()); // (what was typed is dropped)
         valueInputClosing_ = true;
         hideValueInput();
         valueInputClosing_ = false;

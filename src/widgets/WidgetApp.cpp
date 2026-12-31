@@ -2139,6 +2139,15 @@ Widget* WidgetApp::textInputWidget() const
     return shownForKeyboard(w) && w->isVisible() && w->isEnabledInTree() && w->wantsTextInput() ? w : nullptr;
 }
 
+void WidgetApp::takeTyped()
+{
+    Widget* w = textInputWidget();
+    if (!w) return;
+    const uint32_t seen = deletions();
+    setFocused(nullptr);
+    if (!hasGone(w, seen) && !s_.focused_ && shownForKeyboard(w) && w->isVisible() && w->isEnabledInTree()) setFocused(w);
+}
+
 void WidgetApp::setFocused(Widget* w)
 {
     ++gWidgetChanges; // (the focus ring, the caret: what is drawn changes with it)

@@ -788,6 +788,10 @@ void MenuBar::openMenu_(int idx)
 {
     if (idx < 0 || idx >= static_cast<int>(entries_.size())) return;
     closeMenu_();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    app.takeTyped();
+    if (app.hasGone(this, seen) || idx >= static_cast<int>(entries_.size())) return;
     auto& e = entries_[idx];
     Rect abs = absoluteRect();
     e.menu->exec(abs.x + e.x, abs.y + abs.h, this);
