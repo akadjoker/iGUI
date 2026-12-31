@@ -104,19 +104,16 @@ public:
 
     void onKeyPress(KeyEvent& e) override
     {
-        if (e.key == Key::Escape)
+        const bool accept = e.key == Key::Return || e.key == Key::KPEnter;
+        if (e.key != Key::Escape && !accept && e.key != Key::Tab)
         {
-            owner_->finishLabelEdit(false, true);
-        }
-        else if (e.key == Key::Return || e.key == Key::KPEnter)
-        {
-            owner_->finishLabelEdit(true, true);
-        }
-        else
-        {
-            TextInput::onKeyPress(e);
+            TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            return;
         }
         e.consumed = true;
+        if (e.key == Key::Escape) owner_->finishLabelEdit(false, true);
+        else if (accept)
+            owner_->finishLabelEdit(true, true);
     }
 
     void onKeyRelease(KeyEvent& e) override
@@ -1764,6 +1761,7 @@ void Timeline::onKeyPress(KeyEvent& e)
     // Only the editing keys the application answers through onKeyPressed stay here; the rest go on
     // to the shortcuts.
     namespace Key = ig::retained::Key;
+    if (labelTrack_ >= 0) return; // (the label being typed has the keys)
     const bool plain = !e.ctrl && !e.alt && !e.super;
     const bool command = e.ctrl && !e.shift && !e.alt && !e.super;
     const bool editing = (plain && (e.key == Key::Delete || e.key == Key::Backspace)) ||

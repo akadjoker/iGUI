@@ -1056,7 +1056,6 @@ void WidgetApp::dispatchMouseScroll(float x, float y, float sx, float sy)
 bool WidgetApp::dispatchShortcut(const KeyEvent& e)
 {
     if (!Action::shortcutCount_ || !e.key) return false;
-    if (!e.ctrl && !e.alt && !e.super && e.key >= ' ' && e.key <= '~' && textInputWidget()) return false;
     const unsigned modifiers = (e.ctrl ? 1u : 0u) | (e.shift ? 2u : 0u) |
             (e.alt ? 4u : 0u) | (e.super ? 8u : 0u);
 
@@ -1227,7 +1226,9 @@ void WidgetApp::dispatchKeyEvent(const ig::retained::IO::KeyEvent& ke)
         we.consumed = true;
         return;
     }
-    if (ke.down && !we.consumed && deletions_ == deletionsBefore && leavesWindow(we) && !dispatchShortcut(we))
+    // What is typed into a field is neither a shortcut nor left over for the application.
+    const bool typed = !we.ctrl && !we.alt && !we.super && we.key >= ' ' && we.key < 0x40000000 && textInputWidget();
+    if (ke.down && !we.consumed && !typed && deletions_ == deletionsBefore && leavesWindow(we) && !dispatchShortcut(we))
         unhandledKey.emit(we);
 }
 

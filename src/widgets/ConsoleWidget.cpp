@@ -1100,7 +1100,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
             e.consumed = true;
             return;
         }
-        if (e.key == ig::retained::Key::Return)
+        if (e.key == ig::retained::Key::Return || e.key == ig::retained::Key::KPEnter)
         {
             searchMode_ = false;
             inputFocused_ = showInput_;
@@ -1109,7 +1109,7 @@ void ConsoleWidget::onKeyPress(KeyEvent& e)
             return;
         }
         // Text handled in onTextInput
-        e.consumed = true;
+        if (e.key == ig::retained::Key::Delete) e.consumed = true;
         return;
     }
 

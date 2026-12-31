@@ -1934,7 +1934,10 @@ void CodeEditor::renameKey(KeyEvent& e)
         case Key::Right: to = selected && !e.shift && !e.ctrl ? (renameCursor_ < renameAnchor_ ? renameAnchor_ : renameCursor_) : on; break;
         case Key::Home: to = 0; break;
         case Key::End: to = size; break;
-        default: return;
+        default:
+            // Tab stays; undo is the editor's, not the application's.
+            e.consumed = e.key == Key::Tab || (e.ctrl && !e.alt && (e.key == Key::Z || e.key == Key::Y));
+            return;
     }
     renameCursor_ = to;
     if (!e.shift) renameAnchor_ = to;

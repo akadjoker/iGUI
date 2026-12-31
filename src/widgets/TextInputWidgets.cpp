@@ -482,8 +482,8 @@ void TextInput::onKeyPress(KeyEvent& e)
     if (e.ctrl && !e.alt && !e.super && (e.key == ig::retained::Key::Z || e.key == ig::retained::Key::Y))
     {
         const bool again = e.key == ig::retained::Key::Y || e.shift;
+        e.consumed = true; // (the field has its own history, also when there is nothing left in it)
         if (again ? !history_.canRedo() : !history_.canUndo()) return;
-        e.consumed = true;
         if (again) redo();
         else undo();
         return;
@@ -2237,8 +2237,10 @@ void TextEdit::onKeyPress(KeyEvent& e)
     if (e.ctrl && !e.alt && !e.super && (e.key == ig::retained::Key::Z || e.key == ig::retained::Key::Y))
     {
         const bool again = e.key == ig::retained::Key::Y || e.shift;
-        if (!recordsHistory_ || (again ? !history_.canRedo() : !history_.canUndo())) return;
+        const bool can = recordsHistory_ && (again ? history_.canRedo() : history_.canUndo());
+        if (!recordsHistory_ || (readOnly_ && !can)) return;
         e.consumed = true;
+        if (!can) return;
         if (again) redo();
         else undo();
         return;

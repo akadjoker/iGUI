@@ -610,12 +610,16 @@ public:
 
     void onKeyPress(KeyEvent& e) override
     {
+        const bool accept = e.key == Key::Return || e.key == Key::KPEnter;
+        if (e.key != Key::Escape && !accept && e.key != Key::Tab)
+        {
+            TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            return;
+        }
         e.consumed = true;
         if (e.key == Key::Escape) owner_->finishRename(false, true);
-        else if (e.key == Key::Return || e.key == Key::KPEnter)
+        else if (accept)
             owner_->finishRename(true, true);
-        else
-            TextInput::onKeyPress(e);
     }
 
     void onKeyRelease(KeyEvent& e) override

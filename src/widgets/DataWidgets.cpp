@@ -1199,6 +1199,7 @@ void DataGrid::onKeyPress(KeyEvent& e)
                 return;
             }
             default:
+                e.consumed = false; // (not a key of the line being edited)
                 break;
         }
     }
@@ -2981,6 +2982,7 @@ void TreeGrid::onKeyPress(KeyEvent& e)
                 markDirty();
                 return;
             default:
+                e.consumed = false; // (not a key of the line being edited)
                 break;
         }
     }

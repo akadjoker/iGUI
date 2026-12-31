@@ -546,12 +546,16 @@ public:
 
     void onKeyPress(KeyEvent& e) override
     {
+        const bool accept = e.key == Key::Return || e.key == Key::KPEnter;
+        if (e.key != Key::Escape && !accept && e.key != Key::Tab)
+        {
+            TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            return;
+        }
         e.consumed = true;
         if (e.key == Key::Escape) owner_->finishRename(false, true);
-        else if (e.key == Key::Return || e.key == Key::KPEnter)
+        else if (accept)
             owner_->finishRename(true, true);
-        else
-            TextInput::onKeyPress(e);
     }
 
     void onKeyRelease(KeyEvent& e) override
@@ -3914,6 +3918,9 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
             case ig::retained::Key::End:
                 moveEditCursor((int) editBuf_.size(), e.shift);
                 return;
+            default:
+                e.consumed = false; // (not a key of the value being edited)
+                break;
         }
     }
     if (!editing_)

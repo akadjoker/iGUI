@@ -14,6 +14,9 @@
 #include <igui/widgets/InputWidgets.hpp>
 #include <igui/widgets/LayoutWidgets.hpp>
 #include <igui/widgets/NodeEditor.hpp>
+#include <igui/widgets/TextInputWidgets.hpp>
+#include <igui/widgets/ThumbnailGrid.hpp>
+#include <igui/widgets/TreePropertyColorWidgets.hpp>
 
 #include <unistd.h>
 
@@ -555,6 +558,61 @@ void testCarouselRemoveBefore()
     check(c->currentPage() == 0 && two->isVisible(), "the page on screen stays on screen");
 }
 
+// While something is typed, the keys it has no use for reach the shortcuts of the application.
+void shortcutsPast(Scene& s, const char* what)
+{
+    int heard = 0;
+    const auto slot = s.h.app.unhandledKey.connect([&](KeyEvent&) { ++heard; });
+    s.h.key(Key::S, false, true);
+    check(heard == 1, what);
+    s.h.key(Key::Z, false, true);
+    s.h.key(Key::Delete);
+    s.h.key('a');
+    check(heard == 1, "undo, Delete and letters stay with the text");
+    check(s.h.app.textInputWidget() != nullptr, "and the text is still being typed");
+    s.h.app.unhandledKey.disconnect(slot);
+}
+
+void testTypingLeavesShortcuts()
+{
+    {
+        Scene s;
+        s.h.app.setFocused(s.put<TextInput>(200.0f, 24.0f));
+        shortcutsPast(s, "Ctrl+S goes past a text field");
+    }
+    {
+        Scene s;
+        TreeView* tree = s.put<TreeView>(200.0f, 200.0f);
+        TreeNode* node = tree->addRoot("Lamp");
+        s.h.relayout();
+        tree->setRenameEnabled(true);
+        check(tree->beginRename(node), "the node is renamed");
+        s.h.frame();
+        shortcutsPast(s, "Ctrl+S goes past a tree rename");
+    }
+    {
+        Scene s;
+        ThumbnailGrid* grid = s.put<ThumbnailGrid>(300.0f, 200.0f);
+        grid->addItem("photo");
+        s.h.relayout();
+        grid->setRenameEnabled(true);
+        grid->beginRename(0);
+        s.h.frame();
+        shortcutsPast(s, "Ctrl+S goes past a thumbnail rename");
+    }
+    {
+        Scene s;
+        DataGrid* grid = s.put<DataGrid>(300.0f, 200.0f);
+        grid->addColumn("A", 100.0f);
+        grid->addRow({ "x" });
+        s.h.relayout();
+        grid->setSelectedRow(0);
+        s.h.app.setFocused(grid);
+        s.h.key(Key::Return);
+        shortcutsPast(s, "Ctrl+S goes past a grid cell being edited");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -581,6 +639,7 @@ int main(int argc, char** argv)
     RUN(testGridRowRemovedWhileEditing);
     RUN(testGridSelectionFollows);
     RUN(testNodeRemovedWhileDragging);
+    RUN(testTypingLeavesShortcuts);
     RUN(testCarouselRemoveBefore);
     shutdown();
     if (failures()) printf("%d checks failed\n", failures());
