@@ -1761,8 +1761,16 @@ void Timeline::onMouseMove(MouseEvent& e)
 
 void Timeline::onKeyPress(KeyEvent& e)
 {
+    // Only the editing keys the application answers through onKeyPressed stay here; the rest go on
+    // to the shortcuts.
+    namespace Key = ig::retained::Key;
+    const bool plain = !e.ctrl && !e.alt && !e.super;
+    const bool command = e.ctrl && !e.shift && !e.alt && !e.super;
+    const bool editing = (plain && (e.key == Key::Delete || e.key == Key::Backspace)) ||
+                         (command && (e.key == Key::C || e.key == Key::X || e.key == Key::V ||
+                                             e.key == Key::D || e.key == Key::A));
+    if (editing && !onKeyPressed.empty()) e.consumed = true;
     onKeyPressed.emit(e.key, (e.shift ? 1 : 0) | (e.ctrl ? 2 : 0));
-    e.consumed = true;
 }
 
 bool Timeline::acceptsDrop(const DragPayload& p)

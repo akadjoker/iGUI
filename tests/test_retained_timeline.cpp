@@ -549,6 +549,42 @@ void testKeyframeLabelEdit()
     r.h.frames(2);
 }
 
+// The timeline keeps the editing keys its application listens to and no others.
+void testKeysLeftToTheShortcuts()
+{
+    printf("keys: the shortcuts of the application still work on the timeline\n");
+    Rig r;
+    int left = 0;
+    int heard = 0;
+    const auto slot = r.h.app.unhandledKey.connect([&](KeyEvent&) { ++left; });
+    r.h.app.setFocused(r.tl);
+    r.h.key(Key::Delete);
+    r.h.key(Key::C, false, true);
+    check(left == 2, "with nobody listening, Delete and Ctrl+C go on");
+
+    r.tl->onKeyPressed.connect([&](int, int) { ++heard; });
+    left = 0;
+    r.h.key(Key::Z, false, true);
+    r.h.key(Key::Y, false, true);
+    r.h.key(Key::S, false, true);
+    r.h.key(Key::S, true, true);
+    r.h.key(Key::Space);
+    check(left == 5, "Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+Shift+S and Space go on");
+    check(heard == 5, "and the listener still hears them");
+
+    left = 0;
+    heard = 0;
+    r.h.key(Key::Delete);
+    r.h.key(Key::Backspace);
+    r.h.key(Key::C, false, true);
+    r.h.key(Key::X, false, true);
+    r.h.key(Key::V, false, true);
+    r.h.key(Key::D, false, true);
+    r.h.key(Key::A, false, true);
+    check(left == 0 && heard == 7, "the editing keys stay in the timeline");
+    r.h.app.unhandledKey.disconnect(slot);
+}
+
 // ---- fades (TimelineClip::fadeIn, fadeOut, editableFades, onFadeChanged) ----
 
 // The vertices of one colour in the frame just drawn.
@@ -1355,6 +1391,7 @@ int main(int argc, char** argv)
     RUN(testSnapIgnoresNaN);
     RUN(testSplitAndRemoveArguments);
     RUN(testKeyframeLabelEdit);
+    RUN(testKeysLeftToTheShortcuts);
     RUN(testFadeLinesAndHandles);
     RUN(testFadeHostile);
     RUN(testClipLines);
