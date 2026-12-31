@@ -3,6 +3,7 @@
 #include "SpinSlider.hpp"
 #include "TextInputWidgets.hpp"
 
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -134,6 +135,18 @@ public:
         if (WidgetApp::instance().deletions() != deletions || !isVisible()) return;
         TextInput::onKeyPress(e);
     }
+    // The second click of a double click that opened the field keeps the value selected, so that
+    // typing replaces it.
+    void onMousePress(MouseEvent& e) override
+    {
+        if (e.button == 0 && e.clickCount == 2)
+        {
+            selectAll();
+            e.consumed = true;
+            return;
+        }
+        TextInput::onMousePress(e);
+    }
     void onFocusLost() override
     {
         TextInput::onFocusLost();
@@ -164,6 +177,8 @@ SpinSlider::~SpinSlider()
 
 String SpinSlider::textValue() const
 {
+    // The largest float is how a limit that is not there is stored.
+    if (static_cast<float>(value()) >= FLT_MAX) return "inf";
     if (editingInteger_)
     {
         // a value no integer holds (NaN, infinity, 1e300) is shown as the number it is: the cast
@@ -550,7 +565,9 @@ void SpinSlider::evaluateInputText()
     // that is not a number (or that could be read two ways) leaves the value as it was. A number outside [min, max] is brought to the
     // limit by setValue (it is never wrapped and never refused), and the field shows the limit.
     double v = 0.0;
-    if (!numtext::parseExpression(text, v)) return;
+    if (text == "inf") v = static_cast<double>(FLT_MAX);
+    else if (!numtext::parseExpression(text, v))
+        return;
     setValue(v);
 }
 

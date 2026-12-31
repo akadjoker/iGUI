@@ -160,6 +160,7 @@ public:
     }
     void layout() override;
     void paint(PaintContext& ctx) override;
+    void onContextMenu(float x, float y) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;

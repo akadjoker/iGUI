@@ -22,6 +22,14 @@ const float kActionWidth = 22.0f;
 const size_t kName = 0;
 const size_t kValue = 1;
 const size_t kMemosPerRow = 5;
+
+// Inside the range, except past an end that the row's slider lets a value through.
+template <typename T> T held(T value, T minimum, T maximum, const SpinSlider* spin)
+{
+    if (spin && spin->greaterAllowed() && value > maximum) return value;
+    if (spin && spin->lesserAllowed() && value < minimum) return value;
+    return ig::retained::clamp(value, minimum, maximum);
+}
 } // namespace
 // ─────────────────────────────────────────────────────────────────────────────
 //  ColorPickerPopup_ — popup wrapper for PropertyGrid color editing
@@ -953,6 +961,25 @@ void TreeView::onMouseLeave()
     if (!tooltip().empty()) setTooltip("");
 }
 
+void TreeView::onContextMenu(float x, float y)
+{
+    const Rect abs = absoluteRect();
+    if (!isEnabledInTree() || !abs.contains(x, y)) return;
+    rebuildFlat();
+    const int idx = static_cast<int>((y - abs.y + scrollOffset_) / rowHeight_);
+    if (idx < 0 || idx >= static_cast<int>(flatRows_.size())) return;
+    TreeNode* const node = flatRows_[idx].node;
+    if (node == selected_) return;
+    for (int i = 0; i < static_cast<int>(extra_.size()); ++i)
+        if (extra_[i] == node) return; // (a row of the selection keeps all of it)
+    const bool hadExtra = !extra_.empty();
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    setSelectedNode(node);
+    if (app.hasGone(this, seen)) return;
+    if (hadExtra) app.emitGone(this, selectionSetChanged);
+}
+
 void TreeView::onMousePress(MouseEvent& e)
 {
     if (!visible_ || !isEnabledInTree()) return;
@@ -1681,7 +1708,7 @@ void PropertyGrid::setFloat(int row, float v)
     if (row >= 0 && row < (int) rows_.size() && rows_[row].type == PropType::Float)
     {
         auto& d = std::get<PropFloat>(rows_[row].data);
-        d.value = clamp(v, d.min, d.max);
+        d.value = held(v, d.min, d.max, d.spin);
     }
     markDirty();
 }
@@ -1690,7 +1717,7 @@ void PropertyGrid::setInt(int row, int v)
     if (row >= 0 && row < (int) rows_.size() && rows_[row].type == PropType::Int)
     {
         auto& d = std::get<PropInt>(rows_[row].data);
-        d.value = clamp(v, d.min, d.max);
+        d.value = held(v, d.min, d.max, d.spin);
     }
     markDirty();
 }
@@ -2006,14 +2033,14 @@ void PropertyGrid::spinStep(int row, int dir)
     {
         auto& d = std::get<PropInt>(r.data);
         int step = std::max(1, (d.max - d.min) / 100);
-        d.value = clamp(d.value + dir * step, d.min, d.max);
+        d.value = held(d.value + dir * step, d.min, d.max, d.spin);
         if (d.onChange) d.onChange(d.value);
     }
     else if (r.type == PropType::Float)
     {
         auto& d = std::get<PropFloat>(r.data);
         float step = (d.max - d.min) / 100.f;
-        d.value = clamp(d.value + dir * step, d.min, d.max);
+        d.value = held(d.value + dir * step, d.min, d.max, d.spin);
         if (d.onChange) d.onChange(d.value);
     }
     if (app.hasGone(this, seen)) return; // (the row's callback took the grid out of the tree: see WidgetApp::hasGone)
@@ -2047,9 +2074,77 @@ void PropertyGrid::startEdit(int row)
             editing_ = false;
             return;
     }
+    // Selected as a whole: what is typed takes its place.
     editCursor_ = static_cast<int>(editBuf_.size());
+    editAnchor_ = 0;
+    editTouched_ = false;
     editScroll_ = 0.f;
     markDirty();
+}
+
+bool PropertyGrid::clipHasSelection() const
+{
+    return !editBuf_.empty();
+}
+
+bool PropertyGrid::clipHasText() const
+{
+    return !editBuf_.empty();
+}
+
+String PropertyGrid::clipSelection() const
+{
+    if (editAnchor_ == editCursor_) return editBuf_;
+    const int from = editAnchor_ < editCursor_ ? editAnchor_ : editCursor_;
+    const int to = editAnchor_ < editCursor_ ? editCursor_ : editAnchor_;
+    return editBuf_.substr(static_cast<size_t>(from), static_cast<size_t>(to - from));
+}
+
+bool PropertyGrid::eraseEditSelection()
+{
+    if (editAnchor_ == editCursor_) return false;
+    const int from = editAnchor_ < editCursor_ ? editAnchor_ : editCursor_;
+    const int to = editAnchor_ < editCursor_ ? editCursor_ : editAnchor_;
+    editBuf_.erase(static_cast<size_t>(from), static_cast<size_t>(to - from));
+    editCursor_ = editAnchor_ = from;
+    editTouched_ = true;
+    markDirty();
+    return true;
+}
+
+void PropertyGrid::clipReplaceSelection(const String& text)
+{
+    const bool erased = eraseEditSelection();
+    if (!erased || !text.empty()) LineClipTarget::clipReplaceSelection(text);
+    editAnchor_ = editCursor_;
+    editTouched_ = true;
+}
+
+void PropertyGrid::clipSelectAll()
+{
+    editAnchor_ = 0;
+    editCursor_ = static_cast<int>(editBuf_.size());
+    markDirty();
+}
+
+void PropertyGrid::moveEditCursor(int offset, bool extend)
+{
+    editCursor_ = offset;
+    if (!extend) editAnchor_ = offset;
+    markDirty();
+}
+
+// A value that was typed and left is taken, as with Enter; a field only looked at, and a text that is
+// no number, are dropped.
+void PropertyGrid::onFocusLost()
+{
+    Widget::onFocusLost();
+    if (!editing_) return;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    if (editTouched_) commitEdit();
+    if (app.hasGone(this, seen)) return;
+    if (editing_) cancelEdit();
 }
 
 void PropertyGrid::commitEdit()
@@ -2256,7 +2351,8 @@ void PropertyGrid::paintRow(PaintContext& ctx, const Rect& abs, int idx, float y
         ctx.lineRect(valTextX, y + 1, valW, rowHeight_ - 2);
         ctx.font.SetColor(t.inputText);
         // the text is cut at the box and moved to the left as far as the cursor needs to stay in it
-        paintEditText(ctx, editBuf_, editCursor_, editScroll_, valTextX, valW, y, rowHeight_, textY, asc);
+        paintEditText(ctx, editBuf_, editCursor_, editScroll_, valTextX, valW, y, rowHeight_, textY, asc,
+                editAnchor_);
         return;
     }
 
@@ -2935,6 +3031,8 @@ void PropertyGrid::onMouseScroll(MouseEvent& e)
 {
     if (!visible_ || !isEnabledInTree()) return;
     if (!absoluteRect().contains(e.x, e.y)) return;
+    // A grid as tall as its rows leaves the wheel to the scroll area around it.
+    if (maxScroll() <= 0.f) return;
     e.consumed = true;
     scrollOffset_ -= e.scrollY * rowHeight_ * 2.f;
     scrollOffset_ = clamp(scrollOffset_, 0.f, maxScroll());
@@ -2958,43 +3056,43 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 cancelEdit();
                 return;
             case ig::retained::Key::Backspace:
+                if (eraseEditSelection()) return;
                 if (editCursor_ > 0)
                 {
                     const int prev = (int) utf8PrevOffset(editBuf_, editCursor_);
                     editBuf_.erase(prev, editCursor_ - prev);
-                    editCursor_ = prev;
+                    editCursor_ = editAnchor_ = prev;
+                    editTouched_ = true;
                     markDirty();
                 }
                 return;
             case ig::retained::Key::Delete:
+                if (eraseEditSelection()) return;
                 if (editCursor_ < (int) editBuf_.size())
                 {
                     const int next = (int) utf8NextOffset(editBuf_, editCursor_);
                     editBuf_.erase(editCursor_, next - editCursor_);
+                    editTouched_ = true;
                     markDirty();
                 }
                 return;
             case ig::retained::Key::Right:
-                if (editCursor_ < (int) editBuf_.size())
-                {
-                    editCursor_ = (int) utf8NextOffset(editBuf_, editCursor_);
-                    markDirty();
-                }
+                if (!e.shift && editAnchor_ != editCursor_)
+                    moveEditCursor(editAnchor_ > editCursor_ ? editAnchor_ : editCursor_, false);
+                else if (editCursor_ < (int) editBuf_.size())
+                    moveEditCursor((int) utf8NextOffset(editBuf_, editCursor_), e.shift);
                 return;
             case ig::retained::Key::Left:
-                if (editCursor_ > 0)
-                {
-                    editCursor_ = (int) utf8PrevOffset(editBuf_, editCursor_);
-                    markDirty();
-                }
+                if (!e.shift && editAnchor_ != editCursor_)
+                    moveEditCursor(editAnchor_ < editCursor_ ? editAnchor_ : editCursor_, false);
+                else if (editCursor_ > 0)
+                    moveEditCursor((int) utf8PrevOffset(editBuf_, editCursor_), e.shift);
                 return;
             case ig::retained::Key::Home:
-                editCursor_ = 0;
-                markDirty();
+                moveEditCursor(0, e.shift);
                 return;
             case ig::retained::Key::End:
-                editCursor_ = (int) editBuf_.size();
-                markDirty();
+                moveEditCursor((int) editBuf_.size(), e.shift);
                 return;
         }
     }
@@ -3057,6 +3155,7 @@ void PropertyGrid::onTextInput(KeyEvent& e)
 {
     if (!editing_) return;
     e.consumed = true;
+    editTouched_ = true;
     if (activeRow_ >= 0 && activeRow_ < (int) rows_.size())
     {
         auto& row = rows_[activeRow_];
@@ -3067,8 +3166,9 @@ void PropertyGrid::onTextInput(KeyEvent& e)
                 char c = e.text[i];
                 if ((c >= '0' && c <= '9') || c == '-')
                 {
+                    eraseEditSelection();
                     editBuf_.insert(editCursor_, 1, c);
-                    editCursor_++;
+                    editAnchor_ = ++editCursor_;
                 }
             }
             markDirty();
@@ -3081,18 +3181,20 @@ void PropertyGrid::onTextInput(KeyEvent& e)
                 char c = e.text[i];
                 if ((c >= '0' && c <= '9') || c == '-' || c == '.')
                 {
+                    eraseEditSelection();
                     editBuf_.insert(editCursor_, 1, c);
-                    editCursor_++;
+                    editAnchor_ = ++editCursor_;
                 }
             }
             markDirty();
             return;
         }
     }
+    if (e.text[0]) eraseEditSelection();
     for (int i = 0; e.text[i]; ++i)
     {
         editBuf_.insert(editCursor_, 1, e.text[i]);
-        editCursor_++;
+        editAnchor_ = ++editCursor_;
     }
     markDirty();
 }

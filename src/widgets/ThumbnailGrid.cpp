@@ -412,6 +412,16 @@ DragPayload ThumbnailGrid::onDragBegin()
     return dragPayload_(pressed_);
 }
 
+void ThumbnailGrid::onContextMenu(float x, float y)
+{
+    const int idx = itemAt(x, y);
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    setSelected(idx);
+    if (app.hasGone(this, seen)) return;
+    onItemContextMenu.emit(idx, x, y);
+}
+
 void ThumbnailGrid::onMousePress(MouseEvent& e)
 {
     if (e.button == 1)

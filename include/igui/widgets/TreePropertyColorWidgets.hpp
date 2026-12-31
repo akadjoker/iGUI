@@ -328,6 +328,7 @@ public:
     Vec2f sizeHint() const override;
     void layout() override;
     void paint(PaintContext& ctx) override;
+    void onContextMenu(float x, float y) override;
     void onMousePress(MouseEvent& e) override;
     void onMouseScroll(MouseEvent& e) override;
     void onMouseMove(MouseEvent& e) override;
@@ -576,6 +577,7 @@ public:
     void onMouseScroll(MouseEvent& e) override;
     void onKeyPress(KeyEvent& e) override;
     void onTextInput(KeyEvent& e) override;
+    void onFocusLost() override;
     bool wantsTextInput() const override { return editing_; }
 
     // Public for ColorPickerPopup_ internal access
@@ -747,6 +749,16 @@ private:
     String editBuf_;
     int editCursor_ = 0;
     IG_LINE_CLIP(editBuf_, editCursor_) // the clipboard keys of the value being edited (TextClip.hpp)
+    // The other end of the selection of the value being edited; the same as the cursor: none.
+    int editAnchor_ = 0;
+    bool editTouched_ = false;
+    bool clipHasSelection() const override;
+    bool clipHasText() const override;
+    String clipSelection() const override;
+    void clipReplaceSelection(const String& text) override;
+    void clipSelectAll() override;
+    bool eraseEditSelection();
+    void moveEditCursor(int offset, bool extend);
     float editScroll_ = 0.f; // how far the text being edited is moved to the left (kept between frames)
 
     // What paint worked out for the texts it prints (PaintContext::printElided): a few for each row, and

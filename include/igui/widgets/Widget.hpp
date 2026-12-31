@@ -1071,6 +1071,13 @@ public:
     {
         return contextMenu_;
     }
+    /// @brief Called before the menu set with setContextMenu() on this widget opens at a point in window coordinates: the press is not delivered,
+    ///        and a widget with rows or items selects the one under the pointer, which the menu acts on.
+    virtual void onContextMenu(float x, float y)
+    {
+        (void)x;
+        (void)y;
+    }
     /// @brief True for a widget that opens a menu of its own on a right click (a text field: Cut, Copy, Paste, Delete, Select All, see TextClip.hpp). Its
     ///        press is delivered to it, and a context menu of one of its parents is not shown instead; a menu set with setContextMenu() on the widget
     ///        itself still wins.

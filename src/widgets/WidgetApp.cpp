@@ -770,7 +770,9 @@ void WidgetApp::dispatchMousePress(float x, float y, int btn)
             {
                 if (w->contextMenu())
                 {
-                    ContextMenu::show(w->contextMenu(), x, y, w);
+                    const uint32_t seen = deletions();
+                    w->onContextMenu(x, y);
+                    if (!hasGone(w, seen)) ContextMenu::show(w->contextMenu(), x, y, w);
                     return;
                 }
                 // a widget with a menu of its own (a text field's Cut, Copy, Paste...) gets the press, which opens it: a menu of one of its parents does not
