@@ -9,6 +9,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace ig
 {
@@ -65,6 +66,7 @@ const GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5u;
 const GLenum GL_MAJOR_VERSION = 0x821Bu;
 const GLenum GL_MINOR_VERSION = 0x821Cu;
 const GLenum GL_RENDERER = 0x1F01u;
+const GLenum GL_VERSION = 0x1F02u;
 const GLenum GL_TEXTURE0 = 0x84C0u;
 const GLenum GL_TIME_ELAPSED = 0x88BFu;
 const GLenum GL_QUERY_RESULT = 0x8866u;
@@ -227,8 +229,11 @@ struct GlFunctions
     }
 };
 
-const char* const kVertexShader = R"(#version 330 core
-layout(location = 0) in vec2 aPos;
+// The two languages differ here only in their first lines.
+const char* const kHeaderDesktop = "#version 330 core\n";
+const char* const kHeaderEs = "#version 300 es\nprecision highp float;\n";
+
+const char* const kVertexShader = R"(layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUv;
 layout(location = 2) in vec4 aColor;
 uniform vec2 uInvDisplay;
@@ -243,8 +248,7 @@ void main()
 }
 )";
 
-const char* const kFragmentShader = R"(#version 330 core
-in vec2 vUv;
+const char* const kFragmentShader = R"(in vec2 vUv;
 in vec4 vColor;
 uniform sampler2D uTexture;
 out vec4 fragColor;
@@ -259,11 +263,12 @@ const uint32_t kPositionOffset = 0u;
 const uint32_t kUvOffset = 8u;
 const uint32_t kColorOffset = 16u;
 
-GLuint compileShader(const GlFunctions& gl, GLenum type, const char* source)
+GLuint compileShader(const GlFunctions& gl, GLenum type, const char* header, const char* source)
 {
     const GLuint shader = gl.createShader(type);
     if (!shader) return 0u;
-    gl.shaderSource(shader, 1, &source, nullptr);
+    const char* const parts[2] = { header, source };
+    gl.shaderSource(shader, 2, parts, nullptr);
     gl.compileShader(shader);
     GLint ok = 0;
     gl.getShaderiv(shader, GL_COMPILE_STATUS, &ok);
@@ -389,10 +394,14 @@ bool Backend::init(void* (*procAddress)(const char* name))
     }
     major_ = major;
     minor_ = minor;
-    if (major < 3 || (major == 3 && minor < 3)) return false;
+    // OpenGL 3.3 core, or OpenGL ES 3.0
+    const char* const version = reinterpret_cast<const char*>(gl.getString(GL_VERSION));
+    const bool es = version && strncmp(version, "OpenGL ES", 9) == 0;
+    if (major < 3 || (!es && major == 3 && minor < 3)) return false;
 
-    const GLuint vertexShader = compileShader(gl, GL_VERTEX_SHADER, kVertexShader);
-    const GLuint fragmentShader = compileShader(gl, GL_FRAGMENT_SHADER, kFragmentShader);
+    const char* const header = es ? kHeaderEs : kHeaderDesktop;
+    const GLuint vertexShader = compileShader(gl, GL_VERTEX_SHADER, header, kVertexShader);
+    const GLuint fragmentShader = compileShader(gl, GL_FRAGMENT_SHADER, header, kFragmentShader);
     if (!vertexShader || !fragmentShader)
     {
         if (vertexShader) gl.deleteShader(vertexShader);
