@@ -106,6 +106,10 @@ void FileDialog::setMode(Mode m)
     }
     bool hideFile = (m == Mode::SelectFolder);
     if (fileNameInput_) fileNameInput_->setVisible(!hideFile);
+    // (the dialog opens with the name focused: a hidden field would keep the keys from the list)
+    WidgetApp& app = WidgetApp::instance();
+    if (fileNameInput_ && app.focused() == (hideFile ? static_cast<Widget*>(fileNameInput_) : this))
+        app.setFocused(hideFile ? static_cast<Widget*>(this) : fileNameInput_);
 
     bool imageMode = (m == Mode::OpenImage);
     if (previewPanel_) previewPanel_->setVisible(imageMode);
@@ -1283,26 +1287,28 @@ void FileDialog::onKeyPress(KeyEvent& e)
         markDirty();
         return;
     }
-    // Arrow keys
-    if (e.key == 0x40000052 && selectedIndex_ > 0)
-    { // UP
+    // The arrows and the pages move in the list, also from the name field, which has no use for them
+    namespace Key = ig::retained::Key;
+    const bool move = e.key == Key::Up || e.key == Key::Down || e.key == Key::PageUp || e.key == Key::PageDown;
+    const int count = static_cast<int>(entries_.size());
+    if (move && !e.ctrl && !e.alt && !e.super && count > 0)
+    {
         e.consumed = true;
-        selectedIndex_--;
-        std::fill(multiSel_.begin(), multiSel_.end(), false);
-        if (selectedIndex_ < static_cast<int>(multiSel_.size())) multiSel_[selectedIndex_] = true;
-        if (fileNameInput_ && !entries_[selectedIndex_].isDir)
-            fileNameInput_->setText(entries_[selectedIndex_].name);
-        markDirty();
-    }
-    else if (e.key == 0x40000051 && selectedIndex_ < static_cast<int>(entries_.size()) - 1)
-    { // DOWN
-        e.consumed = true;
-        selectedIndex_++;
-        std::fill(multiSel_.begin(), multiSel_.end(), false);
-        if (selectedIndex_ < static_cast<int>(multiSel_.size())) multiSel_[selectedIndex_] = true;
-        if (fileNameInput_ && !entries_[selectedIndex_].isDir)
-            fileNameInput_->setText(entries_[selectedIndex_].name);
-        markDirty();
+        const float height = fileListLayout_ ? fileListLayout_->absoluteRect().h : 0.0f;
+        const int page = std::max(1, static_cast<int>(height / rowHeight_) - 1);
+        const int step = e.key == Key::Up ? -1 : e.key == Key::Down ? 1 : e.key == Key::PageUp ? -page : page;
+        const int to = std::clamp(selectedIndex_ < 0 && step < 0 ? 0 : selectedIndex_ + step, 0, count - 1);
+        if (to != selectedIndex_)
+        {
+            selectedIndex_ = to;
+            std::fill(multiSel_.begin(), multiSel_.end(), false);
+            if (selectedIndex_ < static_cast<int>(multiSel_.size())) multiSel_[selectedIndex_] = true;
+            if (fileNameInput_ && !entries_[selectedIndex_].isDir)
+                fileNameInput_->setText(entries_[selectedIndex_].name);
+            revealSelected();
+            markDirty();
+        }
+        return;
     }
 
     FloatWindow::onKeyPress(e);
@@ -1314,7 +1320,32 @@ void FileDialog::onKeyPress(KeyEvent& e)
 
 Widget* FileDialog::focusOnOpen()
 {
-    return fileNameInput_;
+    // (a folder is picked without a name: the keys are the list's)
+    if (fileNameInput_ && fileNameInput_->isVisible()) return fileNameInput_;
+    return this;
+}
+
+void FileDialog::revealSelected()
+{
+    if (!fileListLayout_ || selectedIndex_ < 0) return;
+    const Rect area = fileListLayout_->absoluteRect();
+    float from = 0.0f, size = rowHeight_, view = area.h - 22.0f; // (the column titles)
+    if (viewMode_ == ViewMode::Icon)
+    {
+        size = iconCellSize_;
+        from = static_cast<float>(selectedIndex_ / std::max(1, static_cast<int>(area.w / size))) * size;
+        view = area.h;
+    }
+    else if (viewMode_ == ViewMode::List)
+    {
+        size = 200.0f; // (columns, scrolled sideways)
+        from = static_cast<float>(selectedIndex_ / std::max(1, static_cast<int>(area.h / rowHeight_))) * size;
+        view = area.w;
+    }
+    else
+        from = static_cast<float>(selectedIndex_) * size;
+    if (from + size > scrollY_ + view) scrollY_ = from + size - view;
+    if (from < scrollY_) scrollY_ = from;
 }
 
 ct::Vector<String> FileDialog::selectedPaths() const

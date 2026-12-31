@@ -313,6 +313,9 @@ private:
     // Hit test
     int hitIndex(float mx, float my, const Rect& area) const;
 
+    // The selected entry into view, after a key
+    void revealSelected();
+
     // Actions
     void onOk();
     void onCancel();

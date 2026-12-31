@@ -97,11 +97,43 @@ void fileDialogs(ZenDriver& driver, const char* path)
     const String inner = folder + "/inner";
     assert(mkdir(inner.c_str(), 0700) == 0);
     dialog = open(FileDialog::Mode::SelectFolder, folder.c_str());
-    widgets.setFocused(dialog); // (the name field keeps the arrows while it has the focus)
     driver.key(KEY_DOWN);
     driver.frames();
     clickButton(driver, *dialog, "Select");
     assert(accepts == 5 && acceptedPath == inner && widgets.floats().empty());
+
+    // The arrows and the pages walk the list while the name is being typed.
+    const String many = String(path) + "/many";
+    assert(mkdir(many.c_str(), 0700) == 0);
+    for (int i = 0; i < 60; ++i) {
+        char name[24];
+        snprintf(name, sizeof(name), "/item%02d", i);
+        FILE* written = fopen((many + name).c_str(), "wb");
+        assert(written);
+        assert(fclose(written) == 0);
+    }
+    dialog = open(FileDialog::Mode::Open, many.c_str());
+    auto* typing = widget_cast<TextInput>(widgets.focused());
+    assert(typing);
+    driver.key(KEY_DOWN);
+    driver.key(KEY_DOWN);
+    driver.frames();
+    assert(widgets.focused() == typing && typing->text() == String("item01"));
+    driver.key(KEY_PAGE_DOWN);
+    driver.frames();
+    const String paged = typing->text();
+    assert(!(paged == String("item01")) && !(paged == String("item59")));
+    driver.key(KEY_PAGE_UP);
+    driver.frames();
+    assert(typing->text() == String("item01"));
+    driver.key(KEY_UP);
+    driver.frames();
+    assert(typing->text() == String("item00"));
+    for (int i = 0; i < 12; ++i) driver.key(KEY_PAGE_DOWN);
+    driver.frames();
+    assert(typing->text() == String("item59"));
+    clickButton(driver, *dialog, "Cancel");
+    assert(cancels == 1 && widgets.floats().empty());
 
     // A filter with two dots lists the files that end so.
     const String atlas = inner + "/small.atlas.json";
@@ -112,7 +144,6 @@ void fileDialogs(ZenDriver& driver, const char* path)
     }
     dialog = open(FileDialog::Mode::Open, inner.c_str());
     dialog->setFilter("*.atlas.json");
-    widgets.setFocused(dialog); // (the name field keeps the arrows while it has the focus)
     driver.key(KEY_DOWN);
     driver.frames();
     clickButton(driver, *dialog, "Open");
@@ -120,12 +151,12 @@ void fileDialogs(ZenDriver& driver, const char* path)
 
     dialog = open(FileDialog::Mode::Open, path);
     clickButton(driver, *dialog, "Cancel");
-    assert(cancels == 1 && accepts == 6 && widgets.floats().empty());
+    assert(cancels == 2 && accepts == 6 && widgets.floats().empty());
 
     dialog = open(FileDialog::Mode::Open, path);
     driver.key(KEY_ESCAPE);
     driver.frames();
-    assert(cancels == 2 && accepts == 6 && widgets.floats().empty());
+    assert(cancels == 3 && accepts == 6 && widgets.floats().empty());
 
     dialog = open(FileDialog::Mode::Open, path);
     int closed = 0;
