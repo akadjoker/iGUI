@@ -637,6 +637,12 @@ void App::frameThunk(PlatformWindow*, void* user)
 {
     App *app = static_cast<App *>(user);
     app->frameWindow(app->main_, true);
+    if (app->partial_ && app->useGl_)
+    {
+        // The system's loop swaps the window itself after this (see presentWindow): what was drawn in part is copied to it here.
+        int changed[4] = { 0, 0, 0, 0 };
+        app->gl_.show(window_buffer_age(app->main_->platform), changed);
+    }
     app->updateStats();
 }
 
