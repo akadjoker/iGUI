@@ -135,6 +135,15 @@ enum class Action
 /// The action a key press asks for: Ctrl+C, Ctrl+Insert (copy), Ctrl+X, Shift+Delete (cut), Ctrl+V, Shift+Insert (paste), Ctrl+A.
 Action keyAction(const KeyEvent& e);
 
+/// A shortcut an editor has no use for: the value being typed is taken before the key goes on. Not undo or redo, a modifier alone, or what AltGr types.
+inline bool commitsFirst(const KeyEvent& e)
+{
+    if (!e.ctrl && !e.alt && !e.super) return false;
+    if (e.key >= 0x400000E0 && e.key <= 0x400000E7) return false;
+    if (e.ctrl && e.alt && e.key >= ' ' && e.key < 0x40000000) return false;
+    return !((e.ctrl || e.super) && (e.key == 'z' || e.key == 'y'));
+}
+
 /// Does `action` to the widget as far as it can (a password does not copy, a read only widget does not cut or paste). True when it was a clipboard action:
 /// a key that asks for one is consumed even where the widget refuses it.
 bool run(TextClipTarget& t, Action action);

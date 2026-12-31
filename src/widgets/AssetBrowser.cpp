@@ -35,6 +35,7 @@ public:
         if (e.key != Key::Escape && !accept && e.key != Key::Tab)
         {
             TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            if (!e.consumed && textclip::commitsFirst(e) && canUndo()) owner_->finishRename(true, true); // (only when typed in)
             return;
         }
         e.consumed = true;

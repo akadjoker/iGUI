@@ -570,6 +570,7 @@ void DataGrid::startEdit(int row, int col)
     editId_ = modelRowId(row);
     editCol_ = col;
     editBuf_ = modelCell(row, col);
+    editStart_ = editBuf_;
     editCursor_ = static_cast<int>(editBuf_.size());
     editScroll_ = 0.f;
     markDirty();
@@ -1200,7 +1201,8 @@ void DataGrid::onKeyPress(KeyEvent& e)
             }
             default:
                 e.consumed = false; // (not a key of the line being edited)
-                break;
+                if (textclip::commitsFirst(e) && !(editBuf_ == editStart_)) commitEdit();
+                return;
         }
     }
 
@@ -2243,6 +2245,7 @@ void TreeGrid::startEdit(Node* node, int col)
     editNode_ = node;
     editCol_ = col;
     editBuf_ = (col < static_cast<int>(node->cells.size())) ? node->cells[col] : "";
+    editStart_ = editBuf_;
     editCursor_ = static_cast<int>(editBuf_.size());
     editScroll_ = 0.f;
     markDirty();
@@ -2983,7 +2986,8 @@ void TreeGrid::onKeyPress(KeyEvent& e)
                 return;
             default:
                 e.consumed = false; // (not a key of the line being edited)
-                break;
+                if (textclip::commitsFirst(e) && !(editBuf_ == editStart_)) commitEdit();
+                return;
         }
     }
 

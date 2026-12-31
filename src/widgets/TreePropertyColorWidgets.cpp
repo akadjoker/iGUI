@@ -550,6 +550,7 @@ public:
         if (e.key != Key::Escape && !accept && e.key != Key::Tab)
         {
             TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            if (!e.consumed && textclip::commitsFirst(e) && canUndo()) owner_->finishRename(true, true); // (only when typed in)
             return;
         }
         e.consumed = true;
@@ -2696,6 +2697,12 @@ void PropertyGrid::onFocusLost()
     Widget::onFocusLost();
     WidgetApp& app = WidgetApp::instance();
     if (!editing_ || app.refocusing()) return;
+    leaveEdit();
+}
+
+void PropertyGrid::leaveEdit()
+{
+    WidgetApp& app = WidgetApp::instance();
     const uint32_t seen = app.deletions();
     if (editTouched_) commitEdit();
     if (app.hasGone(this, seen)) return;
@@ -3927,7 +3934,8 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 return;
             default:
                 e.consumed = false; // (not a key of the value being edited)
-                break;
+                if (textclip::commitsFirst(e) && editTouched_) leaveEdit();
+                return;
         }
     }
     if (!editing_)

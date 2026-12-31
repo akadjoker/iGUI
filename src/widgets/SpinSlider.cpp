@@ -136,6 +136,7 @@ public:
         owner_->valueInputKey(e);
         if (WidgetApp::instance().deletions() != deletions || !isVisible()) return;
         TextInput::onKeyPress(e);
+        if (!e.consumed && textclip::commitsFirst(e) && !(text() == owner_->textValue())) owner_->valueInputSubmitted();
     }
     // The second click of a double click that opened the field keeps the value selected, so that
     // typing replaces it.

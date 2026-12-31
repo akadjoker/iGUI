@@ -831,6 +831,51 @@ void testStringBoxPress()
     check(value == String("9"), "a double click selects all of it");
 }
 
+class SaveKeys : public Widget
+{
+public:
+    void onKeyPress(KeyEvent& e) override
+    {
+        if (!e.ctrl || e.key != Key::S) return;
+        e.consumed = true;
+        seen = value ? *value : -1.0f;
+        ++saves;
+    }
+    const float* value = nullptr;
+    float seen = 0.0f;
+    int saves = 0;
+};
+
+void testShortcutWhileTyping()
+{
+    printf("-- PropertyGrid: a shortcut takes the value being typed\n");
+    Screen s(600.0f, 640.0f);
+    Harness& h = s.h;
+    SaveKeys* parent = h.root()->createChild<SaveKeys>();
+    parent->setRect({ 0, 0, 600, 640 });
+    PropertyGrid* g = parent->createChild<PropertyGrid>();
+    h.frames(2);
+    g->setRect({ 20, 10, 360, 200 });
+    float value = 1.0f;
+    int changes = 0;
+    parent->value = &value;
+    g->addVec2("V", 1.0f, 2.0f, -1000.0f, 1000.0f,
+            [&](float x, float)
+            {
+                value = x;
+                ++changes;
+            });
+    h.frames(2);
+    h.app.setFocused(g);
+    h.key(Key::Down);
+    h.key(Key::Return);
+    h.type("42");
+    h.key(Key::Z, false, true);
+    check(changes == 0, "undo takes nothing");
+    h.key(Key::S, false, true);
+    check(parent->saves == 1 && parent->seen == 42.0f && changes == 1, "the save sees the typed value, told once");
+}
+
 // Left and Right on the selected range row.
 void testRangeKeys()
 {
@@ -1003,6 +1048,7 @@ int main()
     testTabAcross();
     testVectorBoxPress();
     testStringBoxPress();
+    testShortcutWhileTyping();
     testRangeKeys();
     testPopupOutlives();
     testTabTakenAway();

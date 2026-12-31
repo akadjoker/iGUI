@@ -559,16 +559,18 @@ void testCarouselRemoveBefore()
 }
 
 // While something is typed, the keys it has no use for reach the shortcuts of the application.
-void shortcutsPast(Scene& s, const char* what)
+void shortcutsPast(Scene& s, const char* what, bool ownUndo = true)
 {
     int heard = 0;
     const auto slot = s.h.app.unhandledKey.connect([&](KeyEvent&) { ++heard; });
     s.h.key(Key::S, false, true);
     check(heard == 1, what);
     s.h.key(Key::Z, false, true);
+    check(heard == (ownUndo ? 1 : 2), "undo stays only with a field that has its own");
+    heard = 1;
     s.h.key(Key::Delete);
     s.h.key('a');
-    check(heard == 1, "undo, Delete and letters stay with the text");
+    check(heard == 1, "Delete and letters stay with the text");
     check(s.h.app.textInputWidget() != nullptr, "and the text is still being typed");
     s.h.app.unhandledKey.disconnect(slot);
 }
@@ -609,7 +611,7 @@ void testTypingLeavesShortcuts()
         grid->setSelectedRow(0);
         s.h.app.setFocused(grid);
         s.h.key(Key::Return);
-        shortcutsPast(s, "Ctrl+S goes past a grid cell being edited");
+        shortcutsPast(s, "Ctrl+S goes past a grid cell being edited", false);
     }
 }
 

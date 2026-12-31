@@ -1936,6 +1936,13 @@ void CodeEditor::renameKey(KeyEvent& e)
         case Key::End: to = size; break;
         default:
             // Tab stays; undo is the editor's, not the application's.
+            if (textclip::commitsFirst(e))
+            {
+                const String name = renameText_;
+                commitRename(name);
+                e.consumed = false;
+                return;
+            }
             e.consumed = e.key == Key::Tab || (e.ctrl && !e.alt && (e.key == Key::Z || e.key == Key::Y));
             return;
     }

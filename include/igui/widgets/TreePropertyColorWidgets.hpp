@@ -838,6 +838,7 @@ private:
     bool openNextRow(int from, int dir);
     void leaveByTab(int dir);
     int editOffsetAt(float x) const;
+    void leaveEdit(); // the value typed is taken, or dropped when it is no value
     void pressInEdit(const MouseEvent& e, float boxX);
     bool textDragging_ = false;
     float editFieldX_ = 0.f;

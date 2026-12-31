@@ -108,6 +108,7 @@ public:
         if (e.key != Key::Escape && !accept && e.key != Key::Tab)
         {
             TextInput::onKeyPress(e); // (what it does not use goes on to the shortcuts)
+            if (!e.consumed && textclip::commitsFirst(e) && canUndo()) owner_->finishLabelEdit(true, true); // (only when typed in)
             return;
         }
         e.consumed = true;
@@ -1860,7 +1861,8 @@ void Timeline::finishLabelEdit(bool keep, bool refocus)
     if (labelInput_) labelInput_->setVisible(false);
     markDirty();
     if (refocus) WidgetApp::instance().setFocused(this);
-    if (keep && ti < trackCount() && ki < static_cast<int>(tracks_[ti].keyframes.size()))
+    if (keep && ti < trackCount() && ki < static_cast<int>(tracks_[ti].keyframes.size()) &&
+            !(text == tracks_[ti].keyframes[ki].label))
     {
         tracks_[ti].keyframes[ki].label = text;
         onKeyframeLabelEdited.emit(ti, ki, text);

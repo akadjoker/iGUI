@@ -289,6 +289,7 @@ private:
     int editRow_ = -1;
     int editCol_ = -1;
     String editBuf_;
+    String editStart_; // as it was when the edit began
     int editCursor_ = 0;
     IG_LINE_CLIP(editBuf_, editCursor_) // the clipboard keys of the cell being edited (TextClip.hpp)
     float editScroll_ = 0.f; // how far the text of the edited cell is moved left to keep the cursor in sight
@@ -819,6 +820,7 @@ private:
     Node* lastClickNode_ = nullptr;  // the node it was on, forgotten when the nodes go
     int editCol_ = -1;
     String editBuf_;
+    String editStart_; // as it was when the edit began
     int editCursor_ = 0;
     IG_LINE_CLIP(editBuf_, editCursor_)
     float editScroll_ = 0.f; // how far the text of the edited cell is moved left to keep the cursor in sight
