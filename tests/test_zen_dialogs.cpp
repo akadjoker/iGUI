@@ -97,6 +97,7 @@ void fileDialogs(ZenDriver& driver, const char* path)
     const String inner = folder + "/inner";
     assert(mkdir(inner.c_str(), 0700) == 0);
     dialog = open(FileDialog::Mode::SelectFolder, folder.c_str());
+    widgets.setFocused(dialog); // (the name field keeps the arrows while it has the focus)
     driver.key(KEY_DOWN);
     driver.frames();
     clickButton(driver, *dialog, "Select");
@@ -111,6 +112,7 @@ void fileDialogs(ZenDriver& driver, const char* path)
     }
     dialog = open(FileDialog::Mode::Open, inner.c_str());
     dialog->setFilter("*.atlas.json");
+    widgets.setFocused(dialog); // (the name field keeps the arrows while it has the focus)
     driver.key(KEY_DOWN);
     driver.frames();
     clickButton(driver, *dialog, "Open");

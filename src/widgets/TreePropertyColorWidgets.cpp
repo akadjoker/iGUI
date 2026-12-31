@@ -2690,8 +2690,8 @@ void PropertyGrid::moveEditCursor(int offset, bool extend)
 void PropertyGrid::onFocusLost()
 {
     Widget::onFocusLost();
-    if (!editing_) return;
     WidgetApp& app = WidgetApp::instance();
+    if (!editing_ || app.refocusing()) return;
     const uint32_t seen = app.deletions();
     if (editTouched_) commitEdit();
     if (app.hasGone(this, seen)) return;

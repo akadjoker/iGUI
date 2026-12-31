@@ -85,6 +85,7 @@ void testRowActions()
 {
     Harness h;
     auto* grid = h.root()->createChild<PropertyGrid>();
+    h.frames(2);
     grid->setRect({ 10, 10, 300, 200 });
     int added = 0, removed = 0, moved = 0;
     const int title = grid->addSection("Layers");
@@ -94,7 +95,6 @@ void testRowActions()
     // The command takes the grid out of the tree.
     grid->addRowAction(row, IconId::EyeOff, "Remove", [&removed, grid] { ++removed; grid->parent()->removeChild(grid); });
     grid->labelRatioChanged.connect([&moved](float) { ++moved; });
-    h.relayout();
     h.frames(2);
     h.click(296.0f, 22.0f);
     h.frames(1);

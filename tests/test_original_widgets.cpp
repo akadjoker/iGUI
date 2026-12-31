@@ -1,3 +1,4 @@
+#include <cfloat>
 #include <igui/Widgets.hpp>
 #include <igui/widgets/AppWidgets.hpp>
 #include <igui/widgets/CodeEditor.hpp>
@@ -6338,6 +6339,13 @@ static void test_spin_slider_value_input_opens_and_applies()
     d.type("inf");
     d.key(Key::Return);
     assert(d.spin->value() == 25.0);
+    const double top = d.spin->maxValue();
+    d.spin->setMax(FLT_MAX); // no upper limit
+    d.key(Key::Return);
+    d.type("inf");
+    d.key(Key::Return);
+    assert(d.spin->value() == static_cast<double>(FLT_MAX) && input->text() == "inf");
+    d.spin->setMax(top);
     d.key(Key::Return);
     d.type("\x01"
            "8\x02");

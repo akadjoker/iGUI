@@ -118,6 +118,7 @@ public:
 
         Widget* root_ = nullptr;
         Widget* focused_ = nullptr;
+        bool refocusing_ = false;
         struct FocusLoan
         {
             Widget* holder;
@@ -767,6 +768,11 @@ public:
     // ── Focus ─────────────────────────────────────────────────────────────
     /// @brief Set the focused widget.
     void setFocused(Widget* w);
+    /// @brief True inside onFocusLost when the widget losing the focus is the one given it again.
+    bool refocusing() const
+    {
+        return s_.refocusing_;
+    }
 
     /// @brief Put second immediately after first in this surface's tab order.
     /// Chains can be set in any order. If either endpoint is hidden, Tab skips it.

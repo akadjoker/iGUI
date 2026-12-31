@@ -594,7 +594,9 @@ void SpinSlider::evaluateInputText()
     // that is not a number (or that could be read two ways) leaves the value as it was. A number outside [min, max] is brought to the
     // limit by setValue (it is never wrapped and never refused), and the field shows the limit.
     double v = 0.0;
-    if (text == "inf") v = static_cast<double>(FLT_MAX);
+    // "inf" is read only where it can be shown: a field with no upper limit, or one already there.
+    if (text == "inf" && (static_cast<float>(maxValue()) >= FLT_MAX || static_cast<float>(value()) >= FLT_MAX))
+        v = static_cast<double>(FLT_MAX);
     else if (!numtext::parseExpression(text, v))
         return;
     setValue(v);

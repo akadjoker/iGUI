@@ -2144,7 +2144,9 @@ void WidgetApp::setFocused(Widget* w)
     if (s_.focused_)
     {
         s_.focused_->setFocused(false);
+        s_.refocusing_ = w == s_.focused_;
         s_.focused_->onFocusLost();
+        s_.refocusing_ = false;
     }
     s_.focused_ = w;
     if (s_.focused_)
