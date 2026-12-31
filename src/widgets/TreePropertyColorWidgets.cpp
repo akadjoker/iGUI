@@ -2909,6 +2909,17 @@ int PropertyGrid::editOffsetAt(float x) const
     return static_cast<int>(byte);
 }
 
+void PropertyGrid::pressInEdit(const MouseEvent& e, float boxX)
+{
+    editFieldX_ = boxX;
+    if (e.clickCount == 2) clipSelectAll();
+    else
+    {
+        moveEditCursor(editOffsetAt(e.x), false);
+        textDragging_ = true;
+    }
+}
+
 void PropertyGrid::cancelEdit()
 {
     editing_ = false;
@@ -3598,13 +3609,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
             {
                 // in the box being typed: the caret and a selection, as in a text field
                 if (e.button != 0) break;
-                editFieldX_ = valTextX + comp * (compW + gap);
-                if (e.clickCount == 2) clipSelectAll();
-                else
-                {
-                    moveEditCursor(editOffsetAt(e.x), false);
-                    textDragging_ = true;
-                }
+                pressInEdit(e, valTextX + comp * (compW + gap));
                 break;
             }
             if (editing_)
@@ -3623,6 +3628,8 @@ void PropertyGrid::onMousePress(MouseEvent& e)
         }
         case PropType::String:
             if (!editing_ || activeRow_ != idx) startEdit(idx);
+            else if (e.button == 0)
+                pressInEdit(e, valTextX);
             break;
         case PropType::Combo:
             openCombo(idx);

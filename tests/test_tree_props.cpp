@@ -777,6 +777,60 @@ void testVectorBoxPress()
     check(v[1] == 77.0f, "a press on another component takes the value, as before");
 }
 
+void testStringBoxPress()
+{
+    printf("-- PropertyGrid: the mouse in the text being edited\n");
+    Screen s(600.0f, 640.0f);
+    s.useDynamicPage();
+    Harness& h = s.h;
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    h.frames(2);
+    g->setRect({ 20, 10, 360, 200 });
+    String value;
+    const int row = g->addString("S", "abc", [&](const String& v) { value = v; });
+    h.frames(2);
+    Rect r;
+    check(g->rowRect(row, r), "the row is in sight");
+    const float left = r.x + r.w * g->labelRatio() + 4.0f, right = r.x + r.w - 8.0f, y = r.y + r.h * 0.5f;
+    const auto open = [&]()
+    {
+        h.app.setFocused(g);
+        h.click(right, y);
+        h.frames(40);
+    };
+    const auto take = [&]()
+    {
+        h.key(Key::Return);
+        h.frames(40);
+    };
+
+    open();
+    h.click(left + 1.0f, y);
+    h.frames(40);
+    h.type("4");
+    take();
+    check(value == String("4abc"), "the cursor went where the press was");
+
+    open();
+    h.moveTo(left + 1.0f, y);
+    h.down();
+    h.moveTo(right, y);
+    h.up();
+    h.frames(40);
+    h.type("8");
+    take();
+    check(value == String("8"), "a drag selects");
+
+    open();
+    h.click(right, y);
+    h.frames(40);
+    h.click(left + 1.0f, y);
+    h.click(left + 1.0f, y);
+    h.type("9");
+    take();
+    check(value == String("9"), "a double click selects all of it");
+}
+
 // Left and Right on the selected range row.
 void testRangeKeys()
 {
@@ -948,6 +1002,7 @@ int main()
     testTabChain();
     testTabAcross();
     testVectorBoxPress();
+    testStringBoxPress();
     testRangeKeys();
     testPopupOutlives();
     testTabTakenAway();
