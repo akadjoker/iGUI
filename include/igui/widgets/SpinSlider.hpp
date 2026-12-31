@@ -125,6 +125,10 @@ public:
 private:
     class Grabber;
     class ValueInput;
+    friend class PropertyGrid;
+    ct::Function<void(bool)> tabAway_; // a grid takes Tab from the field it is typed in
+    bool openPending_ = false;
+    void cancelOpen();
 
     void grabStart(float x, float y);
     void grabEnd();

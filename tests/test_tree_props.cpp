@@ -3,6 +3,7 @@
 #include "RasterScreen.hpp"
 
 #include <igui/widgets/ItemModel.hpp>
+#include <igui/widgets/TextInputWidgets.hpp>
 #include <igui/widgets/TreePropertyColorWidgets.hpp>
 #include <igui/widgets/WidgetSerializer.hpp>
 
@@ -500,9 +501,10 @@ void testGridKeys()
     h.key(Key::Backspace);
     h.type("6");
     h.key(Key::Tab);
-    check(x.g->isEditing(), "Tab stays in the last");
-    h.key(Key::Return);
+    check(!x.g->isEditing(),
+            "Tab in the last component takes it and, with no editable row after, ends");
     check(px == 4.0f && py == 5.0f && pz == 6.0f, "the three numbers");
+    h.app.setFocused(x.g);
 
     h.key(Key::Down);
     h.key(Key::Return);
@@ -538,6 +540,241 @@ void testGridKeys()
     h.type("3");
     h.key(Key::Return); // the callback takes the grid away
     h.frames(2);
+}
+
+// Tab goes on to the next editable row, through vectors, numbers and text, and back with Shift.
+void testTabChain()
+{
+    printf("-- PropertyGrid: Tab from row to row\n");
+    Screen s(600.0f, 640.0f);
+    s.useDynamicPage();
+    Harness& h = s.h;
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    h.frames(2);
+    g->setRect({ 20, 10, 360, 400 });
+    String a, b, c;
+    float f = 0.0f, vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    int n = 0;
+    const int first = g->addString("A", "a", [&](const String& t) { a = t; });
+    g->addBool("Flag", false);
+    g->addString("B", "b", [&](const String& t) { b = t; });
+    g->addFloat("F", 1.0f, 0.0f, 100.0f, [&](float v) { f = v; });
+    g->addSeparator();
+    g->addInt("N", 1, 0, 100, [&](int v) { n = v; });
+    g->addVec3("V", 1.0f, 2.0f, 3.0f, -100.0f, 100.0f,
+            [&](float x, float y, float z)
+            {
+                vx = x;
+                vy = y;
+                vz = z;
+            });
+    const int last = g->addString("C", "c", [&](const String& t) { c = t; });
+    g->addButton("Bake", []() {});
+    h.frames(2);
+    h.app.setFocused(g);
+    h.key(Key::Home);
+    h.key(Key::Return);
+    const auto next = [&](const char* text, bool back = false)
+    {
+        h.type(text);
+        h.key(Key::Tab, back);
+        h.frames(2);
+    };
+    next("x");
+    check(a == "x" && g->isEditing() && g->selectedRow() == first + 2,
+            "Tab from a text takes it and opens the next, past a check box");
+    next("y");
+    check(b == "y" && h.app.focused() != g && g->selectedRow() == first + 3,
+            "into a number: its field has the keys");
+    next("3");
+    check(f == 3.0f, "Tab takes a number and goes on to the next number");
+    next("4");
+    check(n == 4 && g->isEditing(), "from a number into the first component of a vector");
+    next("5");
+    next("6");
+    next("7");
+    check(vx == 5.0f && vy == 6.0f && vz == 7.0f && g->isEditing() && g->selectedRow() == last,
+            "through the vector and out of it");
+    next("z");
+    check(c == "z" && !g->isEditing(), "the last editable row takes its value");
+
+    h.app.setFocused(g);
+    h.key(Key::End);
+    h.key(Key::Up);
+    h.key(Key::Return);
+    check(g->isEditing() && g->selectedRow() == last, "editing the last row again");
+    next("w", true);
+    check(c == "w" && g->isEditing(), "Shift+Tab goes back into the vector");
+    next("8", true);
+    check(vz == 8.0f, "starting at its last component");
+    next("9", true);
+    next("10", true);
+    check(vx == 10.0f && vy == 9.0f, "and through it");
+    next("11", true);
+    check(n == 11, "back through a number");
+    next("12", true);
+    check(f == 12.0f && g->isEditing(), "and the other, into the text before it");
+    next("q", true);
+    next("r", true);
+    check(b == "q" && a == "r", "to the first row");
+
+    // a callback that takes the grid away ends the chain
+    g->clearRows();
+    g->addString("A", "a", [&](const String&) { empty(h); });
+    g->addString("B", "b");
+    h.frames(2);
+    h.app.setFocused(g);
+    h.key(Key::Home);
+    h.key(Key::Return);
+    next("x");
+    check(h.root()->children().empty(), "the grid is gone, and nothing of it was touched");
+}
+
+// Tab out of the last row of a grid goes to what comes after it, another grid opened at its end.
+void testTabAcross()
+{
+    printf("-- PropertyGrid: Tab out of the grid\n");
+    Screen s(600.0f, 640.0f);
+    s.useDynamicPage();
+    Harness& h = s.h;
+    PropertyGrid* one = h.root()->createChild<PropertyGrid>();
+    PropertyGrid* two = h.root()->createChild<PropertyGrid>();
+    TextInput* after = h.root()->createChild<TextInput>("");
+    h.frames(2);
+    one->setRect({ 20, 10, 360, 100 });
+    two->setRect({ 20, 120, 360, 100 });
+    after->setRect({ 20, 240, 200, 24 });
+    String name, note;
+    float size = 0.0f, px = 0.0f;
+    one->addString("Name", "a", [&](const String& t) { name = t; });
+    one->addInt("Layer", 0, 0, 100, [&](int v) { size = static_cast<float>(v); });
+    two->addVec3("Position", 1.0f, 2.0f, 3.0f, -100.0f, 100.0f,
+            [&](float x, float, float) { px = x; });
+    two->addString("Note", "n", [&](const String& t) { note = t; });
+    h.frames(2);
+    h.app.setFocused(one);
+    h.key(Key::Home);
+    h.key(Key::Return);
+    const auto next = [&](const char* text, bool back = false)
+    {
+        h.type(text);
+        h.key(Key::Tab, back);
+        h.frames(3);
+    };
+    next("x");
+    next("2");
+    check(name == "x" && size == 2.0f && two->isEditing(),
+            "Tab from the last number opens the grid after");
+    next("5", true);
+    check(px == 5.0f && !two->isEditing(), "Shift+Tab goes back to the grid before");
+    next("6");
+    check(size == 6.0f && two->isEditing(), "its last number was open");
+    next("7");
+    next("8");
+    next("9");
+    next("m");
+    check(note == "m" && h.app.focused() == after,
+            "Tab out of the last grid moves on to the next widget");
+
+    // back into a grid whose last editable row comes after its last number
+    two->clearRows();
+    one->addString("Tail", "t", [&](const String& t) { note = t; });
+    two->addString("Head", "h");
+    h.frames(2);
+    h.app.setFocused(two);
+    h.key(Key::Home);
+    h.key(Key::Return);
+    h.key(Key::Tab, true);
+    h.frames(3);
+    check(one->isEditing(), "Shift+Tab opens the last row of the grid before, not its last number");
+    next("end");
+    check(note == "end", "and what is typed goes to it");
+}
+
+// A press in the box of the component being edited places the cursor and selects, without a scrub.
+void testVectorBoxPress()
+{
+    printf("-- PropertyGrid: the mouse in the box of a component\n");
+    Screen s(600.0f, 640.0f);
+    s.useDynamicPage();
+    Harness& h = s.h;
+    PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+    h.frames(2);
+    g->setRect({ 20, 10, 360, 200 });
+    float v[3] = {};
+    const int row = g->addVec3("V", 1.0f, 2.0f, 3.0f, -1000.0f, 1000.0f,
+            [&](float x, float y, float z)
+            {
+                v[0] = x;
+                v[1] = y;
+                v[2] = z;
+            });
+    h.frames(2);
+    Rect r;
+    check(g->rowRect(row, r), "the row is in sight");
+    const float from = r.x + r.w * g->labelRatio() + 4.0f;
+    const float width = (r.w * (1.0f - g->labelRatio()) - 8.0f - 4.0f) / 3.0f;
+    const float left = from + width + 2.0f, right = left + width - 2.0f, y = r.y + r.h * 0.5f;
+    const auto open = [&]()
+    {
+        h.app.setFocused(g);
+        h.click(left + width * 0.5f, y);
+        h.frames(40);
+    };
+    const auto take = [&]()
+    {
+        h.key(Key::Return);
+        h.frames(40);
+    };
+
+    open();
+    check(g->isEditing(), "a click types the component");
+    h.click(left + 4.0f, y);
+    h.frames(40);
+    check(g->isEditing(), "a press in the box keeps it open");
+    h.type("4");
+    take();
+    check(v[1] == 42.0f, "the cursor went where the press was");
+
+    open();
+    h.click(right, y);
+    h.frames(40);
+    h.type("5");
+    take();
+    check(v[1] == 425.0f, "at the end of the text");
+
+    open();
+    h.moveTo(left + 4.0f, y);
+    h.down();
+    h.moveTo(right, y);
+    h.up();
+    check(g->isEditing() && v[1] == 425.0f, "a drag changes no value");
+    h.frames(40);
+    h.type("8");
+    take();
+    check(v[1] == 8.0f, "it selected the text");
+
+    open();
+    h.type("12");
+    h.click(left + 4.0f, y);
+    h.click(left + 4.0f, y);
+    check(g->isEditing() && v[1] == 8.0f, "a double click takes no value");
+    h.type("9");
+    take();
+    check(v[1] == 9.0f, "a double click selects all of it");
+
+    open();
+    h.type("5");
+    h.click(left + 4.0f, y, 1);
+    h.frames(40);
+    check(g->isEditing() && v[1] == 9.0f, "the right button keeps it open");
+    h.key(Key::Escape);
+
+    open();
+    h.type("77");
+    h.click(from + width * 0.5f, y);
+    h.frames(2);
+    check(v[1] == 77.0f, "a press on another component takes the value, as before");
 }
 
 // Left and Right on the selected range row.
@@ -638,6 +875,48 @@ void testPopupOutlives()
         }
 }
 
+void testTabTakenAway()
+{
+    printf("-- PropertyGrid: a Tab that takes the grid away\n");
+    for (int kind = 0; kind < 3; ++kind)
+        for (int way = 0; way < 2; ++way)
+        {
+            Screen s(600.0f, 400.0f);
+            s.useDynamicPage();
+            Harness& h = s.h;
+            PropertyGrid* g = h.root()->createChild<PropertyGrid>();
+            h.frames(2);
+            g->setRect({ 20, 10, 360, 300 });
+            int calls = 0;
+            const auto gone = [&]()
+            {
+                ++calls;
+                if (way == 0) empty(h);
+                else
+                    g->clearRows();
+            };
+            if (kind == 0) g->addString("A", "a", [&](const String&) { gone(); });
+            else if (kind == 1)
+                g->addFloat("F", 1.0f, 0.0f, 100.0f, [&](float) { gone(); });
+            else
+                g->addVec3("V", 1.0f, 2.0f, 3.0f, -100.0f, 100.0f,
+                        [&](float, float, float) { gone(); });
+            g->addString("B", "b");
+            h.frames(2);
+            h.app.setFocused(g);
+            h.key(Key::Home);
+            h.key(Key::Return);
+            h.frames(2);
+            h.type("7");
+            h.key(Key::Tab);
+            h.frames(2);
+            h.type("8");
+            h.key(Key::Return);
+            h.frames(2);
+            check(calls == 1, "the change is told once and the chain stops");
+        }
+}
+
 void testSaved()
 {
     printf("-- the new options in a file\n");
@@ -666,8 +945,12 @@ int main()
     testReset();
     testCallbacks();
     testGridKeys();
+    testTabChain();
+    testTabAcross();
+    testVectorBoxPress();
     testRangeKeys();
     testPopupOutlives();
+    testTabTakenAway();
     testSaved();
     shutdown();
     if (failures() == 0) printf("PASS\n");

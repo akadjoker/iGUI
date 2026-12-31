@@ -127,7 +127,9 @@ public:
         if (e.key == Key::Tab && !e.ctrl && !e.alt)
         {
             e.consumed = true;
-            WidgetApp::instance().focusNeighbor(owner_, e.shift);
+            if (owner_->tabAway_) owner_->tabAway_(e.shift);
+            else
+                WidgetApp::instance().focusNeighbor(owner_, e.shift);
             return;
         }
         const uint32_t deletions = WidgetApp::instance().deletions();
@@ -546,15 +548,25 @@ void SpinSlider::focusEntered()
     if (readOnly_) return;
     ensureValueInput();
     valueInput_->setText(textValue());
+    openPending_ = true;
     WidgetApp::instance().callDeferred(this,
             [this]()
             {
+                if (!openPending_) return;
+                openPending_ = false;
                 valueInput_->setRect({ 0.0f, 0.0f, rect_.w, rect_.h });
                 valueInput_->setVisible(true);
                 if (!valueInput_->isFocused()) WidgetApp::instance().setFocused(valueInput_);
                 valueInput_->selectAll();
             });
     valueFocusEntered.emit();
+}
+
+void SpinSlider::cancelOpen()
+{
+    if (!openPending_) return;
+    openPending_ = false;
+    valueFocusExited.emit();
 }
 
 // The field hides: the focus leaves it first, then it reads its text.

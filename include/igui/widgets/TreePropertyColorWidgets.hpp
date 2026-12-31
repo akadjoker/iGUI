@@ -832,7 +832,14 @@ private:
     int rangeHandle_ = 0; // the end of the selected range row the keys move: 0 lower, 1 upper
     void startEdit(int row);
     void activateRow(int idx);
-    void editNextComponent(int dir);
+    void tabFromEdit(int dir);
+    void tabFromSpin(int row, int dir);
+    void tabFromRow(int row, int dir);
+    bool openNextRow(int from, int dir);
+    void leaveByTab(int dir);
+    int editOffsetAt(float x) const;
+    bool textDragging_ = false;
+    float editFieldX_ = 0.f;
     Rect popupRect(int row, float width, float height);
     void openCombo(int row);
     void openColor(int row);

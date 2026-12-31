@@ -1843,6 +1843,10 @@ SpinSlider* PropertyGrid::makeSpin(int row, double value, double minimum, double
     spin->setVisible(false);
     // (the generation: a spin of rows taken out may still finish what it was doing)
     const uint32_t generation = generation_;
+    spin->tabAway_ = [this, row, generation](bool back)
+    {
+        if (generation == generation_) tabFromSpin(row, back ? -1 : 1);
+    };
     spin->valueChanged.connect(
             [this, row, generation](double v)
             {
@@ -2758,20 +2762,147 @@ void PropertyGrid::commitEdit()
 }
 
 // Tab in a vector: the number is taken and the next one opens
-void PropertyGrid::editNextComponent(int dir)
+void PropertyGrid::tabFromEdit(int dir)
 {
     if (activeRow_ < 0 || activeRow_ >= (int) rows_.size()) return;
     const int row = activeRow_;
     const PropType type = rows_[row].type;
-    if (type != PropType::Vec2 && type != PropType::Vec3 && type != PropType::Vec4) return;
+    const bool vec = type == PropType::Vec2 || type == PropType::Vec3 || type == PropType::Vec4;
     const int next = dragComponent_ + dir;
-    if (next < 0 || next >= std::get<PropVec>(rows_[row].data).components) return;
-    const uint32_t seen = WidgetApp::instance().deletions();
+    const bool within = vec && next >= 0 && next < std::get<PropVec>(rows_[row].data).components;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
     const uint32_t generation = generation_;
     commitEdit();
-    if (left(this, seen, generation) || editing_) return;
+    if (left(this, seen, generation) || editing_ || app.focused() != this) return;
+    if (!within)
+    {
+        tabFromRow(row, dir); // (last)
+        return;
+    }
     dragComponent_ = next;
     startEdit(row);
+}
+
+void PropertyGrid::tabFromSpin(int row, int dir)
+{
+    if (row < 0 || row >= (int) rows_.size()) return;
+    SpinSlider* spin = rows_[row].type == PropType::Int ? std::get<PropInt>(rows_[row].data).spin
+                                                        : std::get<PropFloat>(rows_[row].data).spin;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
+    spin->evaluateInputText();
+    if (left(this, seen, generation)) return;
+    spinFromKeys_ = false;
+    app.setFocused(this);
+    if (left(this, seen, generation)) return;
+    tabFromRow(row, dir); // (last)
+}
+
+void PropertyGrid::tabFromRow(int row, int dir)
+{
+    if (!openNextRow(row, dir)) leaveByTab(dir);
+}
+
+// Opens the editable row that comes after `from` in that direction; with no `from`, the first one
+// or the last.
+bool PropertyGrid::openNextRow(int from, int dir)
+{
+    const auto& vis = visibleRows();
+    const int count = static_cast<int>(vis.size());
+    int at = dir > 0 ? -1 : count;
+    if (from >= 0)
+    {
+        at = 0;
+        while (at < count && vis[at] != from) ++at;
+        if (at == count) return false;
+    }
+    for (int i = at + dir; i >= 0 && i < count; i += dir)
+    {
+        const int row = vis[i];
+        const PropType type = rows_[row].type;
+        const bool number = type == PropType::Float || type == PropType::Int;
+        const bool vec = type == PropType::Vec2 || type == PropType::Vec3 || type == PropType::Vec4;
+        if (!number && !vec && type != PropType::String) continue;
+        if (number)
+        {
+            const SpinSlider* spin = type == PropType::Int
+                                             ? std::get<PropInt>(rows_[row].data).spin
+                                             : std::get<PropFloat>(rows_[row].data).spin;
+            if (spin->readOnly() || !spin->isEnabledInTree()) continue;
+        }
+        selectedRow_ = row;
+        rangeHandle_ = 0;
+        WidgetApp& app = WidgetApp::instance();
+        if (app.focused() != this)
+        {
+            const uint32_t seen = app.deletions();
+            const uint32_t generation = generation_;
+            app.setFocused(this);
+            if (left(this, seen, generation)) return true;
+        }
+        scrollToRow(row);
+        markDirty();
+        if (number)
+        {
+            activateRow(row);
+            return true;
+        }
+        if (vec) dragComponent_ = dir > 0 ? 0 : std::get<PropVec>(rows_[row].data).components - 1;
+        startEdit(row);
+        return true;
+    }
+    return false;
+}
+
+// The normal focus change, past the fields of the grid itself; a grid it lands on is opened at its
+// near end.
+void PropertyGrid::leaveByTab(int dir)
+{
+    Widget* from = this;
+    if (dir > 0)
+        for (Widget* child: children())
+            if (child->isVisible() && child->isEnabled() && child->acceptsFocus() &&
+                    child->isTabStop())
+                from = child;
+    WidgetApp& app = WidgetApp::instance();
+    const uint32_t seen = app.deletions();
+    const uint32_t generation = generation_;
+    app.focusNeighbor(from, dir < 0);
+    if (left(this, seen, generation)) return;
+    Widget* to = app.focused();
+    if (!to) return;
+    PropertyGrid* grid = widget_cast<PropertyGrid>(to);
+    SpinSlider* spin = nullptr;
+    if (!grid)
+    {
+        spin = widget_cast<SpinSlider>(to);
+        if (spin) grid = widget_cast<PropertyGrid>(to->parent());
+    }
+    if (!grid) return;
+    if (spin) spin->cancelOpen();
+    if (grid != this) grid->openNextRow(-1, dir); // (last)
+    else if (spin)
+        app.setFocused(this);
+}
+
+int PropertyGrid::editOffsetAt(float x) const
+{
+    // the gap between letters nearest to x, as TextInput places its caret
+    const float at = x - editFieldX_ - kEditPad + editScroll_;
+    WidgetApp& app = WidgetApp::instance();
+    float edge = 0.f;
+    size_t byte = 0;
+    while (byte < editBuf_.size())
+    {
+        const size_t next = utf8NextOffset(editBuf_, byte);
+        const float w = app.textWidth(editBuf_.substr(byte, next - byte).c_str(), app.font());
+        if (at < edge + w * 0.5f) break;
+        edge += w;
+        byte = next;
+    }
+    return static_cast<int>(byte);
 }
 
 void PropertyGrid::cancelEdit()
@@ -3456,14 +3587,27 @@ void PropertyGrid::onMousePress(MouseEvent& e)
         case PropType::Vec4:
         {
             auto& d = std::get<PropVec>(row.data);
+            int nc = d.components;
+            float gap = 2.f, compW = (valW - gap * (nc - 1)) / nc;
+            int comp = clamp((int) ((e.x - valTextX) / (compW + gap)), 0, nc - 1);
+            if (editing_ && activeRow_ == idx && comp == dragComponent_)
+            {
+                // in the box being typed: the caret and a selection, as in a text field
+                if (e.button != 0) break;
+                editFieldX_ = valTextX + comp * (compW + gap);
+                if (e.clickCount == 2) clipSelectAll();
+                else
+                {
+                    moveEditCursor(editOffsetAt(e.x), false);
+                    textDragging_ = true;
+                }
+                break;
+            }
             if (editing_)
             {
                 commitEdit();
                 if (left(this, seen, generation) || editing_) break;
             }
-            int nc = d.components;
-            float gap = 2.f, compW = (valW - gap * (nc - 1)) / nc;
-            int comp = clamp((int) ((e.x - valTextX) / (compW + gap)), 0, nc - 1);
             draggingSlider_ = true;
             activeRow_ = idx;
             dragStartX_ = e.x;
@@ -3518,7 +3662,7 @@ void PropertyGrid::onMousePress(MouseEvent& e)
 
 void PropertyGrid::onMouseRelease(MouseEvent& e)
 {
-    draggingLabel_ = false;
+    draggingLabel_ = textDragging_ = false;
     if (draggingSlider_)
     {
         draggingSlider_ = false;
@@ -3550,6 +3694,13 @@ void PropertyGrid::onMouseMove(MouseEvent& e)
 {
     if (!visible_ || !isEnabledInTree()) return;
     Rect abs = absoluteRect();
+
+    if (textDragging_ && editing_)
+    {
+        e.consumed = true;
+        moveEditCursor(editOffsetAt(e.x), true);
+        return;
+    }
 
     if (draggingLabel_)
     {
@@ -3722,7 +3873,7 @@ void PropertyGrid::onKeyPress(KeyEvent& e)
                 cancelEdit();
                 return;
             case ig::retained::Key::Tab:
-                editNextComponent(e.shift ? -1 : 1);
+                tabFromEdit(e.shift ? -1 : 1);
                 return;
             case ig::retained::Key::Backspace:
                 if (eraseEditSelection()) return;
